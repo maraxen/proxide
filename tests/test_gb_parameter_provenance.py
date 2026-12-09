@@ -20,7 +20,7 @@ Locating the upstream source, in order:
   3. known sibling checkouts on this machine
 
 Run standalone:
-    uv run --no-project python tests/test_gb_parameter_provenance.py
+    uv run --no-sync --no-project python tests/test_gb_parameter_provenance.py
 """
 
 from __future__ import annotations

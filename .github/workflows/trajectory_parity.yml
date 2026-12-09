@@ -1,51 +1,67 @@
 name: Trajectory Parity Tests
 
-on: [push, pull_request]
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+# Cancel superseded PR commits immediately, while giving every push on main
+# its own unique run_id group so merges are never dropped or replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   trajectory-parity:
     name: trajectory-parity (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.12']
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py-traj-${{ matrix.python-version }}
+
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
-          
-      - name: Create virtual environment
-        run: uv venv
+        uses: astral-sh/setup-uv@v5
 
       # Builds and installs the Rust extension as proxide._proxider (crate
       # default features = "full"). Rebuild locally from the REPO ROOT only:
       # `maturin develop --release`. Running maturin from crates/proxide_py
       # builds a top-level `_proxider` decoy that `import proxide` never loads
       # (#15); tests/test_extension_build_location.py fails if one exists.
-      - name: Install dependencies and build Rust extension
-        run: |
-          source .venv/bin/activate
-          uv pip install -e ".[dev,trajectories]"
+      - name: Install locked dependencies and build Rust extension
+        run: uv sync --locked --no-dev --extra dev --extra trajectories --python '${{ matrix.python-version }}'
 
       - name: Fetch test data
-        run: |
-          source .venv/bin/activate
-          python scripts/fetch_test_data.py
+        run: uv run --no-sync python scripts/fetch_test_data.py
 
       - name: Run parity tests
         run: |
-          source .venv/bin/activate
           # Use -k to select specific trajectory tests if needed, or run all validation
-          pytest -rs -v tests/validation/test_trajectory_parity.py \
+          uv run --no-sync pytest -rs -v tests/validation/test_trajectory_parity.py \
             tests/validation/test_xtc_reader_parity.py \
             tests/validation/test_xtc_distogram_parity.py \
             tests/io/parsing/test_hdf5_integration.py \

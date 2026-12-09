@@ -59,10 +59,6 @@ def test_xtc_frame_coordinates_vs_mdtraj():
     pdb_file = TRAJ_DATA_DIR / "frame0.pdb"
 
     if not xtc_file.exists():
-        xtc_file = Path("/tmp/frame0.xtc")
-        pdb_file = Path("/tmp/frame0.pdb")
-    
-    if not xtc_file.exists():
         xtc_file = TRAJ_DATA_DIR / "test.xtc"
         pdb_file = TRAJ_DATA_DIR / "test.pdb"
 
@@ -224,48 +220,45 @@ def test_trr_import_available():
 # =============================================================================
 
 @pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
-def test_hdf5_parsing_parity():
-    """Verify HDF5 parsing match MDTraj."""
-    # Ensure HDF5 test file exists
-    if not HDF5_FILE.exists():
-        if not TRR_FILE.exists() or not PDB_TOPOLOGY.exists():
-             pytest.skip("Cannot generate HDF5: missing source TRR or PDB")
-        
-        print("Generating HDF5 test file...")
-        traj = mdtraj.load(str(TRR_FILE), top=str(PDB_TOPOLOGY))
-        traj.save(str(HDF5_FILE))
-        
+def test_hdf5_parsing_parity(tmp_path):
+    """Verify HDF5 parsing matches MDTraj."""
+    h5_file = HDF5_FILE
+    if not h5_file.exists():
+        trr_file = TRAJ_DATA_DIR / "frame0.trr"
+        pdb_file = TRAJ_DATA_DIR / "frame0.pdb"
+        if not trr_file.exists() or not pdb_file.exists():
+            trr_file = TRR_FILE
+            pdb_file = PDB_TOPOLOGY
+        if not trr_file.exists() or not pdb_file.exists():
+            pytest.skip("Cannot generate HDF5: missing source TRR or PDB")
+
+        h5_file = tmp_path / "test.h5"
+        traj = mdtraj.load(str(trr_file), top=str(pdb_file))
+        traj.save(str(h5_file))
+
     from proxide.io.parsing.backend import (
         is_hdf5_support_available,
         parse_mdtraj_h5_frame,
         parse_mdtraj_h5_metadata,
     )
-    
+
     if not is_hdf5_support_available():
         pytest.skip("HDF5 support not available (mdcath feature not compiled)")
 
     # Load with MDTraj
-    traj_mdtraj = mdtraj.load(str(HDF5_FILE))
-    
-    # Load with Rust (Metadata)
-    try:
-        metadata = parse_mdtraj_h5_metadata(str(HDF5_FILE))
-    except Exception as e:
-        pytest.skip(f"HDF5 metadata parsing failed: {e}")
-    
+    traj_mdtraj = mdtraj.load(str(h5_file))
+
+    # Load with Rust (Metadata) - let errors fail loudly (#2925)
+    metadata = parse_mdtraj_h5_metadata(str(h5_file))
+
     # Compare counts
     assert metadata.num_frames == traj_mdtraj.n_frames
     assert metadata.num_atoms == traj_mdtraj.n_atoms
-    
+
     # Load frames
     rust_frames = []
     for i in range(metadata.num_frames):
-        try:
-            frame = parse_mdtraj_h5_frame(str(HDF5_FILE), i)
-        except ValueError as e:
-            if "H5Dread" in str(e):
-                pytest.skip(f"Skipping HDF5 read: {e}")
-            raise e
+        frame = parse_mdtraj_h5_frame(str(h5_file), i)
         rust_frames.append(frame.coords)
         
     rust_coords = np.array(rust_frames)

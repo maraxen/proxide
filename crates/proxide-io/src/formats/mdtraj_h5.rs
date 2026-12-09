@@ -255,4 +255,49 @@ mod tests {
         let raw = mdtraj_to_raw_atom_data(&metadata, &frame);
         assert_eq!(raw.num_atoms, 3);
     }
+
+    #[cfg(feature = "hdf5")]
+    #[test]
+    fn test_parse_mdtraj_h5_zlib_compressed() {
+        use tempfile::tempdir;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("test_zlib.h5");
+        let path_str = path.to_str().unwrap();
+
+        {
+            let h5file = hdf5::File::create(path_str).unwrap();
+            let coords = vec![2.5f32; 2 * 3 * 3];
+            h5file
+                .new_dataset::<f32>()
+                .chunk((2, 3, 3))
+                .shuffle()
+                .deflate(1)
+                .shape((2, 3, 3))
+                .create("coordinates")
+                .unwrap()
+                .write_raw(&coords)
+                .unwrap();
+
+            let time = vec![0.25f64, 0.75f64];
+            h5file
+                .new_dataset::<f64>()
+                .chunk((2,))
+                .shuffle()
+                .deflate(1)
+                .shape(2)
+                .create("time")
+                .unwrap()
+                .write(&time)
+                .unwrap();
+        }
+
+        let metadata = parse_mdtraj_h5_metadata(path_str).unwrap();
+        assert_eq!(metadata.num_frames, 2);
+        assert_eq!(metadata.num_atoms, 3);
+
+        let frame = parse_mdtraj_h5_frame(path_str, 1).unwrap();
+        assert_eq!(frame.index, 1);
+        assert_eq!(frame.coords[0], 25.0);
+        assert_eq!(frame.time, Some(0.75));
+    }
 }

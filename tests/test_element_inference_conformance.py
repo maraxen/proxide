@@ -22,12 +22,12 @@ HOW TO RUN
   cargo test -p proxide-core test_infer_element_comprehensive_corpus --lib
 
   # Structural: Python scanner (no Rust compilation)
-  uv run --no-project python tests/test_element_inference_conformance.py
+  uv run --no-sync --no-project python tests/test_element_inference_conformance.py
 
   # Both together as pytest plugin (requires maturin build):
-  uv run pytest tests/test_element_inference_conformance.py::test_comprehensive_element_inference
+  uv run --no-sync pytest tests/test_element_inference_conformance.py::test_comprehensive_element_inference
 
-  NOTE: Avoid bare `uv run pytest` (without --no-project). It triggers proxide_py build
+  NOTE: Always pass `--no-sync` (and `--no-project` for the scanner); bare pytest syncs trigger proxide_py build
   which fails because ATOMTYPE_GFF2.DEF is deliberately absent/gitignored.
 """
 
