@@ -518,6 +518,106 @@ impl ProcessedStructure {
         }
         values
     }
+
+    /// Filter out solvent (`molecule_type == 2`) and/or non-protein `HETATM` atoms
+    /// (`molecule_type == 1 | 3`) according to `spec`, preserving rescued protein
+    /// `HETATM` residues (such as `MSE`/`HSD`, `molecule_type == 0`).
+    ///
+    /// Rebuilds residue/chain metadata only when at least one atom is dropped.
+    pub fn filter_by_output_spec(
+        self,
+        spec: &crate::spec::OutputSpec,
+        config: ResidueClassificationConfig,
+    ) -> Result<Self, String> {
+        let keep_hetatm = spec.keeps_hetatm();
+        if !spec.remove_solvent && keep_hetatm {
+            return Ok(self);
+        }
+
+        let n = self.raw_atoms.num_atoms;
+        let keep_mask: Vec<bool> = (0..n)
+            .map(|i| match self.molecule_type[i] {
+                2 => !spec.remove_solvent,
+                1 | 3 => keep_hetatm,
+                _ => true,
+            })
+            .collect();
+
+        let kept_count = keep_mask.iter().filter(|&&k| k).count();
+        if kept_count == n {
+            return Ok(self);
+        }
+
+        let old_raw = self.raw_atoms;
+        let mut filtered = RawAtomData::with_capacity(kept_count);
+        filtered.hetero_from_records = old_raw.hetero_from_records;
+
+        let mut pending_ter = false;
+        for (i, &keep) in keep_mask.iter().enumerate() {
+            if old_raw.ter_atom_indices.contains(&i) {
+                pending_ter = true;
+            }
+            if !keep {
+                continue;
+            }
+            if pending_ter && filtered.num_atoms > 0 {
+                filtered.ter_atom_indices.push(filtered.num_atoms);
+            }
+            pending_ter = false;
+
+            filtered
+                .coords
+                .extend_from_slice(&old_raw.coords[i * 3..i * 3 + 3]);
+            filtered.atom_names.push(old_raw.atom_names[i].clone());
+            filtered.elements.push(old_raw.elements[i].clone());
+            filtered.serial_numbers.push(old_raw.serial_numbers[i]);
+            filtered.alt_locs.push(old_raw.alt_locs[i]);
+            filtered.res_names.push(old_raw.res_names[i].clone());
+            filtered.res_ids.push(old_raw.res_ids[i]);
+            filtered.insertion_codes.push(old_raw.insertion_codes[i]);
+            filtered.chain_ids.push(old_raw.chain_ids[i].clone());
+            filtered.b_factors.push(old_raw.b_factors[i]);
+            filtered.occupancy.push(old_raw.occupancy[i]);
+            filtered.is_hetatm.push(old_raw.is_hetatm[i]);
+
+            if let Some(ref c) = old_raw.charges {
+                if i < c.len() {
+                    filtered
+                        .charges
+                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
+                        .push(c[i]);
+                }
+            }
+            if let Some(ref r) = old_raw.radii {
+                if i < r.len() {
+                    filtered
+                        .radii
+                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
+                        .push(r[i]);
+                }
+            }
+            if let Some(ref s) = old_raw.sigmas {
+                if i < s.len() {
+                    filtered
+                        .sigmas
+                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
+                        .push(s[i]);
+                }
+            }
+            if let Some(ref e) = old_raw.epsilons {
+                if i < e.len() {
+                    filtered
+                        .epsilons
+                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
+                        .push(e[i]);
+                }
+            }
+
+            filtered.num_atoms += 1;
+        }
+
+        Self::from_raw_with_config(filtered, config)
+    }
 }
 
 /// Rebuild ProcessedStructure and Bonds by sorting atoms to ensure contiguous residues.
@@ -539,14 +639,20 @@ pub fn rebuild_topology(
     // 1. Create permutation
     let mut indices: Vec<usize> = (0..n).collect();
 
-    // Sort key: (ChainID, ResID, AtomOrder/Index)
+    // Sort key: (ChainID, ResID, InsertionCode, AtomOrder/Index)
     indices.sort_by(|&a, &b| {
         let chain_a = &structure.raw_atoms.chain_ids[a];
         let chain_b = &structure.raw_atoms.chain_ids[b];
         let res_a = structure.raw_atoms.res_ids[a];
         let res_b = structure.raw_atoms.res_ids[b];
+        let icode_a = structure.raw_atoms.insertion_codes[a];
+        let icode_b = structure.raw_atoms.insertion_codes[b];
 
-        chain_a.cmp(chain_b).then(res_a.cmp(&res_b)).then(a.cmp(&b)) // Stable relative order
+        chain_a
+            .cmp(chain_b)
+            .then(res_a.cmp(&res_b))
+            .then(icode_a.cmp(&icode_b))
+            .then(a.cmp(&b)) // Stable relative order
     });
 
     // 2. Build mapping (Old -> New)
@@ -1092,5 +1198,317 @@ mod tests {
             build_resname_to_idx()["MET"]
         );
         assert_eq!(processed.molecule_type[0], 0);
+    }
+
+    #[test]
+    fn test_rebuild_topology_keeps_icode_residues_contiguous() {
+        // Must-fire (#3592): residues 52, 52A, 52B share res_seq=52 with different
+        // insertion codes. Appended atoms (such as added hydrogens) at the end of
+        // RawAtomData must sort into their respective insertion-code residue block,
+        // not after all 52/52A/52B heavy atoms.
+        let mut raw = RawAtomData::new();
+        for (serial, atom_name, res_name, i_code, elem) in [
+            (1, "CA", "GLY", ' ', "C"),
+            (2, "CA", "SER", 'A', "C"),
+            (3, "CA", "THR", 'B', "C"),
+            // Appended hydrogens at the end (as add_hydrogens produces):
+            (4, "HA", "GLY", ' ', "H"),
+            (5, "HA", "SER", 'A', "H"),
+            (6, "HA", "THR", 'B', "H"),
+        ] {
+            raw.add_atom(AtomRecord {
+                serial,
+                atom_name: atom_name.to_string(),
+                alt_loc: ' ',
+                res_name: res_name.to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 52,
+                i_code,
+                x: serial as f32,
+                y: 0.0,
+                z: 0.0,
+                occupancy: 1.0,
+                temp_factor: 20.0,
+                element: elem.to_string(),
+                charge: None,
+                radius: None,
+                is_hetatm: false,
+            });
+        }
+        let structure = ProcessedStructure::from_raw(raw).unwrap();
+        let bonds = vec![[0, 3], [1, 4], [2, 5]];
+        let (rebuilt, rebuilt_bonds) =
+            rebuild_topology(structure, bonds, ResidueClassificationConfig::default()).unwrap();
+
+        let keys: Vec<(i32, char, &str)> = (0..rebuilt.raw_atoms.num_atoms)
+            .map(|i| {
+                (
+                    rebuilt.raw_atoms.res_ids[i],
+                    rebuilt.raw_atoms.insertion_codes[i],
+                    rebuilt.raw_atoms.atom_names[i].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                (52, ' ', "CA"),
+                (52, ' ', "HA"),
+                (52, 'A', "CA"),
+                (52, 'A', "HA"),
+                (52, 'B', "CA"),
+                (52, 'B', "HA"),
+            ]
+        );
+        assert_eq!(rebuilt.residue_info.len(), 3);
+        for res in &rebuilt.residue_info {
+            assert_eq!(res.num_atoms, 2);
+            for idx in res.start_atom..(res.start_atom + res.num_atoms) {
+                assert_eq!(rebuilt.raw_atoms.insertion_codes[idx], res.insertion_code);
+            }
+        }
+        assert_eq!(rebuilt_bonds, vec![[0, 1], [2, 3], [4, 5]]);
+    }
+
+    #[test]
+    fn test_rebuild_topology_non_icode_unchanged() {
+        // Must-not-fire (#3592): when all insertion codes are blank (' '),
+        // rebuild_topology preserves the exact relative order by (chain, res_id, index).
+        let mut raw = RawAtomData::new();
+        for (serial, res_seq, atom_name, elem) in [
+            (1, 1, "N", "N"),
+            (2, 1, "CA", "C"),
+            (3, 2, "N", "N"),
+            (4, 2, "CA", "C"),
+            (5, 1, "H", "H"),
+            (6, 2, "H", "H"),
+        ] {
+            raw.add_atom(AtomRecord {
+                serial,
+                atom_name: atom_name.to_string(),
+                alt_loc: ' ',
+                res_name: "ALA".to_string(),
+                chain_id: "A".to_string(),
+                res_seq,
+                i_code: ' ',
+                x: serial as f32,
+                y: 0.0,
+                z: 0.0,
+                occupancy: 1.0,
+                temp_factor: 20.0,
+                element: elem.to_string(),
+                charge: None,
+                radius: None,
+                is_hetatm: false,
+            });
+        }
+        let structure = ProcessedStructure::from_raw(raw).unwrap();
+        let bonds = vec![[0, 4], [2, 5]];
+        let (rebuilt, rebuilt_bonds) =
+            rebuild_topology(structure, bonds, ResidueClassificationConfig::default()).unwrap();
+
+        let keys: Vec<(i32, &str)> = (0..rebuilt.raw_atoms.num_atoms)
+            .map(|i| {
+                (
+                    rebuilt.raw_atoms.res_ids[i],
+                    rebuilt.raw_atoms.atom_names[i].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            vec![(1, "N"), (1, "CA"), (1, "H"), (2, "N"), (2, "CA"), (2, "H"),]
+        );
+        assert_eq!(rebuilt_bonds, vec![[0, 2], [3, 5]]);
+    }
+
+    fn make_mixed_hetatm_raw() -> RawAtomData {
+        let mut raw = RawAtomData::new();
+        // Protein residue (ATOM)
+        raw.add_atom(AtomRecord {
+            serial: 1,
+            atom_name: "CA".to_string(),
+            alt_loc: ' ',
+            res_name: "ALA".to_string(),
+            chain_id: "A".to_string(),
+            res_seq: 1,
+            i_code: ' ',
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: "C".to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: false,
+        });
+        // Rescued protein HETATM (MSE)
+        for (i, (name, elem)) in [
+            ("N", "N"),
+            ("CA", "C"),
+            ("C", "C"),
+            ("O", "O"),
+            ("CB", "C"),
+            ("CG", "C"),
+            ("SE", "SE"),
+            ("CE", "C"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            raw.add_atom(AtomRecord {
+                serial: 2 + i as i32,
+                atom_name: (*name).to_string(),
+                alt_loc: ' ',
+                res_name: "MSE".to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 2,
+                i_code: ' ',
+                x: 2.0 + i as f32,
+                y: 0.0,
+                z: 0.0,
+                occupancy: 1.0,
+                temp_factor: 20.0,
+                element: (*elem).to_string(),
+                charge: None,
+                radius: None,
+                is_hetatm: true,
+            });
+        }
+        // Ligand (HETATM, molecule_type == 1)
+        raw.add_atom(AtomRecord {
+            serial: 10,
+            atom_name: "C1".to_string(),
+            alt_loc: ' ',
+            res_name: "LIG".to_string(),
+            chain_id: "A".to_string(),
+            res_seq: 100,
+            i_code: ' ',
+            x: 20.0,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: "C".to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: true,
+        });
+        raw.add_atom(AtomRecord {
+            serial: 11,
+            atom_name: "C2".to_string(),
+            alt_loc: ' ',
+            res_name: "LIG".to_string(),
+            chain_id: "A".to_string(),
+            res_seq: 100,
+            i_code: ' ',
+            x: 21.5,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: "C".to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: true,
+        });
+        // Ion (HETATM, molecule_type == 3)
+        raw.add_atom(AtomRecord {
+            serial: 12,
+            atom_name: "ZN".to_string(),
+            alt_loc: ' ',
+            res_name: "ZN".to_string(),
+            chain_id: "A".to_string(),
+            res_seq: 200,
+            i_code: ' ',
+            x: 30.0,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: "ZN".to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: true,
+        });
+        // Solvent (HETATM, molecule_type == 2)
+        raw.add_atom(AtomRecord {
+            serial: 13,
+            atom_name: "O".to_string(),
+            alt_loc: ' ',
+            res_name: "HOH".to_string(),
+            chain_id: "A".to_string(),
+            res_seq: 300,
+            i_code: ' ',
+            x: 40.0,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: "O".to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: true,
+        });
+        raw
+    }
+
+    #[test]
+    fn test_filter_by_output_spec_default_preserves_all() {
+        let cfg = ResidueClassificationConfig::default();
+        let structure = ProcessedStructure::from_raw_with_config(make_mixed_hetatm_raw(), cfg)
+            .unwrap()
+            .filter_by_output_spec(&crate::spec::OutputSpec::default(), cfg)
+            .unwrap();
+        assert_eq!(structure.raw_atoms.num_atoms, 13);
+        assert_eq!(structure.solvent_atoms.len(), 1);
+        assert_eq!(structure.ion_atoms.len(), 1);
+        assert_eq!(structure.ligand_groups.len(), 1);
+        assert_eq!(structure.num_residues, 2);
+    }
+
+    #[test]
+    fn test_filter_by_output_spec_remove_solvent_only() {
+        let cfg = ResidueClassificationConfig::default();
+        let spec = crate::spec::OutputSpec {
+            remove_solvent: true,
+            ..Default::default()
+        };
+        let structure = ProcessedStructure::from_raw_with_config(make_mixed_hetatm_raw(), cfg)
+            .unwrap()
+            .filter_by_output_spec(&spec, cfg)
+            .unwrap();
+        assert_eq!(structure.raw_atoms.num_atoms, 12);
+        assert!(structure.solvent_atoms.is_empty());
+        assert_eq!(structure.ion_atoms.len(), 1);
+        assert_eq!(structure.ligand_groups.len(), 1);
+        assert_eq!(structure.num_residues, 2);
+    }
+
+    #[test]
+    fn test_filter_by_output_spec_exclude_hetatm_keeps_rescued_mse() {
+        let cfg = ResidueClassificationConfig::default();
+        for spec in [
+            crate::spec::OutputSpec {
+                include_hetatm: false,
+                ..Default::default()
+            },
+            crate::spec::OutputSpec {
+                remove_hetatm: true,
+                ..Default::default()
+            },
+        ] {
+            let structure = ProcessedStructure::from_raw_with_config(make_mixed_hetatm_raw(), cfg)
+                .unwrap()
+                .filter_by_output_spec(&spec, cfg)
+                .unwrap();
+            assert_eq!(structure.raw_atoms.num_atoms, 10);
+            assert!(structure.ligand_groups.is_empty());
+            assert!(structure.ion_atoms.is_empty());
+            assert_eq!(structure.solvent_atoms.len(), 1);
+            assert_eq!(structure.num_residues, 2);
+            assert_eq!(structure.residue_info[1].res_name, "MSE");
+        }
     }
 }

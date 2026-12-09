@@ -118,7 +118,9 @@ def load_rust(
           (MSE typed with the unknown residue index, as the reference LigandMPNN parser does).
           Passed to `OutputSpec`; an unrecognised value raises ``ValueError``. Reaches this
           function from ``create_protein_dataset(parse_kwargs=...)`` too.
-      **kwargs: Only ``remove_solvent`` is read; any other keyword is not forwarded.
+      **kwargs: Optional ``remove_solvent`` (default False), ``include_hetatm`` (default True),
+          and ``remove_hetatm`` (default False) are forwarded to ``OutputSpec``; any other keyword
+          is not forwarded.
 
   Yields:
       Protein or AtomicSystem instances (as a generator for compatibility).
@@ -131,7 +133,9 @@ def load_rust(
     parameterize_md=populate_physics and bool(force_field_name),
     force_field=force_field_name if populate_physics else None,
     output_format_target=output_format_target or "general",  # Rust requires 'general' or 'mpnn'
-    remove_solvent=kwargs.get("remove_solvent", True),
+    remove_solvent=kwargs.get("remove_solvent", False),
+    include_hetatm=kwargs.get("include_hetatm", True),
+    remove_hetatm=kwargs.get("remove_hetatm", False),
     modified_residue_typing=modified_residue_typing,
   )
 

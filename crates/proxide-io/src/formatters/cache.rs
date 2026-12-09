@@ -266,6 +266,9 @@ pub fn cache_stats() -> (u64, u64, usize) {
 pub fn options_key(spec: &OutputSpec) -> String {
     let mut keyed = spec.clone();
     keyed.enable_caching = false;
+    let keep_hetatm = keyed.keeps_hetatm();
+    keyed.include_hetatm = keep_hetatm;
+    keyed.remove_hetatm = !keep_hetatm;
     format!("{keyed:?}")
 }
 
@@ -501,5 +504,16 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(options_key(&base), options_key(&other));
+
+        let no_hetatm = OutputSpec {
+            include_hetatm: false,
+            ..Default::default()
+        };
+        let rm_hetatm = OutputSpec {
+            remove_hetatm: true,
+            ..Default::default()
+        };
+        assert_ne!(options_key(&base), options_key(&no_hetatm));
+        assert_eq!(options_key(&no_hetatm), options_key(&rm_hetatm));
     }
 }

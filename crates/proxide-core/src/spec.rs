@@ -170,6 +170,15 @@ pub struct OutputSpec {
     pub modified_residue_typing: ModifiedResidueTyping,
 }
 
+impl OutputSpec {
+    /// Effective `include_hetatm` flag after accounting for `remove_hetatm`.
+    ///
+    /// Returns `true` only when `include_hetatm` is `true` and `remove_hetatm` is `false`.
+    pub fn keeps_hetatm(&self) -> bool {
+        self.include_hetatm && !self.remove_hetatm
+    }
+}
+
 impl Default for OutputSpec {
     fn default() -> Self {
         Self {
@@ -178,8 +187,8 @@ impl Default for OutputSpec {
             models: None,
             chains: None,
             remove_hetatm: false,
-            include_hetatm: false,
-            remove_solvent: true,
+            include_hetatm: true,
+            remove_solvent: false,
             residue_range: None,
             add_hydrogens: false,
             hydrogen_source: HydrogenSource::ForceFieldFirst,

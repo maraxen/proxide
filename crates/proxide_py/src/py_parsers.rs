@@ -633,9 +633,10 @@ fn process_models(
     // 3. Process Reference Model (First)
     let ref_raw = models_to_process[0];
     let mut processed = ProcessedStructure::from_raw_with_config(ref_raw.clone(), classification)
+        .and_then(|s| s.filter_by_output_spec(spec, classification))
         .map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!("Structure processing failed: {}", e))
-    })?;
+            pyo3::exceptions::PyValueError::new_err(format!("Structure processing failed: {}", e))
+        })?;
 
     // Normalize protonation states based on local topology and pH
     crate::processing::protonation::determine_protonation_states(
@@ -803,6 +804,7 @@ fn process_models(
                     // We must process each model to map atoms correctly
                     let mut m_processed =
                         ProcessedStructure::from_raw_with_config((*m_raw).clone(), classification)
+                            .and_then(|s| s.filter_by_output_spec(spec, classification))
                             .map_err(|e| {
                                 pyo3::exceptions::PyValueError::new_err(format!(
                                     "Processing model {} failed: {}",

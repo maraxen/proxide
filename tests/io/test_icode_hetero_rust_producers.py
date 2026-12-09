@@ -120,3 +120,55 @@ def test_cache_hit_returns_the_same_codes_and_hetero_as_cold_parse(
         assert sum(bool(h) for h in warm["hetero"]) == sum(
             line.startswith("HETATM") for line in _atom_lines(_fixture_lines())
         )
+
+
+def test_add_hydrogens_on_icode_ligand_keeps_52_52a_52b_contiguous() -> None:
+    """Must-fire (#3592): added hydrogens on 52/52A/52B stay contiguous per residue."""
+    spec_full = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=True)
+    d = proxider.parse_structure(str(FIXTURE), spec_full, "auth")
+
+    chains = d["chain_ids"]
+    res_ids = d["atom_residue_ids"]
+    icodes = d["insertion_codes"]
+    elements = d["elements"]
+
+    seen: set[tuple[str, int, str]] = set()
+    prev: tuple[str, int, str] | None = None
+    for ch, rid, ic in zip(chains, res_ids, icodes, strict=True):
+        key = (ch, int(rid), ic)
+        if key != prev:
+            assert key not in seen, f"residue {key} split across non-contiguous blocks"
+            seen.add(key)
+            prev = key
+
+    for code in (" ", "A", "B"):
+        elems = [
+            el
+            for ch, rid, ic, el in zip(chains, res_ids, icodes, elements, strict=True)
+            if ch == "A" and int(rid) == 52 and ic == code
+        ]
+        assert "H" in elems, f"expected added hydrogens in residue A:52{code}"
+
+    spec_a37 = OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True)
+    d37 = proxider.parse_structure(str(FIXTURE), spec_a37, "auth")
+    assert list(d37["insertion_codes"]) == EXPECTED_RESIDUE_CODES
+
+
+def test_add_hydrogens_on_non_icode_structure_unchanged() -> None:
+    """Must-not-fire (#3592): non-icode structure remains contiguous and ordered."""
+    five_awl = FIXTURE.parent / "5awl.pdb"
+    spec = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=True)
+    d = proxider.parse_structure(str(five_awl), spec, "auth")
+
+    icodes = d["insertion_codes"]
+    assert all(c == " " for c in icodes)
+
+    keys = [(ch, int(rid)) for ch, rid in zip(d["chain_ids"], d["atom_residue_ids"], strict=True)]
+    seen: set[tuple[str, int]] = set()
+    prev: tuple[str, int] | None = None
+    for key in keys:
+        if key != prev:
+            assert key not in seen, f"residue {key} split across non-contiguous blocks"
+            seen.add(key)
+            prev = key
+    assert keys == sorted(keys)
