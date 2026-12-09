@@ -21,7 +21,7 @@ use crate::formats::field_parse::{
     self, truncate_raw_str, TokenFieldErrorKind, IO_MALFORMED_RECORD_CODE,
 };
 use crate::formats::pdb_fields::ResidueTracker;
-use proxide_core::chem::masses::infer_element;
+use proxide_core::chem::masses::infer_element_with_context;
 use proxide_core::structure::{AtomRecord, RawAtomData};
 use std::collections::HashMap;
 use std::fmt;
@@ -251,7 +251,8 @@ fn parse_pqr_line(line: &str, line_no: usize) -> Result<Option<AtomRecord>, PqrF
     // invalid single-letter symbols ("Z", "M"...) -- found during the
     // proxide-brittle-parsing sweep (task 260909_dhfr_gap_tranche2) that
     // also found and fixed the identical pattern in `pdb.rs`.
-    let element = infer_element(&atom_name)
+    let is_hetatm = record_type == "HETATM";
+    let element = infer_element_with_context(&atom_name, &res_name, is_hetatm)
         .map(str::to_string)
         .ok_or_else(|| {
             PqrFieldError::new(
@@ -279,7 +280,7 @@ fn parse_pqr_line(line: &str, line_no: usize) -> Result<Option<AtomRecord>, PqrF
         element,
         charge: Some(charge),
         radius: Some(radius),
-        is_hetatm: record_type == "HETATM",
+        is_hetatm,
     }))
 }
 
@@ -709,5 +710,26 @@ mod tests {
         assert!(err_str.contains("chain=A"));
         assert!(err_str.contains("res_seq=1"));
         assert!(err_str.contains("line 5"));
+    }
+
+    #[test]
+    fn test_pqr_ions_neutron_dod_and_atom_ca_control() {
+        let pqr = "\
+ATOM      1  CA  ALA A   1      20.154  29.699   5.276   0.0000  1.7000
+ATOM      2  DA  ALA A   1      20.500  30.000   5.500   0.0900  1.1000
+HETATM    3  CA  CA  B   1      10.000   0.000   0.000   2.0000  1.7000
+ATOM      4  CA  CA  B   2      12.000   0.000   0.000   2.0000  1.7000
+HETATM    5  NA  NA  B   3      14.000   0.000   0.000   1.0000  1.8680
+HETATM    6  MG  MG  B   4      16.000   0.000   0.000   2.0000  1.4000
+HETATM    7  ZN  ZN  B   5      18.000   0.000   0.000   2.0000  1.3900
+HETATM    8  O   DOD W   1      20.000   0.000   0.000  -0.8340  1.5000
+HETATM    9  D1  DOD W   1      20.957   0.000   0.000   0.4170  0.0000
+HETATM   10  D2  DOD W   1      19.760   0.927   0.000   0.4170  0.0000
+";
+        let raw = parse_from_string(pqr).unwrap();
+        assert_eq!(
+            raw.elements,
+            vec!["C", "D", "Ca", "Ca", "Na", "Mg", "Zn", "O", "D", "D"]
+        );
     }
 }

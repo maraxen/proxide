@@ -1,4 +1,5 @@
 use crate::models::{Atom, Chain, Residue, Topology};
+use proxide_core::chem::masses::is_hydrogen;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
@@ -133,11 +134,6 @@ fn is_water_residue(res_name: &str) -> bool {
 /// Check if a residue is an ion (NA, CL, MG, ZN, CA, K).
 fn is_ion(r: &Residue) -> bool {
     matches!(r.name.as_str(), "NA" | "CL" | "MG" | "ZN" | "CA" | "K")
-}
-
-/// Check if an atom is a hydrogen.
-fn is_hydrogen(element: &str) -> bool {
-    element == "H" || element == "D"
 }
 
 /// Compute Euclidean distance between two 3D points.

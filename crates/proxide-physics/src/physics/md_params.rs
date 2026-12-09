@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::{
     ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, ImproperTorsionParam,
     NonbondedException, NonbondedParam, ProperTorsionParam, Topology,
@@ -313,16 +314,19 @@ pub fn parameterize_structure(
                             res_info.start_atom..(res_info.start_atom + res_info.num_atoms)
                         {
                             let element = &processed.raw_atoms.elements[atom_idx];
-                            let (fb_sigma, fb_epsilon) = match element.to_uppercase().as_str() {
-                                "H" => (0.1069, 0.065),
-                                "C" => (0.34, 0.36),
-                                "N" => (0.325, 0.71),
-                                "O" => (0.296, 0.88),
-                                "S" => (0.356, 1.04),
-                                _ => (
-                                    crate::physics::constants::DEFAULT_SIGMA,
-                                    crate::physics::constants::DEFAULT_EPSILON,
-                                ),
+                            let (fb_sigma, fb_epsilon) = if is_hydrogen(element) {
+                                (0.1069, 0.065)
+                            } else {
+                                match element.to_uppercase().as_str() {
+                                    "C" => (0.34, 0.36),
+                                    "N" => (0.325, 0.71),
+                                    "O" => (0.296, 0.88),
+                                    "S" => (0.356, 1.04),
+                                    _ => (
+                                        crate::physics::constants::DEFAULT_SIGMA,
+                                        crate::physics::constants::DEFAULT_EPSILON,
+                                    ),
+                                }
                             };
                             sigmas[atom_idx] = fb_sigma;
                             epsilons[atom_idx] = fb_epsilon;
@@ -398,7 +402,7 @@ pub fn parameterize_structure(
                 num_parameterized += 1;
             } else {
                 let element = &processed.raw_atoms.elements[atom_idx];
-                if element.eq_ignore_ascii_case("H") {
+                if is_hydrogen(element) {
                     unmatched_h_indices.push(atom_idx);
                 } else {
                     num_skipped += 1;
@@ -529,21 +533,20 @@ pub fn parameterize_structure(
                     let mut recognized = true;
                     for &atom_idx in mol_atoms {
                         let element = processed.raw_atoms.elements[atom_idx].to_uppercase();
-                        let slot: &'static str = match element.as_str() {
-                            "O" => "O",
-                            "H" => {
-                                h_seen += 1;
-                                if h_seen == 1 {
-                                    "H1"
-                                } else {
-                                    "H2"
-                                }
+                        let slot: &'static str = if is_hydrogen(&element) {
+                            h_seen += 1;
+                            if h_seen == 1 {
+                                "H1"
+                            } else {
+                                "H2"
                             }
-                            _ if model.has_virtual_sites => "M",
-                            _ => {
-                                recognized = false;
-                                break;
-                            }
+                        } else if element == "O" {
+                            "O"
+                        } else if model.has_virtual_sites {
+                            "M"
+                        } else {
+                            recognized = false;
+                            break;
                         };
                         slot_names.push(slot);
                     }
@@ -2260,5 +2263,55 @@ mod tests {
             Err(ParamError::UnparameterizedAtoms(n)) => assert_eq!(n, 2),
             other => panic!("expected UnparameterizedAtoms(2), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_parameterize_heavy_water_dod_tip3p() {
+        let ff = make_test_forcefield();
+        let mut raw = RawAtomData::new();
+        for (i, name) in ["N", "CA", "C"].iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: (i + 1) as i32,
+                atom_name: (*name).to_string(),
+                res_name: "ALA".to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 1,
+                x: i as f32 * 1.5,
+                y: 100.0,
+                z: 0.0,
+                element: (if *name == "N" { "N" } else { "C" }).to_string(),
+                ..AtomRecord::default()
+            });
+        }
+        let water_geom: [[f32; 3]; 3] =
+            [[0.0, 0.0, 0.0], [0.9572, 0.0, 0.0], [-0.2397, 0.9266, 0.0]];
+        for (idx, (name, elem)) in [("O", "O"), ("D1", "D"), ("D2", "D")].iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: (10 + idx) as i32,
+                atom_name: (*name).to_string(),
+                res_name: "DOD".to_string(),
+                chain_id: "W".to_string(),
+                res_seq: 100,
+                x: water_geom[idx][0],
+                y: water_geom[idx][1],
+                z: water_geom[idx][2],
+                element: (*elem).to_string(),
+                is_hetatm: true,
+                ..AtomRecord::default()
+            });
+        }
+        let structure = ProcessedStructure::from_raw(raw).unwrap();
+        let coords_slice: &[[f32; 3]] = bytemuck::cast_slice(&structure.raw_atoms.coords);
+        let topology = proxide_geometry::geometry::topology::generate_topology(
+            coords_slice,
+            &structure.raw_atoms.elements,
+            1.3,
+        );
+        let params =
+            parameterize_structure(&structure, &topology, &ff, &ParamOptions::default()).unwrap();
+        assert!((params.charges[3] - (-0.834)).abs() < 1e-4);
+        assert!((params.charges[4] - 0.417).abs() < 1e-4);
+        assert!((params.charges[5] - 0.417).abs() < 1e-4);
+        assert!(params.unparameterized_atoms.is_empty());
     }
 }

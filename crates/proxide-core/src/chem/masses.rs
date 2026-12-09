@@ -1,7 +1,11 @@
-//! Atomic mass assignment utilities
+//! Atomic mass assignment and element inference utilities
 //!
-//! Provides functions to assign atomic masses based on element type.
-//! Used for MD simulations.
+//! Provides functions to assign atomic masses and infer elements from atom names.
+//! Used for MD simulations and structure file parsing.
+
+use crate::chem::ccd::{chem_comp_type, is_peptide_linking_type};
+use crate::chem::elements::canonical_element_symbol;
+use crate::chem::residues::RESTYPE_1TO3;
 
 /// Get atomic mass for an element symbol (in amu/Da)
 ///
@@ -121,6 +125,7 @@ pub fn infer_element(atom_name: &str) -> Option<&'static str> {
     let first = name.chars().next()?;
     match first {
         'H' | 'h' => Some("H"),
+        'D' | 'd' if name.len() == 1 => Some("D"),
         'C' | 'c' => Some("C"),
         'N' | 'n' => Some("N"),
         'O' | 'o' => Some("O"),
@@ -131,6 +136,166 @@ pub fn infer_element(atom_name: &str) -> Option<&'static str> {
         'K' | 'k' => Some("K"),
         _ => None,
     }
+}
+
+/// Return `true` when `element` denotes any hydrogen isotope (`"H"`, `"D"`, or `"T"`),
+/// matched ASCII case-insensitively after trimming surrounding whitespace.
+pub fn is_hydrogen(element: &str) -> bool {
+    let trimmed = element.trim();
+    trimmed.eq_ignore_ascii_case("H")
+        || trimmed.eq_ignore_ascii_case("D")
+        || trimmed.eq_ignore_ascii_case("T")
+}
+
+/// Check whether `(stripped_atom_name, atom_base, res_name, is_hetatm)` identifies
+/// a monoatomic ion whose element could otherwise collide with protein atom names
+/// (e.g. `HETATM ... CA CA` -> `"Ca"` vs protein `ATOM ... CA ALA` -> `"C"`).
+fn infer_ion_element(
+    stripped: &str,
+    atom_base: &str,
+    res: &str,
+    is_hetatm: bool,
+) -> Option<&'static str> {
+    if res.is_empty() {
+        return None;
+    }
+    let res_upper = res.to_ascii_uppercase();
+
+    // Unambiguous ion residue names (including PQR/PDB files that emit ions as ATOM).
+    match res_upper.as_str() {
+        "CA" if atom_base.eq_ignore_ascii_case("CA") => return Some("Ca"),
+        "CAL" | "CA2"
+            if stripped.eq_ignore_ascii_case(&res_upper)
+                || atom_base.eq_ignore_ascii_case("CA") =>
+        {
+            return Some("Ca");
+        }
+        "SOD" if stripped.eq_ignore_ascii_case("SOD") || atom_base.eq_ignore_ascii_case("NA") => {
+            return Some("Na");
+        }
+        "POT" if stripped.eq_ignore_ascii_case("POT") || atom_base.eq_ignore_ascii_case("K") => {
+            return Some("K");
+        }
+        "CLA" if stripped.eq_ignore_ascii_case("CLA") || atom_base.eq_ignore_ascii_case("CL") => {
+            return Some("Cl");
+        }
+        "MG2" if stripped.eq_ignore_ascii_case("MG2") || atom_base.eq_ignore_ascii_case("MG") => {
+            return Some("Mg");
+        }
+        "ZN2" if stripped.eq_ignore_ascii_case("ZN2") || atom_base.eq_ignore_ascii_case("ZN") => {
+            return Some("Zn");
+        }
+        "FE2" | "FE3"
+            if stripped.eq_ignore_ascii_case(&res_upper)
+                || atom_base.eq_ignore_ascii_case("FE") =>
+        {
+            return Some("Fe");
+        }
+        "CU1" | "CU2"
+            if stripped.eq_ignore_ascii_case(&res_upper)
+                || atom_base.eq_ignore_ascii_case("CU") =>
+        {
+            return Some("Cu");
+        }
+        "MN2" | "MN3"
+            if stripped.eq_ignore_ascii_case(&res_upper)
+                || atom_base.eq_ignore_ascii_case("MN") =>
+        {
+            return Some("Mn");
+        }
+        "IOD" if stripped.eq_ignore_ascii_case("IOD") || atom_base.eq_ignore_ascii_case("I") => {
+            return Some("I");
+        }
+        _ => {}
+    }
+
+    // General HETATM single-element residue: `res_name` is an IUPAC symbol and
+    // matches the atom name base (e.g. `HETATM ... ZN ZN`, `HETATM ... AU AU`,
+    // `HETATM ... CD CD`, `HETATM ... HG HG`).
+    if is_hetatm {
+        if let Some(sym) = canonical_element_symbol(&res_upper) {
+            if !matches!(sym, "X" | "H" | "D" | "T") && atom_base.eq_ignore_ascii_case(&res_upper) {
+                return Some(sym);
+            }
+        }
+    }
+
+    None
+}
+
+/// Return `true` when `res_name` / `is_hetatm` indicates a context where `D*`
+/// atom names represent deuterium rather than an unknown/arbitrary ligand symbol.
+fn is_deuterium_context(stripped: &str, res: &str, is_hetatm: bool) -> bool {
+    if stripped.eq_ignore_ascii_case("D") {
+        return true;
+    }
+    if res.eq_ignore_ascii_case("DOD")
+        || res.eq_ignore_ascii_case("D2O")
+        || res.eq_ignore_ascii_case("HDO")
+    {
+        return true;
+    }
+    if !is_hetatm {
+        return true;
+    }
+    let res_upper = res.to_ascii_uppercase();
+    if matches!(
+        res_upper.as_str(),
+        "ACE"
+            | "NME"
+            | "NH2"
+            | "HSD"
+            | "HSE"
+            | "HSP"
+            | "HID"
+            | "HIE"
+            | "HIP"
+            | "ASH"
+            | "GLH"
+            | "LYN"
+            | "CYX"
+            | "CYM"
+    ) {
+        return true;
+    }
+    if RESTYPE_1TO3.iter().any(|(_, three)| *three == res_upper) {
+        return true;
+    }
+    chem_comp_type(&res_upper).is_some_and(is_peptide_linking_type)
+}
+
+/// Infer element from an atom name using residue name and `HETATM` record context.
+///
+/// Extends [`infer_element`] for blank-element-column parsing in PDB, mmCIF, and PQR:
+/// - `HETATM` / ion residues (`CA`, `NA`, `CL`, `ZN`, `MG`, `FE`, `CU`, `MN`, `K`,
+///   `CAL`, `SOD`, `CLA`, `POT`, etc.) infer the ion element (e.g. `HETATM CA/CA` ->
+///   `Some("Ca")`) while protein `ATOM CA/ALA` and `HETATM CA/MSE` stay `Some("C")`.
+/// - Heavy water (`DOD`, `D2O`, `HDO`), `ATOM` polymer residues, and peptide/cap
+///   `HETATM` residues resolve deuterated `D*` atom names (`D`, `D1`, `DA`, `DH`,
+///   `1DB2`, ...) to `Some("D")`, while leaving `CD`/`CD1`/`CG` as `Some("C")` and
+///   unknown `HETATM` `D*` names (e.g. `HETATM D1/ION`) as `None`.
+pub fn infer_element_with_context(
+    atom_name: &str,
+    res_name: &str,
+    is_hetatm: bool,
+) -> Option<&'static str> {
+    let name = atom_name.trim();
+    let stripped = name.trim_start_matches(|c: char| c.is_ascii_digit());
+    if stripped.is_empty() {
+        return None;
+    }
+    let res = res_name.trim();
+    let atom_base = stripped.trim_end_matches(|c: char| c.is_ascii_digit());
+
+    if let Some(ion_elem) = infer_ion_element(stripped, atom_base, res, is_hetatm) {
+        return Some(ion_elem);
+    }
+
+    if stripped.starts_with(['D', 'd']) && is_deuterium_context(stripped, res, is_hetatm) {
+        return Some("D");
+    }
+
+    infer_element(name)
 }
 
 #[cfg(test)]
@@ -268,5 +433,99 @@ mod tests {
         ] {
             assert_eq!(get_mass(elem), None, "{elem:?} must return None");
         }
+    }
+
+    #[test]
+    fn test_is_hydrogen_isotopes_and_case() {
+        for sym in ["H", "h", "D", "d", "T", "t", " H ", " d ", "\tT\n"] {
+            assert!(is_hydrogen(sym), "{sym:?} must be hydrogen");
+        }
+        for sym in ["", "  ", "C", "N", "O", "He", "Hg", "Na", "Ca", "HD", "D1"] {
+            assert!(!is_hydrogen(sym), "{sym:?} must not be hydrogen");
+        }
+    }
+
+    #[test]
+    fn test_infer_element_with_context_ions_and_controls() {
+        // HETATM single-atom ions resolve to their ion element.
+        for (atom, res, want) in [
+            ("CA", "CA", "Ca"),
+            ("NA", "NA", "Na"),
+            ("CL", "CL", "Cl"),
+            ("ZN", "ZN", "Zn"),
+            ("MG", "MG", "Mg"),
+            ("FE", "FE", "Fe"),
+            ("CU", "CU", "Cu"),
+            ("MN", "MN", "Mn"),
+            ("K", "K", "K"),
+            ("CAL", "CAL", "Ca"),
+            ("SOD", "SOD", "Na"),
+            ("CLA", "CLA", "Cl"),
+            ("POT", "POT", "K"),
+            ("AU", "AU", "Au"),
+            ("CD", "CD", "Cd"),
+            ("HG", "HG", "Hg"),
+        ] {
+            assert_eq!(
+                infer_element_with_context(atom, res, true),
+                Some(want),
+                "HETATM {atom}/{res}"
+            );
+        }
+
+        // Known ion residue CA also resolves to Ca when emitted as ATOM (e.g. PQR).
+        assert_eq!(infer_element_with_context("CA", "CA", false), Some("Ca"));
+
+        // Negative controls: protein ATOM CA and HETATM modified/ligand CA stay C.
+        assert_eq!(infer_element_with_context("CA", "ALA", false), Some("C"));
+        assert_eq!(infer_element_with_context("CA", "MSE", true), Some("C"));
+        assert_eq!(infer_element_with_context("CA", "LIG", true), Some("C"));
+        assert_eq!(infer_element_with_context("AU", "ION", true), None);
+    }
+
+    #[test]
+    fn test_infer_element_with_context_deuterium_and_heavy_water() {
+        // Heavy water (DOD / D2O / HDO)
+        for res in ["DOD", "D2O", "HDO"] {
+            assert_eq!(infer_element_with_context("O", res, true), Some("O"));
+            for atom in ["D", "D1", "D2", "1D", "2D"] {
+                assert_eq!(
+                    infer_element_with_context(atom, res, true),
+                    Some("D"),
+                    "{atom} in {res}"
+                );
+            }
+        }
+
+        // Neutron-diffraction protein ATOM records & peptide HETATM caps
+        for (atom, res, het) in [
+            ("D", "ALA", false),
+            ("D1", "ALA", false),
+            ("DA", "GLY", false),
+            ("DH2", "TRP", false),
+            ("1DB2", "PHE", false),
+            ("2DG1", "ILE", false),
+            ("DA", "MSE", true),
+            ("1DH3", "ACE", true),
+            ("DH3", "NME", true),
+            ("DB1", "HSD", true),
+        ] {
+            assert_eq!(
+                infer_element_with_context(atom, res, het),
+                Some("D"),
+                "{atom}/{res} het={het}"
+            );
+        }
+
+        // Carbon/nitrogen/oxygen/sulfur delta names stay heavy elements.
+        assert_eq!(infer_element_with_context("CD", "PRO", false), Some("C"));
+        assert_eq!(infer_element_with_context("CD1", "LEU", false), Some("C"));
+        assert_eq!(infer_element_with_context("CG", "GLU", false), Some("C"));
+        assert_eq!(infer_element_with_context("ND1", "HIS", false), Some("N"));
+        assert_eq!(infer_element_with_context("OD1", "ASP", false), Some("O"));
+
+        // Non-deuterium HETATM D1 stays unknown.
+        assert_eq!(infer_element_with_context("D1", "ION", true), None);
+        assert_eq!(infer_element_with_context("D", "ION", true), Some("D"));
     }
 }

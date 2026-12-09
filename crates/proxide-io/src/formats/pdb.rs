@@ -312,4 +312,29 @@ END
         assert_eq!(processed.num_residues, 3);
         assert_eq!(processed.ter_positions, vec![2]);
     }
+
+    #[test]
+    fn test_pdb_neutron_dod_and_blank_element_ions() {
+        let pdb_content = "\
+ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00  0.00            
+ATOM      3  DA  ALA A   1       1.500   1.000   0.000  1.00  0.00            
+ATOM      4  D   ALA A   1      -0.500  -0.800   0.000  1.00  0.00           D
+ATOM      5  CD1 LEU A   2       2.500   0.500   0.000  1.00  0.00            
+HETATM    6  CA  MSE A   3       4.000   0.000   0.000  1.00  0.00            
+HETATM    7  CA   CA B   1      10.000   0.000   0.000  1.00  0.00            
+HETATM    8  NA   NA B   2      12.000   0.000   0.000  1.00  0.00            
+HETATM    9  MG   MG B   3      14.000   0.000   0.000  1.00  0.00            
+HETATM   10  ZN   ZN B   4      16.000   0.000   0.000  1.00  0.00            
+HETATM   11  O   DOD W   1      20.000   0.000   0.000  1.00  0.00           O
+HETATM   12  D1  DOD W   1      20.957   0.000   0.000  1.00  0.00            
+HETATM   13  D2  DOD W   1      19.760   0.927   0.000  1.00  0.00           D
+END
+";
+        let (raw, _) = parse_pdb_from_reader(pdb_content.as_bytes()).unwrap();
+        assert_eq!(
+            raw.elements,
+            vec!["N", "C", "D", "D", "C", "C", "Ca", "Na", "Mg", "Zn", "O", "D", "D"]
+        );
+    }
 }

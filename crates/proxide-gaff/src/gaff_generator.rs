@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::topology::Topology;
 use proxide_core::forcefield::types::{
     ForceField, HarmonicAngleParam, HarmonicBondParam, ImproperTorsionParam, NonbondedParam,
@@ -542,7 +543,7 @@ impl GaffAtomTyper {
         // Second pass: refine hydrogen types based on parent atom
         let initial_types = types.clone();
         for (i, element) in elements.iter().enumerate() {
-            if element.to_uppercase() == "H" {
+            if is_hydrogen(element) {
                 if let Some(neighbors) = topology.adjacency.get(&i) {
                     if let Some(&parent_idx) = neighbors.first() {
                         if let Some(parent_type) = initial_types.get(parent_idx) {
@@ -569,17 +570,21 @@ impl GaffAtomTyper {
         is_ring: bool,
         neighbor_elements: &[String],
     ) -> String {
-        let elem_normalized = element.to_uppercase();
-        let elem_key = match elem_normalized.as_str() {
-            "CL" => "Cl".to_string(),
-            "BR" => "Br".to_string(),
-            other => {
-                // Capitalize first letter only
-                let mut s = other.to_lowercase();
-                if let Some(c) = s.get_mut(0..1) {
-                    c.make_ascii_uppercase();
+        let elem_key = if is_hydrogen(element) {
+            "H".to_string()
+        } else {
+            let elem_normalized = element.to_uppercase();
+            match elem_normalized.as_str() {
+                "CL" => "Cl".to_string(),
+                "BR" => "Br".to_string(),
+                other => {
+                    // Capitalize first letter only
+                    let mut s = other.to_lowercase();
+                    if let Some(c) = s.get_mut(0..1) {
+                        c.make_ascii_uppercase();
+                    }
+                    s
                 }
-                s
             }
         };
 
@@ -609,9 +614,13 @@ impl GaffAtomTyper {
                 // Check neighbor elements if specified
                 if let Some(expected_neighbors) = &rule.neighbor_elements {
                     let has_required = expected_neighbors.iter().all(|req| {
-                        neighbor_elements
-                            .iter()
-                            .any(|n| n.to_uppercase() == req.to_uppercase())
+                        neighbor_elements.iter().any(|n| {
+                            if is_hydrogen(req) {
+                                is_hydrogen(n)
+                            } else {
+                                n.to_uppercase() == req.to_uppercase()
+                            }
+                        })
                     });
                     if !has_required {
                         matches = false;
@@ -1357,5 +1366,31 @@ mod tests {
         let dihedrals = gen.collect_proper_dihedrals(&atom_types, &topo);
 
         assert!(!dihedrals.is_empty());
+    }
+
+    #[test]
+    fn test_deuterated_hydroxyl_gaff_typing() {
+        let gen = GaffTemplateGenerator::new("gaff-2.11", None).unwrap();
+        // Methanol CH3-OD: C(0)-O(1)-D(2), C-H(3,4,5)
+        let elements = vec![
+            "C".to_string(),
+            "O".to_string(),
+            "D".to_string(),
+            "H".to_string(),
+            "H".to_string(),
+            "H".to_string(),
+        ];
+        let bonds = vec![
+            proxide_core::forcefield::topology::Bond::new(0, 1),
+            proxide_core::forcefield::topology::Bond::new(1, 2),
+            proxide_core::forcefield::topology::Bond::new(0, 3),
+            proxide_core::forcefield::topology::Bond::new(0, 4),
+            proxide_core::forcefield::topology::Bond::new(0, 5),
+        ];
+        let topo = proxide_core::forcefield::topology::Topology::new(bonds, &elements);
+        let atom_types = gen.assign_atom_types(&elements, &topo);
+        assert_eq!(atom_types[1], "oh");
+        assert_eq!(atom_types[2], "ho");
+        assert_eq!(atom_types[3], "hc");
     }
 }

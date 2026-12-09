@@ -1,5 +1,6 @@
 use crate::geometry::cell_list::find_neighbors_within_cutoff_fast;
 use crate::geometry::distances::euclidean_distance_squared;
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::topology::{Bond, Topology};
 use proxide_core::forcefield::ResidueTemplate;
 use proxide_core::processing::ProcessedStructure;
@@ -29,7 +30,7 @@ pub fn assign_template_hydrogens(
             .iter()
             .find(|a| &a.name == name1)
             .and_then(|ta| ff.get_atom_type(&ta.atom_type))
-            .map(|at| at.element.eq_ignore_ascii_case("H"))
+            .map(|at| is_hydrogen(&at.element))
             .unwrap_or(name1.starts_with('H') && name1 != "HG");
 
         let a2_is_h = template
@@ -37,7 +38,7 @@ pub fn assign_template_hydrogens(
             .iter()
             .find(|a| &a.name == name2)
             .and_then(|ta| ff.get_atom_type(&ta.atom_type))
-            .map(|at| at.element.eq_ignore_ascii_case("H"))
+            .map(|at| is_hydrogen(&at.element))
             .unwrap_or(name2.starts_with('H'));
 
         if a1_is_h && !a2_is_h {
@@ -67,7 +68,7 @@ pub fn assign_template_hydrogens(
             .filter(|(_, &gidx)| {
                 gidx >= res_info.start_atom
                     && gidx < res_info.start_atom + res_info.num_atoms
-                    && !processed.raw_atoms.elements[gidx].eq_ignore_ascii_case("H")
+                    && !is_hydrogen(&processed.raw_atoms.elements[gidx])
             })
             .map(|(&tname, &gidx)| (gidx, tname))
             .collect();
@@ -114,8 +115,10 @@ pub fn assign_template_hydrogens(
 }
 /// Values from Cambridge Structural Database / inner logic of many tools
 pub fn get_covalent_radius(element: &str) -> f32 {
+    if is_hydrogen(element) {
+        return 0.31;
+    }
     match element.to_uppercase().as_str() {
-        "H" => 0.31,
         "C" => 0.76,
         "N" => 0.71,
         "O" => 0.66,
@@ -238,5 +241,21 @@ mod tests {
 
         // 2 bonds
         assert_eq!(bonds.len(), 2);
+    }
+
+    #[test]
+    fn test_deuterium_covalent_radius_and_dod_bonds() {
+        assert!((get_covalent_radius("D") - 0.31).abs() < 1e-6);
+        assert!((get_covalent_radius("T") - 0.31).abs() < 1e-6);
+
+        let coords = [
+            [0.0, 0.0, 0.0],    // O
+            [0.96, 0.0, 0.0],   // D1
+            [-0.24, 0.93, 0.0], // D2
+        ];
+        let elements = vec!["O".to_string(), "D".to_string(), "D".to_string()];
+        let bonds = infer_bonds(&coords, &elements, 1.3);
+        assert_eq!(bonds.len(), 2);
+        assert!(bonds.iter().all(|b| b[0] == 0 || b[1] == 0));
     }
 }

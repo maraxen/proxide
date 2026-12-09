@@ -27,7 +27,7 @@
 
 use std::collections::HashMap;
 
-use proxide_core::chem::masses::infer_element;
+use proxide_core::chem::masses::{infer_element, is_hydrogen};
 
 use crate::physics::gb_params::{table, ParameterSource};
 
@@ -124,7 +124,7 @@ pub fn assign_mbondi2_radii_with_provenance(
     for (i, name) in atom_names.iter().enumerate() {
         let element = infer_element(name);
 
-        if element == Some("H") {
+        if element.is_some_and(is_hydrogen) {
             // mbondi2's hydrogen radius depends on the element it is bonded to.
             // The reference implementation inspects only the FIRST bonded
             // neighbour, so we do too -- a hydrogen with more than one bond is
@@ -183,7 +183,8 @@ pub fn assign_obc2_scaling_factors_with_provenance(atom_names: &[String]) -> Ass
     let mut sources = Vec::with_capacity(atom_names.len());
 
     for name in atom_names {
-        match infer_element(name).and_then(|e| params.screen(e)) {
+        let element = infer_element(name).map(|e| if is_hydrogen(e) { "H" } else { e });
+        match element.and_then(|e| params.screen(e)) {
             Some(s) => {
                 values.push(s);
                 sources.push(ParameterSource::Tabulated.as_u8());
@@ -380,5 +381,23 @@ mod tests {
         };
         assert!(!p.all_licensed());
         assert_eq!(p.unlicensed_atoms(), vec![0]);
+    }
+
+    #[test]
+    fn deuterium_mbondi2_and_obc2_treated_as_hydrogen() {
+        let atom_names = names(&["N", "D", "C", "H"]);
+        let bonds = vec![[0, 1], [2, 3]];
+        let radii = assign_mbondi2_radii_with_provenance(&atom_names, &bonds);
+        assert!(radii.all_licensed());
+        assert_eq!(
+            radii.sources[1],
+            ParameterSource::HydrogenBondedToNitrogen.as_u8()
+        );
+        assert!((radii.values[1] - 1.30).abs() < 1e-6);
+
+        let screen = assign_obc2_scaling_factors_with_provenance(&names(&["D"]));
+        assert!(screen.all_licensed());
+        assert_eq!(screen.sources[0], ParameterSource::Tabulated.as_u8());
+        assert!((screen.values[0] - 0.85).abs() < 1e-6);
     }
 }

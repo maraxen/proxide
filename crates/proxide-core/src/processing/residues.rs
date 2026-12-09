@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+use crate::chem::masses::is_hydrogen;
 use crate::chem::{
     build_resname_to_idx, chem_comp_type, is_peptide_linking_type, resolve_variant_alias,
     AliasMatchConfig, ResidueNamingConvention, UNK_RESTYPE_INDEX,
@@ -193,14 +194,14 @@ impl ProcessedStructure {
             let res_name = &raw_atoms.res_names[start_atom];
             let is_hetatm = raw_atoms.is_hetatm[start_atom];
 
-            // Observed heavy atom names (element != "H") for this residue
+            // Observed heavy atom names (!is_hydrogen) for this residue
             // instance, used by the CHARMM/AMBER alias-resolution
             // atom-composition check below. Computed regardless of is_hetatm,
             // since a variant name (e.g. HSD) can in principle arrive under
             // either record type.
             let observed_heavy_atoms: HashSet<&str> = atom_indices
                 .iter()
-                .filter(|&&idx| raw_atoms.elements[idx] != "H")
+                .filter(|&&idx| !is_hydrogen(&raw_atoms.elements[idx]))
                 .map(|&idx| raw_atoms.atom_names[idx].as_str())
                 .collect();
 
