@@ -7,6 +7,7 @@ class OutputSpec:
   add_hydrogens: bool
   compute_electrostatics: bool
   include_hetatm: bool
+  remove_hetatm: bool
   remove_solvent: bool
   coord_format: CoordFormat
   models: list[int] | None

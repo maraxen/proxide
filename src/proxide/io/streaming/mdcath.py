@@ -190,12 +190,15 @@ def _get_static_features_mdcath(
     chain_index = np.zeros(num_residues, dtype=np.int32)
 
   atom_mask_37 = np.zeros((num_residues, 37), dtype=bool)
-  three_to_one = {name: name for name in np.unique(resnames)}
   for i, resname in enumerate(resnames):
-    if resname in three_to_one:
-      for atom_name in rc.restype_name_to_atom14_names[three_to_one[resname]]:
-        if atom_name in rc.atom_order:
-          atom_mask_37[i, rc.atom_order[atom_name]] = True
+    canonical = rc.normalize_resname(str(resname))
+    atom14_names = rc.restype_name_to_atom14_names.get(
+      canonical,
+      rc.restype_name_to_atom14_names[rc.unk_restype],
+    )
+    for atom_name in atom14_names:
+      if atom_name in rc.atom_order:
+        atom_mask_37[i, rc.atom_order[atom_name]] = True
 
   sample_coords_shape = cast(
     "h5py.Dataset",

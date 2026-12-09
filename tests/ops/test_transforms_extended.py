@@ -309,3 +309,96 @@ class TestBFactorOccupancyThroughPadAndStack:
     protein = self._atom37().replace(b_factors=None, occupancies=None)
     batch = transforms.pad_and_collate_proteins([protein, protein])
     assert batch.b_factors is None and batch.occupancies is None
+
+
+class TestInterModeConcatScalarAndFormats:
+  """#2921: inter-mode concatenation across Atom37/Atom14/Full and 0-d/scalar/metadata leaves."""
+
+  PDB = "tests/data/5awl.pdb"
+
+  def test_concatenate_5awl_across_formats(self) -> None:
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    for fmt in (CoordFormat.Atom37, CoordFormat.Atom14, CoordFormat.Full):
+      protein = parse_structure(self.PDB, OutputSpec(coord_format=fmt), use_jax=False)
+      out = transforms.concatenate_proteins_for_inter_mode([protein, protein])
+      expected_len = protein.coordinates.shape[0] * 2
+      assert out.coordinates.shape[0] == 1
+      assert out.coordinates.shape[1] == expected_len
+      assert out.mapping.shape == (1, expected_len)
+      assert out.format == protein.format
+      assert out.source == protein.source
+      assert out.numbering == "auth"
+
+  def test_concatenate_handles_zero_d_scalar_and_metadata_leaves(self) -> None:
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    protein = parse_structure(self.PDB, OutputSpec(coord_format=CoordFormat.Atom37), use_jax=False)
+    # 0-d array and Python scalar leaves, plus static pytree_node=False metadata (coulomb14scale).
+    p1 = protein.replace(
+      charges=np.array(1.5, dtype=np.float32),
+      gbsa_scales=42,
+      coulomb14scale=0.8333,
+      lj14scale=0.5,
+      numbering="auth",
+    )
+    p2 = protein.replace(
+      charges=np.array(1.5, dtype=np.float32),
+      gbsa_scales=42,
+      coulomb14scale=0.8333,
+      lj14scale=0.5,
+      numbering="auth",
+    )
+    agreed = transforms.concatenate_proteins_for_inter_mode([p1, p2])
+    assert agreed.coordinates.shape == (1, 20, 37, 3)
+    assert np.asarray(agreed.charges).ndim == 0 and float(agreed.charges) == pytest.approx(1.5)
+    assert agreed.gbsa_scales == 42
+    assert agreed.coulomb14scale == pytest.approx(0.8333)
+    assert agreed.numbering == "auth"
+
+    # Disagreeing scalars/metadata and empty lists collapse cleanly to None without crashing.
+    p3 = protein.replace(
+      charges=np.array(2.0, dtype=np.float32),
+      gbsa_scales=99,
+      coulomb14scale=1.0,
+      numbering="label",
+      atom_types=[],
+    )
+    mixed = transforms.concatenate_proteins_for_inter_mode([p1, p3])
+    assert mixed.coordinates.shape == (1, 20, 37, 3)
+    assert mixed.charges is None
+    assert mixed.gbsa_scales is None
+    assert mixed.coulomb14scale is None
+    assert mixed.numbering is None
+    assert mixed.atom_types is None
+
+  def test_concatenate_rejects_multimodel_stack(self) -> None:
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    stack = parse_structure("tests/data/1uao.pdb", OutputSpec(coord_format=CoordFormat.Atom37))
+    with pytest.raises(ValueError, match="models; select one first"):
+      transforms.concatenate_proteins_for_inter_mode([stack, stack])
+
+  def test_concatenate_empty_vs_nonempty_atom_types_and_zero_residue_full(self, tmp_path) -> None:
+    """#2921: empty-vs-nonempty string lists and 0-residue Full structures concatenate cleanly."""
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    protein = parse_structure(self.PDB, OutputSpec(coord_format=CoordFormat.Atom37), use_jax=False)
+    p_empty = protein.replace(atom_types=[])
+    p_nonempty = protein.replace(atom_types=["C"] * 10)
+    with pytest.warns(UserWarning, match="atom_types cannot be concatenated"):
+      out_types = transforms.concatenate_proteins_for_inter_mode([p_empty, p_nonempty])
+    assert out_types.atom_types is None
+
+    lig_pdb = tmp_path / "pure_lig.pdb"
+    lig_pdb.write_text(
+      "HETATM    1  C1  LIG B 201      10.000   0.000   0.000  1.00 20.00           C\n"
+      "HETATM    2  C2  LIG B 201      11.500   0.000   0.000  1.00 20.00           C\n"
+      "END\n"
+    )
+    lig_full = parse_structure(lig_pdb, OutputSpec(coord_format=CoordFormat.Full), use_jax=False)
+    assert np.asarray(lig_full.chain_index).shape == (0,)
+    out_lig = transforms.concatenate_proteins_for_inter_mode([lig_full, lig_full])
+    assert out_lig.coordinates.shape == (1, 4, 3)
+    assert out_lig.chain_index.shape == (1, 0)
+    assert out_lig.chain_ids == []

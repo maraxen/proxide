@@ -633,9 +633,10 @@ fn process_models(
     // 3. Process Reference Model (First)
     let ref_raw = models_to_process[0];
     let mut processed = ProcessedStructure::from_raw_with_config(ref_raw.clone(), classification)
+        .and_then(|s| s.filter_by_output_spec(spec, classification))
         .map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!("Structure processing failed: {}", e))
-    })?;
+            pyo3::exceptions::PyValueError::new_err(format!("Structure processing failed: {}", e))
+        })?;
 
     // Normalize protonation states based on local topology and pH
     crate::processing::protonation::determine_protonation_states(
@@ -803,6 +804,7 @@ fn process_models(
                     // We must process each model to map atoms correctly
                     let mut m_processed =
                         ProcessedStructure::from_raw_with_config((*m_raw).clone(), classification)
+                            .and_then(|s| s.filter_by_output_spec(spec, classification))
                             .map_err(|e| {
                                 pyo3::exceptions::PyValueError::new_err(format!(
                                     "Processing model {} failed: {}",
@@ -830,12 +832,13 @@ fn process_models(
                         let all_elements = &m_processed.raw_atoms.elements;
                         let mut m_bonds =
                             geometry::topology::infer_bonds(&all_coords, all_elements, 1.3);
-                        geometry::hydrogens::add_hydrogens_with_relax(
+                        let m_h_added = geometry::hydrogens::add_hydrogens_with_relax(
                             &mut m_processed,
                             &mut m_bonds,
                             spec.relax_hydrogens,
                             spec.relax_max_iterations,
                         )
+                        .map(|(n, _, _)| n)
                         .map_err(|e| {
                             pyo3::exceptions::PyValueError::new_err(format!(
                                 "H-add model {}: {}",
@@ -843,7 +846,23 @@ fn process_models(
                                 e
                             ))
                         })?;
-                        // m_processed is updated in-place, no reassignment needed
+                        if m_h_added > 0 {
+                            let (rebuilt, rebuilt_bonds) =
+                                crate::processing::residues::rebuild_topology(
+                                    m_processed,
+                                    m_bonds,
+                                    classification,
+                                )
+                                .map_err(|e| {
+                                    pyo3::exceptions::PyValueError::new_err(format!(
+                                        "Topology rebuild after H addition for model {} failed: {}",
+                                        i + 1,
+                                        e
+                                    ))
+                                })?;
+                            m_processed = rebuilt;
+                            let _ = rebuilt_bonds;
+                        }
                     }
 
                     let m_formatted = formatters::Atom37Formatter::format(&m_processed, spec)

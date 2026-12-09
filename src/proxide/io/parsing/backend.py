@@ -74,6 +74,231 @@ def _convert_rust_dict_to_system(data: dict) -> AtomicSystem:
   )
 
 
+def _slice_seq(seq: Sequence[Any] | None, mask: np.ndarray) -> list[Any] | None:
+  """Filter a sequence by a boolean mask, passing None through."""
+  if seq is None:
+    return None
+  return [item for item, keep in zip(seq, mask, strict=True) if keep]
+
+
+def _slice_if_len(arr: Any | None, mask: np.ndarray, expected_len: int) -> Any | None:
+  """Slice an array along axis 0 when its leading length matches ``expected_len``."""
+  if arr is None:
+    return None
+  if hasattr(arr, "shape") and arr.shape[0] == expected_len:
+    return arr[mask]
+  return arr
+
+
+def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protein:  # noqa: C901, PLR0912, PLR0915
+  """Filter a Protein (Atom37/Atom14 or Full) to the requested chain ID(s)."""
+  target_chains = {chain_id} if isinstance(chain_id, str) else set(chain_id)
+  is_full = (
+    obj.format == "Full"
+    or obj.atom_names is not None
+    or getattr(obj.coordinates, "ndim", 0) == FLAT_COORD_NDIM
+  )
+
+  # A chain filter that cannot be applied used to fall through and
+  # return the WHOLE structure, indistinguishable from a successful
+  # filter (ledger B3). Every way it can fail is now an error.
+  chain_ids_vocab = getattr(obj, "chain_ids", None)
+  atom_chain_ids = getattr(obj, "atom_chain_ids", None)
+  if chain_ids_vocab is not None:
+    unique_ids = list(cast(Sequence[str], chain_ids_vocab))
+    has_chain_vocab = True
+  elif is_full and atom_chain_ids is not None:
+    unique_ids = sorted({str(c) for c in atom_chain_ids})
+    has_chain_vocab = False
+  else:
+    msg = f"chain_id={chain_id!r} requested, but the parsed structure has no chain ids"
+    raise ValueError(msg)
+
+  missing = sorted(target_chains - set(unique_ids))
+  if missing:
+    msg = f"chain(s) {missing} not in structure (chains: {unique_ids})"
+    raise ValueError(msg)
+
+  if obj.n_models > 1:
+    # The per-residue mask below cannot index a model stack's
+    # leading model axis (it raised an opaque IndexError).
+    msg = (
+      f"chain_id={chain_id!r} with a {obj.n_models}-model structure is not "
+      "supported; select a model with OutputSpec(models=[k]) first"
+    )
+    raise ValueError(msg)
+
+  c_idx = np.asarray(obj.chain_index)
+  allowed_indices = {i for i, cid in enumerate(unique_ids) if cid in target_chains}
+  kept_old = sorted(allowed_indices)
+  new_chain_ids = [unique_ids[i] for i in kept_old]
+  old_to_new = {old: new for new, old in enumerate(kept_old)}
+
+  if has_chain_vocab or (c_idx.size > 0 and len(c_idx) == len(obj.aatype)):
+    res_mask = np.isin(c_idx, list(allowed_indices))
+    if has_chain_vocab and not is_full and res_mask.sum() == 0:
+      msg = f"chain(s) {sorted(target_chains)} have no residues in this structure"
+      raise ValueError(msg)
+    new_aatype = obj.aatype[res_mask]
+    new_res_idx = obj.residue_index[res_mask] if obj.residue_index is not None else None
+    new_chain_idx = np.array(
+      [old_to_new[int(i)] for i in c_idx[res_mask]],
+      dtype=c_idx.dtype,
+    )
+    new_mask = obj.mask[res_mask] if obj.mask is not None else None
+    new_seq = obj.one_hot_sequence[res_mask] if obj.one_hot_sequence is not None else None
+    new_residue_names = _slice_seq(obj.residue_names, res_mask)
+    new_dihedrals = _slice_if_len(obj.dihedrals, res_mask, len(res_mask))
+  else:
+    # Fallback when a synthetic Full Protein provides atom_chain_ids
+    # with empty or unaligned chain_index.
+    res_mask = None
+    new_aatype = obj.aatype
+    new_res_idx = obj.residue_index
+    new_chain_idx = obj.chain_index
+    new_mask = obj.mask
+    new_seq = obj.one_hot_sequence
+    new_residue_names = obj.residue_names
+    new_dihedrals = obj.dihedrals
+
+  if is_full:
+    n_atoms = obj.coordinates.shape[0]
+    if obj.atom_chain_ids is not None:
+      atom_chain_mask = np.array([cid in target_chains for cid in obj.atom_chain_ids], dtype=bool)
+    elif res_mask is not None and len(res_mask) == n_atoms:
+      atom_chain_mask = res_mask
+    else:
+      msg = "CoordFormat.Full chain filtering requires per-atom chain IDs (atom_chain_ids)"
+      raise ValueError(msg)
+
+    if atom_chain_mask.sum() == 0:
+      msg = f"chain(s) {sorted(target_chains)} have no atoms in this structure"
+      raise ValueError(msg)
+
+    new_coords = obj.coordinates[atom_chain_mask]
+    raw_full = obj.full_coordinates if obj.full_coordinates is not None else obj.coordinates
+    new_full_coords = raw_full[atom_chain_mask]
+    new_atom_mask = obj.atom_mask[atom_chain_mask] if obj.atom_mask is not None else None
+    new_b_factors = obj.b_factors[atom_chain_mask] if obj.b_factors is not None else None
+    new_occupancies = obj.occupancies[atom_chain_mask] if obj.occupancies is not None else None
+    new_atom_names = _slice_seq(obj.atom_names, atom_chain_mask)
+    new_elements = _slice_seq(obj.elements, atom_chain_mask)
+    new_res_names = _slice_seq(obj.res_names, atom_chain_mask)
+    new_atom_chain_ids = _slice_seq(obj.atom_chain_ids, atom_chain_mask)
+    new_atom_res_index = _slice_if_len(obj.atom_res_index, atom_chain_mask, n_atoms)
+    new_insertion_codes = _slice_seq(obj.insertion_codes, atom_chain_mask)
+    new_hetero = np.asarray(obj.hetero)[atom_chain_mask] if obj.hetero is not None else None
+    new_charges = _slice_if_len(obj.charges, atom_chain_mask, n_atoms)
+    new_radii = _slice_if_len(obj.radii, atom_chain_mask, n_atoms)
+    new_sigmas = _slice_if_len(obj.sigmas, atom_chain_mask, n_atoms)
+    new_epsilons = _slice_if_len(obj.epsilons, atom_chain_mask, n_atoms)
+    new_masses = _slice_if_len(obj.masses, atom_chain_mask, n_atoms)
+    new_gbsa_scales = _slice_if_len(obj.gbsa_scales, atom_chain_mask, n_atoms)
+    new_scaled_radii = _slice_if_len(obj.scaled_radii, atom_chain_mask, n_atoms)
+    new_atom_types = (
+      _slice_seq(obj.atom_types, atom_chain_mask)
+      if obj.atom_types is not None and len(obj.atom_types) == n_atoms
+      else obj.atom_types
+    )
+    if obj.molecule_type is not None and getattr(obj.molecule_type, "shape", (0,))[0] == n_atoms:
+      new_molecule_type = obj.molecule_type[atom_chain_mask]
+    elif res_mask is not None:
+      new_molecule_type = _slice_if_len(obj.molecule_type, res_mask, len(res_mask))
+    else:
+      new_molecule_type = obj.molecule_type
+    if obj.unparameterized_atoms is not None:
+      old_to_new_atom = {int(old): new for new, old in enumerate(np.flatnonzero(atom_chain_mask))}
+      remapped = [
+        old_to_new_atom[int(i)]
+        for i in np.asarray(obj.unparameterized_atoms)
+        if int(i) in old_to_new_atom
+      ]
+      new_unparameterized_atoms = np.asarray(
+        remapped, dtype=np.asarray(obj.unparameterized_atoms).dtype
+      )
+    else:
+      new_unparameterized_atoms = None
+  else:
+    assert res_mask is not None
+    new_coords = obj.coordinates[res_mask]
+    if new_coords.ndim == ATOM37_DIM:
+      new_full_coords = new_coords.reshape(-1, 3)
+      if obj.atom_mask is not None and obj.atom_mask.ndim == 2:
+        new_atom_mask = obj.atom_mask[res_mask]
+      elif obj.atom_mask is not None and obj.atom_mask.shape[0] == obj.coordinates.shape[0] * 37:
+        expanded_mask = np.repeat(res_mask, 37)
+        new_atom_mask = obj.atom_mask[expanded_mask]
+      else:
+        new_atom_mask = None
+    else:
+      raw_full = obj.full_coordinates if obj.full_coordinates is not None else obj.coordinates
+      new_full_coords = raw_full[res_mask]
+      new_atom_mask = obj.atom_mask[res_mask] if obj.atom_mask is not None else None
+
+    new_b_factors = obj.b_factors[res_mask] if obj.b_factors is not None else None
+    new_occupancies = obj.occupancies[res_mask] if obj.occupancies is not None else None
+    new_insertion_codes = _slice_seq(obj.insertion_codes, res_mask)
+    new_hetero = None
+    new_atom_names = None
+    new_elements = None
+    new_res_names = None
+    new_atom_chain_ids = None
+    new_atom_res_index = None
+    new_charges = None
+    new_radii = None
+    new_sigmas = None
+    new_epsilons = None
+    new_masses = None
+    new_gbsa_scales = None
+    new_scaled_radii = None
+    new_atom_types = None
+    new_molecule_type = _slice_if_len(obj.molecule_type, res_mask, len(res_mask))
+    new_unparameterized_atoms = None
+
+  return Protein(
+    coordinates=new_coords,
+    aatype=new_aatype,
+    one_hot_sequence=new_seq,
+    mask=new_mask,
+    residue_index=new_res_idx,
+    chain_index=new_chain_idx,
+    atom_mask=new_atom_mask,
+    full_coordinates=new_full_coords,
+    b_factors=new_b_factors,
+    occupancies=new_occupancies,
+    insertion_codes=new_insertion_codes,
+    hetero=new_hetero,
+    atom_names=new_atom_names,
+    elements=new_elements,
+    res_names=new_res_names,
+    residue_names=new_residue_names,
+    atom_chain_ids=new_atom_chain_ids,
+    atom_res_index=new_atom_res_index,
+    dihedrals=new_dihedrals,
+    charges=new_charges,
+    radii=new_radii,
+    sigmas=new_sigmas,
+    epsilons=new_epsilons,
+    masses=new_masses,
+    gbsa_scales=new_gbsa_scales,
+    scaled_radii=new_scaled_radii,
+    atom_types=new_atom_types,
+    molecule_type=new_molecule_type,
+    unparameterized_atoms=new_unparameterized_atoms,
+    full_atom_mask=(
+      new_atom_mask.flatten()
+      if (new_atom_mask is not None and new_atom_mask.ndim > 1)
+      else new_atom_mask
+    ),
+    chain_ids=new_chain_ids,
+    format=obj.format,
+    source=obj.source,
+    numbering=obj.numbering,
+    coulomb14scale=getattr(obj, "coulomb14scale", None),
+    lj14scale=getattr(obj, "lj14scale", None),
+  )
+
+
 @register_parser(["pdb", "cif", "mmcif", "rust"])
 def load_rust(
   file_path: str | Path | IO[str],
@@ -88,6 +313,7 @@ def load_rust(
   output_format_target: str | None = None,
   numbering: str = "auth",
   modified_residue_typing: str = "parent_residue",
+  coord_format: Any = None,
   **kwargs: Any,
 ) -> Any:
   """Load a protein structure using the Rust extension.
@@ -118,22 +344,29 @@ def load_rust(
           (MSE typed with the unknown residue index, as the reference LigandMPNN parser does).
           Passed to `OutputSpec`; an unrecognised value raises ``ValueError``. Reaches this
           function from ``create_protein_dataset(parse_kwargs=...)`` too.
-      **kwargs: Only ``remove_solvent`` is read; any other keyword is not forwarded.
+      coord_format: Optional coordinate format (e.g. ``CoordFormat.Full``).
+      **kwargs: Optional ``remove_solvent`` (default False), ``include_hetatm`` (default True),
+          and ``remove_hetatm`` (default False) are forwarded to ``OutputSpec``; any other keyword
+          is not forwarded.
 
   Yields:
       Protein or AtomicSystem instances (as a generator for compatibility).
 
   """
-
-  spec = OutputSpec(
-    add_hydrogens=add_hydrogens,
-    infer_bonds=infer_bonds,
-    parameterize_md=populate_physics and bool(force_field_name),
-    force_field=force_field_name if populate_physics else None,
-    output_format_target=output_format_target or "general",  # Rust requires 'general' or 'mpnn'
-    remove_solvent=kwargs.get("remove_solvent", True),
-    modified_residue_typing=modified_residue_typing,
-  )
+  spec_kwargs: dict[str, Any] = {
+    "add_hydrogens": add_hydrogens,
+    "infer_bonds": infer_bonds,
+    "parameterize_md": populate_physics and bool(force_field_name),
+    "force_field": force_field_name if populate_physics else None,
+    "output_format_target": output_format_target or "general",
+    "remove_solvent": kwargs.get("remove_solvent", False),
+    "include_hetatm": kwargs.get("include_hetatm", True),
+    "remove_hetatm": kwargs.get("remove_hetatm", False),
+    "modified_residue_typing": modified_residue_typing,
+  }
+  if coord_format is not None:
+    spec_kwargs["coord_format"] = coord_format
+  spec = OutputSpec(**spec_kwargs)
 
   try:
     # Create a usage context for the file path
@@ -161,137 +394,14 @@ def load_rust(
         path_str = str(file_path)
 
       result_dict = _proxider.parse_structure(path_str, spec, numbering)
-      obj = Protein.from_rust_dict(result_dict, source=path_str if tmp_path is None else "<stream>")
+      obj = Protein.from_rust_dict(
+        result_dict,
+        source=path_str if tmp_path is None else "<stream>",
+        numbering=numbering,
+      )
 
       if chain_id:
-        target_chains = {chain_id} if isinstance(chain_id, str) else set(chain_id)
-
-        # A chain filter that cannot be applied used to fall through and
-        # return the WHOLE structure, indistinguishable from a successful
-        # filter (ledger B3). Every way it can fail is now an error.
-        if getattr(obj, "chain_ids", None) is None:
-          msg = f"chain_id={chain_id!r} requested, but the parsed structure has no chain ids"
-          raise ValueError(msg)
-        present_chains = list(cast(Sequence[str], obj.chain_ids))
-        missing = sorted(target_chains - set(present_chains))
-        if missing:
-          msg = f"chain(s) {missing} not in structure (chains: {present_chains})"
-          raise ValueError(msg)
-
-        if getattr(obj, "chain_ids", None) is not None:
-          unique_ids = cast(Sequence[str], obj.chain_ids)
-          allowed_indices = {i for i, cid in enumerate(unique_ids) if cid in target_chains}
-
-          if allowed_indices:
-            if obj.n_models > 1:
-              # The per-residue mask below cannot index a model stack's
-              # leading model axis (it raised an opaque IndexError).
-              msg = (
-                f"chain_id={chain_id!r} with a {obj.n_models}-model structure is not "
-                "supported; select a model with OutputSpec(models=[k]) first"
-              )
-              raise ValueError(msg)
-            c_idx = np.array(obj.chain_index)
-            mask = np.isin(c_idx, list(allowed_indices))
-            if mask.sum() == 0:
-              msg = f"chain(s) {sorted(target_chains)} have no residues in this structure"
-              raise ValueError(msg)
-
-            if mask.sum() > 0:
-              new_coords = obj.coordinates[mask]
-              new_aatype = obj.aatype[mask]
-              new_res_idx = obj.residue_index[mask] if obj.residue_index is not None else None
-              # Keep the surviving chains in their original order and remap
-              # chain_index onto the shortened vocabulary. (This used to set
-              # chain_ids=list(target_chains) -- a set's arbitrary order -- while
-              # keeping the ORIGINAL indices, so parsing chain "B" alone gave
-              # chain_ids=["B"], chain_index=1, written out as chain "A";
-              # debt #2354.)
-              kept_old = sorted(allowed_indices)
-              new_chain_ids = [unique_ids[i] for i in kept_old]
-              old_to_new = {old: new for new, old in enumerate(kept_old)}
-              new_chain_idx = np.array(
-                [old_to_new[int(i)] for i in c_idx[mask]], dtype=np.asarray(c_idx).dtype
-              )
-              new_mask = obj.mask[mask] if obj.mask is not None else None
-              new_seq = obj.one_hot_sequence[mask] if obj.one_hot_sequence is not None else None
-
-              # Handle full_coordinates / atom_mask slicing
-              if new_coords.ndim == ATOM37_DIM:
-                # Atom37 mode: coordinates are (N_residues, 37, 3)
-                # full_coordinates are (N_residues * 37, 3)
-                # We can assume full_coordinates corresponds to flattened coordinates
-                new_full_coords = new_coords.reshape(-1, 3)
-
-                # atom_mask (AtomicSystem field)
-                if obj.atom_mask is not None and obj.atom_mask.ndim == 2:
-                  # If stored as (N_residues, 37), we can slice by residue
-                  new_atom_mask = obj.atom_mask[mask]
-                else:
-                  # If flat, we try to expand mask
-                  if (
-                    obj.atom_mask is not None
-                    and obj.atom_mask.shape[0] == obj.coordinates.shape[0] * 37
-                  ):
-                    expanded_mask = np.repeat(mask, 37)
-                    new_atom_mask = obj.atom_mask[expanded_mask]
-                  else:
-                    new_atom_mask = None
-              else:
-                # Flat mode (coords are N_atoms, 3)
-                raw_full = (
-                  obj.full_coordinates if obj.full_coordinates is not None else obj.coordinates
-                )
-                new_full_coords = raw_full[mask]
-                new_atom_mask = obj.atom_mask[mask] if obj.atom_mask is not None else None
-
-              # Per-atom B-factor and occupancy follow the same mask as the coordinates
-              # (debt #2367); dropping them here would make a chain-filtered parse lose them.
-              new_b_factors = obj.b_factors[mask] if obj.b_factors is not None else None
-              new_occupancies = obj.occupancies[mask] if obj.occupancies is not None else None
-              # Per-residue insertion codes (Atom37/Atom14) follow the residue mask (spec 261123).
-              # Atom37/Atom14 only: the Full layout's per-atom codes never reach this point
-              # (the flat-atom chain filter is a known pre-existing crash, not touched here).
-              new_insertion_codes = (
-                None
-                if obj.insertion_codes is None or obj.atom_names is not None
-                else [c for c, keep in zip(obj.insertion_codes, mask, strict=True) if keep]
-              )
-
-              # Physics params are tricky because they might be (N_atoms,) or (N_res,)
-              # depending on storage AtomicSystem stores them as (N_atoms,) currently.
-              # Protein doesn't explicitly slice them here (TODO).
-              # For now we just filter the main residue-based fields.
-
-              # If the mask could not be sliced it stays None (unknown). It used
-              # to be replaced by all-ones, claiming every Atom37 slot -- empty,
-              # zero-filled ones included -- was a resolved atom (ledger A1).
-
-              obj = Protein(
-                coordinates=new_coords,
-                aatype=new_aatype,
-                one_hot_sequence=new_seq,
-                mask=new_mask,
-                residue_index=new_res_idx,
-                chain_index=new_chain_idx,
-                # AtomicSystem required field
-                atom_mask=new_atom_mask,
-                full_coordinates=new_full_coords,
-                b_factors=new_b_factors,
-                occupancies=new_occupancies,
-                insertion_codes=new_insertion_codes,
-                # full_atom_mask should satisfy AtomicSystem's expectation (often flat)
-                full_atom_mask=(
-                  new_atom_mask.flatten()
-                  if (new_atom_mask is not None and new_atom_mask.ndim > 1)
-                  else new_atom_mask
-                ),
-                chain_ids=new_chain_ids,
-                source=obj.source,
-                coulomb14scale=getattr(obj, "coulomb14scale", None),
-                lj14scale=getattr(obj, "lj14scale", None),
-                # TODO: Propagate/slice physics
-              )
+        obj = _filter_protein_by_chains(obj, chain_id)
 
       # Return proper type
       # Since Protein inherits AtomicSystem, it satisfies the type.
@@ -670,7 +780,9 @@ def parse_pdb_to_protein(
     # Back-compat: delegate entirely to the Rust format-auto-detecting backend.
     # This path is byte-identical to the pre-altloc-commit behaviour.
     result = _proxider.parse_structure(str(file_path), spec, numbering)
-    return Protein.from_rust_dict(result, source=str(file_path), use_jax=use_jax)
+    return Protein.from_rust_dict(
+      result, source=str(file_path), use_jax=use_jax, numbering=numbering
+    )
 
   # --- Format-aware raw read ---
   # Use the correct low-level parser so that mmCIF files are not misrouted to
@@ -687,7 +799,9 @@ def parse_pdb_to_protein(
   if resolved is raw:
     # No duplicates found; skip the temp-file round-trip.
     result = _proxider.parse_structure(str(file_path), spec, numbering)
-    return Protein.from_rust_dict(result, source=str(file_path), use_jax=use_jax)
+    return Protein.from_rust_dict(
+      result, source=str(file_path), use_jax=use_jax, numbering=numbering
+    )
 
   # Duplicates found: write the deduplicated structure as a temporary mmCIF file
   # (lossless: serials, HETATM, insertion codes and models survive) and re-parse it.
@@ -700,7 +814,9 @@ def parse_pdb_to_protein(
       tmp_path = tmp.name
       tmp.write(cif_text)
     result = _proxider.parse_structure(tmp_path, spec, numbering)
-    return Protein.from_rust_dict(result, source=str(file_path), use_jax=use_jax)
+    return Protein.from_rust_dict(
+      result, source=str(file_path), use_jax=use_jax, numbering=numbering
+    )
   finally:
     if tmp_path and os.path.exists(tmp_path):
       os.unlink(tmp_path)

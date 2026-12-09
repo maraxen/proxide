@@ -168,8 +168,8 @@ impl PyOutputSpec {
         models = None,
         chains = None,
         remove_hetatm = false,
-        include_hetatm = false,
-        remove_solvent = true,
+        include_hetatm = true,
+        remove_solvent = false,
         residue_range = None,
         add_hydrogens = false,
         hydrogen_source = PyHydrogenSource::ForceFieldFirst,
@@ -295,6 +295,15 @@ impl PyOutputSpec {
     #[setter]
     fn set_output_format_target(&mut self, val: String) {
         self.inner.output_format_target = val;
+    }
+
+    #[getter]
+    fn get_remove_hetatm(&self) -> bool {
+        self.inner.remove_hetatm
+    }
+    #[setter]
+    fn set_remove_hetatm(&mut self, val: bool) {
+        self.inner.remove_hetatm = val;
     }
 
     #[getter]

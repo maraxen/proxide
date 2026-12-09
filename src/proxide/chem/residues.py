@@ -686,6 +686,35 @@ unk_restype = "UNK"
 resnames = [restype_1to3[r] for r in restypes] + [unk_restype]
 resname_to_idx = {resname: i for i, resname in enumerate(resnames)}
 
+# Explicit canonical alias mapping for CHARMM/AMBER protonation and disulfide
+# variants. Keep `restype_3to1` strictly 1-to-1 (20 canonical names) and
+# resolve simulation-tool residue aliases through `normalize_resname`.
+CANONICAL_RESNAME_ALIASES: dict[str, str] = {
+  "HSD": "HIS",
+  "HSE": "HIS",
+  "HSP": "HIS",
+  "HID": "HIS",
+  "HIE": "HIS",
+  "HIP": "HIS",
+  "CYX": "CYS",
+  "CYM": "CYS",
+  "CSS": "CYS",
+  "ASH": "ASP",
+  "GLH": "GLU",
+  "LYN": "LYS",
+}
+
+
+def normalize_resname(resname: str) -> str:
+  """Normalize a 3-letter residue name using explicit CHARMM/AMBER aliases.
+
+  Canonical 20-AA names, ``"UNK"``, and unrecognized names are returned
+  uppercased and stripped so downstream callers handle unknown residues
+  consistently.
+  """
+  cleaned = str(resname).strip().upper()
+  return CANONICAL_RESNAME_ALIASES.get(cleaned, cleaned)
+
 
 # The mapping here uses hhblits convention, so that B is mapped to D, J and O
 # are mapped to X, U is mapped to C, and Z is mapped to E. Other than that the

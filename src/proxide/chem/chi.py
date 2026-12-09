@@ -108,14 +108,14 @@ def get_chi_symmetry_class(restype_3: str, chi_index: int) -> str:
     Get the symmetry class for a given residue type and chi index.
 
     Args:
-        restype_3: 3-letter residue name (e.g., "ASP", "PHE")
+        restype_3: 3-letter residue name (e.g., "ASP", "PHE", or alias like "ASH")
         chi_index: 0-based chi index (0=chi1, 1=chi2, etc.)
 
     Returns:
         Symmetry class string: 'none', 'pi_periodic_180', 'aromatic_180',
         'non_rotameric_sp2', or raises KeyError if not found
     """
-    return CHI_SYMMETRY_CLASS[(restype_3, chi_index)]
+    return CHI_SYMMETRY_CLASS[(rc.normalize_resname(restype_3), chi_index)]
 
 
 # ==============================================================================

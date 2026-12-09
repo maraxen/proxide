@@ -23,7 +23,7 @@ from __future__ import annotations
 import numpy as np
 
 from proxide.chem.chi import CHI_ANGLES_ATOMS
-from proxide.chem.residues import atom_order
+from proxide.chem.residues import atom_order, normalize_resname
 
 
 def dihedral(
@@ -119,7 +119,7 @@ def measure_chi(
     if atom_name_to_index is None:
         atom_name_to_index = atom_order
 
-    chi_quads = CHI_ANGLES_ATOMS.get(restype3, [])
+    chi_quads = CHI_ANGLES_ATOMS.get(normalize_resname(restype3), [])
     result: dict[str, float | None] = {}
     positions = np.asarray(residue_positions, dtype=np.float64)
 

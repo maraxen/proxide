@@ -26,7 +26,8 @@ from proxide import CoordFormat, OutputSpec, parse_structure
 from proxide.core.containers import Protein
 from proxide.io.fixtures import load_npz_icode_fields
 from proxide.io.parsing.backend import load_rust, parse_amber_trajectory
-from proxide.io.writing import _reject_if_batched, write_npz
+from proxide.io.parsing.registry import ParsingError
+from proxide.io.writing import _reject_if_batched, write_npz, write_pdb
 from proxide.ops.transforms import (
   _pad_protein,
   _stack_padded_proteins,
@@ -346,3 +347,202 @@ def test_full_parse_is_never_read_as_atom14_or_atom37(tmp_path: Path, n_ligand_a
   assert np.asarray(protein.coordinates).shape == (n_atoms, 3)
   assert len(protein.insertion_codes) == n_atoms
   assert list(np.asarray(protein.hetero)) == [False] * 5 + [True] * n_ligand_atoms
+
+
+# --- #3594: CoordFormat.Full chain filtering ----------------------------------------------------
+
+
+@pytest.mark.parametrize("target_chain", ["A", "B"])
+def test_chain_filter_full_multi_chain_slices_all_per_atom_fields(
+  tmp_path: Path, full: Protein, target_chain: str
+) -> None:
+  filtered = next(
+    iter(
+      load_rust(
+        FIXTURE,
+        chain_id=target_chain,
+        add_hydrogens=False,
+        coord_format=CoordFormat.Full,
+      )
+    )
+  )
+  keep = np.array([cid == target_chain for cid in full.atom_chain_ids], dtype=bool)
+  n_kept = int(keep.sum())
+  assert n_kept > 0
+
+  assert filtered.format == "Full"
+  assert filtered.chain_ids == [target_chain]
+  assert np.all(np.asarray(filtered.chain_index) == 0)
+  assert np.asarray(filtered.coordinates).shape == (n_kept, 3)
+  assert np.asarray(filtered.full_coordinates).shape == (n_kept, 3)
+  assert np.asarray(filtered.atom_mask).shape == (n_kept,)
+  assert np.asarray(filtered.b_factors).shape == (n_kept,)
+  assert np.asarray(filtered.occupancies).shape == (n_kept,)
+  assert len(filtered.atom_names) == n_kept
+  assert len(filtered.elements) == n_kept
+  assert len(filtered.res_names) == n_kept
+  assert filtered.atom_chain_ids == [target_chain] * n_kept
+  assert filtered.insertion_codes == [
+    c for c, k in zip(full.insertion_codes, keep, strict=True) if k
+  ]
+  np.testing.assert_array_equal(np.asarray(filtered.hetero), np.asarray(full.hetero)[keep])
+  np.testing.assert_allclose(np.asarray(filtered.coordinates), np.asarray(full.coordinates)[keep])
+
+  out_pdb = write_pdb(filtered, tmp_path / f"chain_{target_chain}.pdb")
+  reparsed = parse_structure(out_pdb, OutputSpec(coord_format=CoordFormat.Full), use_jax=False)
+  assert set(reparsed.atom_chain_ids) == {target_chain}
+  assert reparsed.insertion_codes == filtered.insertion_codes
+
+  with pytest.raises(ParsingError, match=r"chain\(s\) \['Z'\] not in structure"):
+    next(iter(load_rust(FIXTURE, chain_id="Z", coord_format=CoordFormat.Full)))
+
+
+def test_chain_filter_full_slices_physics_arrays(tmp_path: Path) -> None:
+  src = [ln for ln in (DATA / "5awl.pdb").read_text().splitlines() if ln.startswith("ATOM")]
+  two_chains = tmp_path / "two_chains.pdb"
+  two_chains.write_text(
+    "\n".join(src)
+    + "\nTER\n"
+    + "\n".join(ln[:21] + "B" + ln[22:] for ln in src)
+    + "\nEND\n"
+  )
+  filtered = next(
+    iter(
+      load_rust(
+        two_chains,
+        chain_id="B",
+        coord_format=CoordFormat.Full,
+        populate_physics=True,
+        force_field_name=str(Path(__file__).resolve().parents[2] / "src/proxide/assets/protein.ff14SB.xml"),
+      )
+    )
+  )
+  n_atoms = np.asarray(filtered.coordinates).shape[0]
+  assert n_atoms > 0
+  assert filtered.chain_ids == ["B"]
+  assert np.asarray(filtered.charges).shape == (n_atoms,)
+  assert np.asarray(filtered.sigmas).shape == (n_atoms,)
+  assert np.asarray(filtered.epsilons).shape == (n_atoms,)
+
+
+# --- #3595: Biotite AtomArray ins_code + write_pdb round-trip ----------------------------------
+
+
+def test_biotite_utils_insertion_codes_and_write_pdb_round_trip(tmp_path: Path) -> None:
+  pdb_mod = pytest.importorskip("biotite.structure.io.pdb")
+  from proxide.io.parsing.structures import ProcessedStructure
+  from proxide.io.parsing.utils import processed_structure_to_protein_tuples
+
+  atom_array = pdb_mod.PDBFile.read(str(FIXTURE)).get_structure(model=1)
+  processed = ProcessedStructure(
+    atom_array=atom_array,
+    r_indices=np.asarray(atom_array.res_id, dtype=np.int32),
+    chain_ids=np.zeros(atom_array.array_length(), dtype=np.int32),
+  )
+  protein = next(iter(processed_structure_to_protein_tuples(processed, str(FIXTURE))))
+
+  assert protein.insertion_codes == RESIDUE_CODES
+  assert protein.residue_names == ["ALA", "GLY", "SER", "THR", "MSE", "ALA", "ALA", "GLY"]
+  assert protein.chain_ids == ["A", "B"]
+  assert protein.hetero is None
+
+  out_pdb = write_pdb(protein, tmp_path / "biotite_roundtrip.pdb")
+  atom_rows = [
+    ln for ln in out_pdb.read_text().splitlines() if ln.startswith(("ATOM", "HETATM"))
+  ]
+  assert any(ln[22:27].strip() == "52A" and ln[26] == "A" for ln in atom_rows)
+  assert any(ln[22:27].strip() == "52B" and ln[26] == "B" for ln in atom_rows)
+  mse_rows = [ln for ln in atom_rows if ln[17:20] == "MSE"]
+  assert mse_rows and all(ln.startswith("HETATM") for ln in mse_rows)
+
+  reparsed = parse_structure(out_pdb, OutputSpec(coord_format=CoordFormat.Atom37), use_jax=False)
+  assert reparsed.insertion_codes == RESIDUE_CODES
+  assert "MSE" in list(reparsed.residue_names)
+  assert len(reparsed.coordinates) == 8
+
+
+def test_chain_filter_full_ligand_only_chain_from_mixed_pdb(tmp_path: Path) -> None:
+  """#3594: CoordFormat.Full chain filtering works on a ligand-only chain (0 residues)."""
+  pdb_path = tmp_path / "protein_a_ligand_b.pdb"
+  pdb_path.write_text(
+    "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+    "ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00 20.00           C\n"
+    "ATOM      3  C   ALA A   1       2.009   1.420   0.000  1.00 20.00           C\n"
+    "ATOM      4  O   ALA A   1       1.251   2.390   0.000  1.00 20.00           O\n"
+    "TER\n"
+    "HETATM    5  C1  LIG B 201      10.000   0.000   0.000  1.00 20.00           C\n"
+    "HETATM    6  C2  LIG B 201      11.500   0.000   0.000  1.00 20.00           C\n"
+    "END\n"
+  )
+  filtered = next(
+    iter(load_rust(pdb_path, chain_id="B", add_hydrogens=False, coord_format=CoordFormat.Full))
+  )
+  assert filtered.format == "Full"
+  assert filtered.chain_ids == ["B"]
+  assert np.asarray(filtered.aatype).shape == (0,)
+  assert np.asarray(filtered.chain_index).shape == (0,)
+  assert np.asarray(filtered.coordinates).shape == (2, 3)
+  assert filtered.atom_chain_ids == ["B", "B"]
+  assert filtered.res_names == ["LIG", "LIG"]
+
+
+def test_chain_filter_full_pure_ligand_pdb(tmp_path: Path) -> None:
+  """#3594: CoordFormat.Full chain filtering succeeds on a pure-ligand PDB (aatype shape (0,))."""
+  pdb_path = tmp_path / "pure_ligand_b.pdb"
+  pdb_path.write_text(
+    "HETATM    1  C1  LIG B 201      10.000   0.000   0.000  1.00 20.00           C\n"
+    "HETATM    2  C2  LIG B 201      11.500   0.000   0.000  1.00 20.00           C\n"
+    "END\n"
+  )
+  filtered = next(
+    iter(load_rust(pdb_path, chain_id="B", add_hydrogens=False, coord_format=CoordFormat.Full))
+  )
+  assert filtered.chain_ids == ["B"]
+  assert np.asarray(filtered.aatype).shape == (0,)
+  assert np.asarray(filtered.coordinates).shape == (2, 3)
+  assert filtered.atom_chain_ids == ["B", "B"]
+
+
+def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_path: Path) -> None:
+  """#3592: models 2+ in Atom37 + add_hydrogens must rebuild_topology and preserve per-chain CA."""
+  pdb_path = tmp_path / "two_model_two_chain.pdb"
+  pdb_path.write_text(
+    "MODEL        1\n"
+    "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N\n"
+    "ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00 20.00           C\n"
+    "ATOM      3  C   ALA A   1       2.009   1.420   0.000  1.00 20.00           C\n"
+    "ATOM      4  O   ALA A   1       1.251   2.390   0.000  1.00 20.00           O\n"
+    "ATOM      5  CB  ALA A   1       1.978  -0.760   1.230  1.00 20.00           C\n"
+    "TER\n"
+    "ATOM      6  N   ALA B   1      10.000   0.000   0.000  1.00 20.00           N\n"
+    "ATOM      7  CA  ALA B   1      11.458   0.000   0.000  1.00 20.00           C\n"
+    "ATOM      8  C   ALA B   1      12.009   1.420   0.000  1.00 20.00           C\n"
+    "ATOM      9  O   ALA B   1      11.251   2.390   0.000  1.00 20.00           O\n"
+    "ATOM     10  CB  ALA B   1      11.978  -0.760   1.230  1.00 20.00           C\n"
+    "ENDMDL\n"
+    "MODEL        2\n"
+    "ATOM      1  N   ALA A   1       0.000   0.000   0.100  1.00 20.00           N\n"
+    "ATOM      2  CA  ALA A   1       1.458   0.000   0.100  1.00 20.00           C\n"
+    "ATOM      3  C   ALA A   1       2.009   1.420   0.100  1.00 20.00           C\n"
+    "ATOM      4  O   ALA A   1       1.251   2.390   0.100  1.00 20.00           O\n"
+    "ATOM      5  CB  ALA A   1       1.978  -0.760   1.330  1.00 20.00           C\n"
+    "TER\n"
+    "ATOM      6  N   ALA B   1      10.000   0.000   0.100  1.00 20.00           N\n"
+    "ATOM      7  CA  ALA B   1      11.458   0.000   0.100  1.00 20.00           C\n"
+    "ATOM      8  C   ALA B   1      12.009   1.420   0.100  1.00 20.00           C\n"
+    "ATOM      9  O   ALA B   1      11.251   2.390   0.100  1.00 20.00           O\n"
+    "ATOM     10  CB  ALA B   1      11.978  -0.760   1.330  1.00 20.00           C\n"
+    "ENDMDL\n"
+    "END\n"
+  )
+  protein = parse_structure(
+    pdb_path,
+    OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True),
+    use_jax=False,
+  )
+  coords = np.asarray(protein.coordinates)
+  assert coords.shape == (2, 2, 37, 3)
+  # CA index is 1 in Atom37: model 1 (index 1) res 0 (chain A) must remain at x=1.458, not 11.458.
+  np.testing.assert_allclose(coords[0, 0, 1], [1.458, 0.0, 0.0], atol=1e-4)
+  np.testing.assert_allclose(coords[1, 0, 1], [1.458, 0.0, 0.1], atol=1e-4)
+  np.testing.assert_allclose(coords[1, 1, 1], [11.458, 0.0, 0.1], atol=1e-4)
