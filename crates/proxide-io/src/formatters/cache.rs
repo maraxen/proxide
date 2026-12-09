@@ -521,5 +521,21 @@ mod tests {
         };
         assert_ne!(options_key(&base), options_key(&no_hetatm));
         assert_eq!(options_key(&no_hetatm), options_key(&rm_hetatm));
+
+        let altloc_keys: Vec<String> = ["occupancy", "first", "A", "B", "all"]
+            .into_iter()
+            .map(|mode| {
+                options_key(&OutputSpec {
+                    altloc: mode.to_string(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let unique_keys: std::collections::HashSet<&String> = altloc_keys.iter().collect();
+        assert_eq!(
+            unique_keys.len(),
+            altloc_keys.len(),
+            "distinct altloc modes must produce distinct cache keys"
+        );
     }
 }

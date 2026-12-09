@@ -171,6 +171,7 @@ impl PyOutputSpec {
         include_hetatm = true,
         remove_solvent = false,
         residue_range = None,
+        altloc = "occupancy".to_string(),
         add_hydrogens = false,
         hydrogen_source = PyHydrogenSource::ForceFieldFirst,
         relax_hydrogens = false,
@@ -205,6 +206,7 @@ impl PyOutputSpec {
         include_hetatm: bool,
         remove_solvent: bool,
         residue_range: Option<(i32, i32)>,
+        altloc: String,
         add_hydrogens: bool,
         hydrogen_source: PyHydrogenSource,
         relax_hydrogens: bool,
@@ -232,6 +234,8 @@ impl PyOutputSpec {
         let modified_residue_typing =
             proxide_rs::processing::ModifiedResidueTyping::from_name(&modified_residue_typing)
                 .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        proxide_rs::processing::AltlocMode::parse(&altloc)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
         Ok(Self {
             inner: OutputSpec {
                 coord_format: coord_format.into(),
@@ -242,6 +246,7 @@ impl PyOutputSpec {
                 include_hetatm,
                 remove_solvent,
                 residue_range,
+                altloc,
                 add_hydrogens,
                 hydrogen_source: hydrogen_source.into(),
                 relax_hydrogens,
@@ -461,5 +466,21 @@ impl PyOutputSpec {
     #[setter]
     fn set_strict_parameterization(&mut self, val: bool) {
         self.inner.strict_parameterization = val;
+    }
+
+    #[getter]
+    fn get_altloc(&self) -> String {
+        self.inner.altloc.clone()
+    }
+    #[setter]
+    fn set_altloc(&mut self, val: String) -> PyResult<()> {
+        proxide_rs::processing::AltlocMode::parse(&val)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        self.inner.altloc = val;
+        Ok(())
+    }
+
+    fn copy(&self) -> Self {
+        self.clone()
     }
 }

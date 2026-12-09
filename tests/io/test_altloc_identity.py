@@ -6,11 +6,11 @@ structure lost residues. Also covers the temp-file round trip (serial numbers ab
 99 999 and HETATM records) and models that share residue numbers.
 """
 
-import shutil
+import tempfile
 from pathlib import Path
 
 import numpy as np
-from proxide import OutputSpec, parse_structure
+from proxide import CoordFormat, OutputSpec, parse_structure
 from proxide.io.parsing import backend
 
 HEADER = """data_ALTLOC
@@ -74,35 +74,15 @@ def _atoms_present(protein) -> int:
   return int(np.asarray(protein.atom_mask).sum())
 
 
-def _parse_and_reparse_temp(monkeypatch, tmp_path: Path, path: Path):
-  """Parse ``path`` and return ``(protein, raw)``.
+def _forbid_tempfiles(monkeypatch) -> None:
+  def fail(*_args, **_kwargs):
+    raise AssertionError("altloc resolution must not create temporary files")
 
-  ``raw`` is the low-level atom dict (``serial_numbers``, ``is_hetatm``, ...) of the
-  temporary file that the altloc path re-parsed. The spy copies that file while it
-  still exists, so the assertions read what the round trip actually wrote.
-  """
-  seen: list[Path] = []
-  real_parse_structure = backend._proxider.parse_structure
-
-  def spy(file_path, spec, numbering):
-    if Path(file_path) != path:
-      copy = tmp_path / f"reparsed{Path(file_path).suffix}"
-      shutil.copy(file_path, copy)
-      seen.append(copy)
-    return real_parse_structure(file_path, spec, numbering)
-
-  monkeypatch.setattr(backend._proxider, "parse_structure", spy)
-  protein = parse_structure(str(path), OutputSpec(), numbering="auth")
-  assert len(seen) == 1, "the altloc path should re-parse exactly one temporary file"
-  temp = seen[0]
-  if temp.suffix == ".cif":
-    raw = backend._proxider.parse_mmcif(str(temp), "auth")
-  else:
-    raw = backend._proxider.parse_pdb(str(temp))
-  return protein, raw
+  monkeypatch.setattr(tempfile, "NamedTemporaryFile", fail)
 
 
-def test_residues_17_and_17A_keep_their_own_altloc_atoms(tmp_path) -> None:
+def test_residues_17_and_17A_keep_their_own_altloc_atoms(tmp_path, monkeypatch) -> None:
+  _forbid_tempfiles(monkeypatch)
   path = _write(tmp_path, INSERTION_CODE_ROWS)
   protein = parse_structure(str(path), OutputSpec(), numbering="auth")
   # Two residues (17 and 17A), each with N, CA, C once: 6 atoms present.
@@ -110,30 +90,38 @@ def test_residues_17_and_17A_keep_their_own_altloc_atoms(tmp_path) -> None:
   assert _atoms_present(protein) == 6
 
 
-def test_label_numbering_gives_the_same_counts(tmp_path) -> None:
+def test_label_numbering_gives_the_same_counts(tmp_path, monkeypatch) -> None:
+  _forbid_tempfiles(monkeypatch)
   path = _write(tmp_path, INSERTION_CODE_ROWS)
   protein = parse_structure(str(path), OutputSpec(), numbering="label")
   assert np.asarray(protein.residue_index).tolist() == [17, 18]
   assert _atoms_present(protein) == 6
 
 
-def test_serials_above_99999_survive_the_altloc_round_trip(tmp_path, monkeypatch) -> None:
+def test_serials_above_99999_survive_rust_altloc_resolution(tmp_path, monkeypatch) -> None:
+  _forbid_tempfiles(monkeypatch)
   path = _write(tmp_path, SERIAL_ALTLOC_ROWS, name="big_serial.cif")
-  _, raw = _parse_and_reparse_temp(monkeypatch, tmp_path, path)
+  raw = backend.parse_mmcif_rust(path, altloc="occupancy", numbering="auth")
   # The altloc B atom (serial 100001, occupancy 0.4) is dropped; the others keep
   # their original serial numbers, including those above 99 999.
-  assert sorted(np.asarray(raw["serial_numbers"]).tolist()) == [99999, 100000, 100002]
+  assert sorted(np.asarray(raw.serial_numbers).tolist()) == [99999, 100000, 100002]
+  protein = parse_structure(str(path), OutputSpec(coord_format=CoordFormat.Full), numbering="auth")
+  assert _atoms_present(protein) == 3
 
 
-def test_hetatm_with_altloc_survives_the_altloc_round_trip(tmp_path, monkeypatch) -> None:
+def test_hetatm_with_altloc_survives_rust_altloc_resolution(tmp_path, monkeypatch) -> None:
+  _forbid_tempfiles(monkeypatch)
   path = _write(tmp_path, HETATM_ALTLOC_ROWS, name="hetatm_altloc.cif")
-  _, raw = _parse_and_reparse_temp(monkeypatch, tmp_path, path)
-  is_hetatm = np.asarray(raw["is_hetatm"]).tolist()
+  raw = backend.parse_mmcif_rust(path, altloc="occupancy", numbering="auth")
+  is_hetatm = list(raw.is_hetatm or [])
   # Exactly one HETATM survives: the kept water altloc (serial 4). Protein atoms stay ATOM.
   assert is_hetatm.count(True) == 1
   kept = is_hetatm.index(True)
-  assert int(np.asarray(raw["serial_numbers"])[kept]) == 4
-  assert str(np.asarray(raw["res_names"])[kept]).strip() == "HOH"
+  assert int(raw.serial_numbers[kept]) == 4
+  assert str(raw.res_names[kept]).strip() == "HOH"
+
+  protein = parse_structure(str(path), OutputSpec(coord_format=CoordFormat.Full), numbering="auth")
+  assert list(np.asarray(protein.hetero).tolist()).count(True) == 1
 
 
 def test_models_sharing_a_residue_are_not_merged(tmp_path) -> None:

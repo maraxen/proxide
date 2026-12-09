@@ -97,6 +97,9 @@ pub struct OutputSpec {
     pub include_hetatm: bool,
     pub remove_solvent: bool,
     pub residue_range: Option<(i32, i32)>,
+    /// Alternate-location resolution mode (`"occupancy"`, `"first"`, `"all"`,
+    /// or an explicit single-character altloc ID such as `"A"` or `"B"`).
+    pub altloc: String,
 
     // Processing
     pub add_hydrogens: bool,
@@ -190,6 +193,7 @@ impl Default for OutputSpec {
             include_hetatm: true,
             remove_solvent: false,
             residue_range: None,
+            altloc: "occupancy".to_string(),
             add_hydrogens: false,
             hydrogen_source: HydrogenSource::ForceFieldFirst,
             relax_hydrogens: false,
