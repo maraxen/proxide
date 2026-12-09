@@ -143,3 +143,39 @@ def test_pqr_ions_neutron_dod_and_atom_ca_control(tmp_path: Path) -> None:
   elements = data["elements"]
   assert isinstance(elements, list)
   assert elements == ["C", "D", "Ca", "Ca", "Na", "Mg", "Zn", "O", "D", "D"]
+
+
+def test_remove_solvent_drops_dod_d2o_and_hdo(tmp_path: Path) -> None:
+  from proxide import CoordFormat, OutputSpec
+  from proxide.io.parsing.backend import parse_structure
+
+  pdb = tmp_path / "heavy_waters.pdb"
+  pdb.write_text(
+    "\n".join(
+      [
+        "ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00 10.00           N",
+        "ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00 10.00           C",
+        "ATOM      3  C   ALA A   1       0.000   0.000   0.000  1.00 10.00           C",
+        "ATOM      4  O   ALA A   1      -1.000   0.000   0.000  1.00 10.00           O",
+        "HETATM    5  O   DOD W   1       5.000   0.000   0.000  1.00 10.00           O",
+        "HETATM    6  D1  DOD W   1       5.957   0.000   0.000  1.00 10.00",
+        "HETATM    7  D2  DOD W   1       4.760   0.927   0.000  1.00 10.00",
+        "HETATM    8  O   D2O W   2       8.000   0.000   0.000  1.00 10.00           O",
+        "HETATM    9  D1  D2O W   2       8.957   0.000   0.000  1.00 10.00",
+        "HETATM   10  D2  D2O W   2       7.760   0.927   0.000  1.00 10.00",
+        "HETATM   11  O   HDO W   3      11.000   0.000   0.000  1.00 10.00           O",
+        "HETATM   12  D1  HDO W   3      11.957   0.000   0.000  1.00 10.00",
+        "HETATM   13  H2  HDO W   3      10.760   0.927   0.000  1.00 10.00",
+        "END",
+      ]
+    )
+    + "\n"
+  )
+
+  prot = parse_structure(
+    pdb,
+    OutputSpec(coord_format=CoordFormat.Full, remove_solvent=True),
+    use_jax=False,
+  )
+  assert prot.res_names == ["ALA", "ALA", "ALA", "ALA"]
+  assert list(prot.coordinates.shape) == [4, 3]

@@ -210,7 +210,7 @@ impl ProcessedStructure {
 
         let resname_to_idx = build_resname_to_idx();
         // Common solvent residue names
-        let solvent_names = ["HOH", "WAT", "TIP3", "SOL", "DOD"];
+        let solvent_names = ["HOH", "WAT", "TIP3", "SOL", "DOD", "D2O", "HDO"];
 
         for res_id in &residue_ids {
             let atom_indices = &residue_atoms[res_id];

@@ -150,7 +150,13 @@ pub fn _resolve_altlocs(
     let altloc_mode =
         processing::AltlocMode::parse(mode).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let n = atom_names.len();
-    if res_ids.len() != n || chain_ids.len() != n || occupancies.len() != n || b_factors.len() != n
+    if res_ids.len() != n
+        || chain_ids.len() != n
+        || occupancies.len() != n
+        || b_factors.len() != n
+        || alt_locs.as_ref().is_some_and(|v| v.len() != n)
+        || insertion_codes.as_ref().is_some_and(|v| v.len() != n)
+        || model_ids.as_ref().is_some_and(|v| v.len() != n)
     {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "All per-atom arrays must have the same length",

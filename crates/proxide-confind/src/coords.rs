@@ -1,5 +1,6 @@
 use crate::error::ConFindError;
 use crate::precondition::chain_breaks;
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::chem::{
     chem_comp_type, is_peptide_linking_type, resolve_variant_alias, AliasMatchConfig,
     ResidueNamingConvention,
@@ -261,7 +262,8 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
         heavy_atoms: HashSet<String>,
     }
 
-    let is_solvent = |name: &str| matches!(name, "HOH" | "WAT" | "TIP3" | "SOL" | "DOD");
+    let is_solvent =
+        |name: &str| matches!(name, "HOH" | "WAT" | "TIP3" | "SOL" | "DOD" | "D2O" | "HDO");
     let is_protein_residue = |b: &ResidueBuilder| -> bool {
         if is_solvent(&b.res_name) {
             return false;
@@ -320,7 +322,7 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
         }
 
         let builder = current_builder.as_mut().unwrap();
-        if rec.element != "H" {
+        if !is_hydrogen(&rec.element) {
             builder.heavy_atoms.insert(rec.atom_name.clone());
         }
         let xyz = [rec.x64, rec.y64, rec.z64];

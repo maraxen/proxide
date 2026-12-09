@@ -66,18 +66,34 @@ fn better_occupancy(
     cand: usize,
     best: usize,
 ) -> bool {
-    let occ_cmp = occupancy[cand].total_cmp(&occupancy[best]);
-    if occ_cmp != Ordering::Equal {
-        return occ_cmp == Ordering::Greater;
+    // Finite occupancy always beats NaN; only compare finite occupancies directly.
+    match (occupancy[cand].is_nan(), occupancy[best].is_nan()) {
+        (false, true) => return true,
+        (true, false) => return false,
+        (false, false) => {
+            let occ_cmp = occupancy[cand].total_cmp(&occupancy[best]);
+            if occ_cmp != Ordering::Equal {
+                return occ_cmp == Ordering::Greater;
+            }
+        }
+        (true, true) => {}
     }
     let alt_cand = alt_locs.get(cand).copied().unwrap_or(' ');
     let alt_best = alt_locs.get(best).copied().unwrap_or(' ');
     if alt_cand != alt_best {
         return alt_cand < alt_best;
     }
-    let b_cmp = b_factors[cand].total_cmp(&b_factors[best]);
-    if b_cmp != Ordering::Equal {
-        return b_cmp == Ordering::Less;
+    // Lower finite B-factor always beats NaN B-factor.
+    match (b_factors[cand].is_nan(), b_factors[best].is_nan()) {
+        (false, true) => return true,
+        (true, false) => return false,
+        (false, false) => {
+            let b_cmp = b_factors[cand].total_cmp(&b_factors[best]);
+            if b_cmp != Ordering::Equal {
+                return b_cmp == Ordering::Less;
+            }
+        }
+        (true, true) => {}
     }
     cand < best
 }
@@ -361,5 +377,33 @@ mod tests {
         assert!(resolved.hetero_from_records);
         assert_eq!(resolved.charges, Some(vec![0.1, 0.4, 0.6]));
         assert_eq!(resolved.radii, Some(vec![1.5, 1.5, 1.5]));
+    }
+
+    #[test]
+    fn nan_occupancy_and_b_factor_lose_to_finite_values() {
+        let mut occ_nan = RawAtomData::new();
+        occ_nan.add_atom(atom(1, "CA", 'A', "ALA", "A", 1, ' ', f32::NAN, 10.0));
+        occ_nan.add_atom(atom(2, "CA", 'B', "ALA", "A", 1, ' ', 0.5, 10.0));
+        assert_eq!(
+            resolve_altlocs(&occ_nan, AltlocMode::Occupancy).serial_numbers,
+            vec![2]
+        );
+
+        let mut occ_nan_second = RawAtomData::new();
+        occ_nan_second.add_atom(atom(1, "CA", 'A', "ALA", "A", 1, ' ', 0.5, 10.0));
+        occ_nan_second.add_atom(atom(2, "CA", 'B', "ALA", "A", 1, ' ', f32::NAN, 10.0));
+        assert_eq!(
+            resolve_altlocs(&occ_nan_second, AltlocMode::Occupancy).serial_numbers,
+            vec![1]
+        );
+
+        // Same occupancy & alt_loc: finite B-factor must beat NaN (even -NaN).
+        let mut b_nan = RawAtomData::new();
+        b_nan.add_atom(atom(1, "CA", 'A', "ALA", "A", 1, ' ', 0.5, -f32::NAN));
+        b_nan.add_atom(atom(2, "CA", 'A', "ALA", "A", 1, ' ', 0.5, 20.0));
+        assert_eq!(
+            resolve_altlocs(&b_nan, AltlocMode::Occupancy).serial_numbers,
+            vec![2]
+        );
     }
 }

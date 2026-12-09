@@ -581,3 +581,43 @@ class TestRustAltlocResolution:
             hits1, misses1, _ = _format_cache_stats()
             assert (hits1 - hits0, misses1 - misses0) == (1, 0), f"expected hit for {mode}"
             np.testing.assert_allclose(np.asarray(prot.coordinates), first_results[mode])
+
+    def test_resolve_altlocs_nan_and_optional_length_validation(self):
+        """NaN occupancy/B-factor never wins and mismatched optional lengths raise ValueError."""
+        import pytest
+        from proxide import _proxider
+
+        assert _proxider._resolve_altlocs(
+            ["CA", "CA"],
+            [1, 1],
+            ["A", "A"],
+            [float("nan"), 0.5],
+            [10.0, 10.0],
+            alt_locs=["A", "B"],
+            mode="occupancy",
+        ) == [False, True]
+
+        assert _proxider._resolve_altlocs(
+            ["CA", "CA"],
+            [1, 1],
+            ["A", "A"],
+            [0.5, 0.5],
+            [-float("nan"), 20.0],
+            alt_locs=["A", "A"],
+            mode="occupancy",
+        ) == [False, True]
+
+        for bad_kwargs in [
+            {"alt_locs": ["A"]},
+            {"insertion_codes": [" "]},
+            {"model_ids": [1]},
+        ]:
+            with pytest.raises(ValueError, match="same length"):
+                _proxider._resolve_altlocs(
+                    ["CA", "CA"],
+                    [1, 1],
+                    ["A", "A"],
+                    [0.5, 0.5],
+                    [10.0, 10.0],
+                    **bad_kwargs,
+                )

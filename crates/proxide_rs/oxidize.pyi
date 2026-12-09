@@ -18,8 +18,11 @@ class OutputSpec:
   compute_vdw: bool
   rbf_num_neighbors: int
   unit_system: UnitSystem
+  altloc: str
+  modified_residue_typing: str
 
   def __init__(self, **kwargs) -> None: ...
+  def copy(self) -> OutputSpec: ...
 
 class CoordFormat:
   Atom37: CoordFormat
@@ -47,8 +50,21 @@ class AtomicSystem:
   # Minimal stub based on usage, refine as needed
   pass
 
-def parse_pdb(path: str) -> dict[str, Any]: ...
-def parse_mmcif(path: str, numbering: str = "auth") -> dict[str, Any]: ...
+def parse_pdb(path: str, altloc: str = "occupancy") -> dict[str, Any]: ...
+def parse_mmcif(
+  path: str, numbering: str = "auth", altloc: str = "occupancy"
+) -> dict[str, Any]: ...
+def _resolve_altlocs(
+  atom_names: list[str],
+  res_ids: list[int],
+  chain_ids: list[str],
+  occupancies: list[float],
+  b_factors: list[float],
+  alt_locs: list[str] | None = None,
+  insertion_codes: list[str] | None = None,
+  model_ids: list[int] | None = None,
+  mode: str = "occupancy",
+) -> list[bool] | None: ...
 def parse_pqr(path: str) -> dict[str, Any]: ...
 def parse_structure(
   path: str, spec: OutputSpec | None = None, numbering: str = "auth"

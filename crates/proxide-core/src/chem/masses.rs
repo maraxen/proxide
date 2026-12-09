@@ -37,6 +37,8 @@ pub fn get_mass(element: &str) -> Option<f32> {
         "Si" => Some(28.085),
         // Deuterium (2H), IUPAC: 2.014 amu.
         "D" => Some(2.014),
+        // Tritium (3H), IUPAC/AME2020: 3.016 amu.
+        "T" => Some(3.016),
         _ => None,
     }
 }
@@ -421,8 +423,9 @@ mod tests {
     fn get_mass_deuterium_and_title_case_symbols() {
         assert!((get_mass("Zn").unwrap() - 65.38).abs() < 1e-3);
         assert!((get_mass("Cl").unwrap() - 35.45).abs() < 1e-3);
-        // Deuterium: 2.014 amu, not the carbon fallback.
+        // Deuterium: 2.014 amu; Tritium: 3.016 amu, not the carbon fallback.
         assert!((get_mass("D").unwrap() - 2.014).abs() < 1e-3);
+        assert!((get_mass("T").unwrap() - 3.016).abs() < 1e-3);
     }
 
     #[test]

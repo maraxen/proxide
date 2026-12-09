@@ -10,7 +10,7 @@ use proxide_core::structure::RawAtomData;
 
 /// Common solvent residue names
 pub const SOLVENT_RESIDUES: &[&str] = &[
-    "HOH", "WAT", "TIP3", "TIP4", "TIP5", "SOL", "DOD", "SPC", "SPCE",
+    "HOH", "WAT", "TIP3", "TIP4", "TIP5", "SOL", "DOD", "D2O", "HDO", "SPC", "SPCE",
 ];
 
 /// Common ion residue names

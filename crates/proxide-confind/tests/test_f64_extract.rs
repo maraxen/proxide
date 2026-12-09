@@ -677,3 +677,63 @@ END
     assert_eq!(backbone.bb[1].phi, None);
     assert_eq!(backbone.bb[1].omega, None);
 }
+
+#[test]
+fn deuterated_hetatm_variant_alias_matches_processed_structure() {
+    let pdb_content = "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1      -1.000   0.000   0.000  1.00  0.00           O
+HETATM    5  N   HSD A   2       1.000   0.000   0.000  1.00  0.00           N
+HETATM    6  CA  HSD A   2       1.000   0.000   1.000  1.00  0.00           C
+HETATM    7  C   HSD A   2       1.000   1.000   1.000  1.00  0.00           C
+HETATM    8  O   HSD A   2       2.000   1.000   1.000  1.00  0.00           O
+HETATM    9  DE2 HSD A   2       1.500   0.500   2.000  1.00  0.00           D
+END
+";
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(pdb_content.as_bytes()).unwrap();
+    let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(f.path()).unwrap();
+    let processed = ProcessedStructure::from_raw(raw).unwrap();
+    let via_processed = extract_f64_backbone(&processed).unwrap();
+    let via_direct = load_pdb_f64(f.path()).unwrap();
+
+    assert_eq!(via_processed.bb.len(), 2);
+    assert_phi_psi_omega_masks_match(&via_processed, &via_direct, "deuterated HETATM HSD");
+    assert!(via_processed.bb[0].psi.is_some());
+    assert!(via_processed.bb[1].phi.is_some());
+    assert!(via_processed.bb[1].omega.is_some());
+}
+
+#[test]
+fn heavy_water_d2o_and_hdo_treated_as_solvent_like_dod() {
+    for solvent_name in ["DOD", "D2O", "HDO"] {
+        let pdb_content = format!(
+            "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1      -1.000   0.000   0.000  1.00  0.00           O
+HETATM    5  O   {solvent_name:<3} A   2       5.000   5.000   5.000  1.00  0.00           O
+HETATM    6  D1  {solvent_name:<3} A   2       5.900   5.000   5.000  1.00  0.00
+ATOM      7  N   ALA A   3       1.000   0.000   0.000  1.00  0.00           N
+ATOM      8  CA  ALA A   3       1.000   0.000   1.000  1.00  0.00           C
+ATOM      9  C   ALA A   3       1.000   1.000   1.000  1.00  0.00           C
+ATOM     10  O   ALA A   3       2.000   1.000   1.000  1.00  0.00           O
+END
+"
+        );
+        let mut f = NamedTempFile::new().unwrap();
+        f.write_all(pdb_content.as_bytes()).unwrap();
+        let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(f.path()).unwrap();
+        let processed = ProcessedStructure::from_raw(raw).unwrap();
+        let via_processed = extract_f64_backbone(&processed).unwrap();
+        let via_direct = load_pdb_f64(f.path()).unwrap();
+
+        assert_eq!(via_processed.bb.len(), 2, "{solvent_name} processed bb len");
+        assert_phi_psi_omega_masks_match(&via_processed, &via_direct, solvent_name);
+        assert_eq!(via_processed.bb[0].psi, None, "{solvent_name} psi[0]");
+        assert_eq!(via_processed.bb[1].phi, None, "{solvent_name} phi[1]");
+    }
+}
