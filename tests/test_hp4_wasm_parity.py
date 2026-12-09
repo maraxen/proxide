@@ -16,7 +16,7 @@ Two tiers of verification:
       r0:     ±0.01 Å        = ±0.001 nm
 
 Requires:
-  - uv run pytest (proxide venv has openmmforcefields, rdkit, openmm)
+  - uv run --no-sync pytest (proxide venv has openmmforcefields, rdkit, openmm)
   - cargo build -p proxide-wasm --bin param_cli (Rust CLI binary)
 """
 import functools

@@ -434,7 +434,7 @@ def test_out_path_requires_flag_or_env_and_rejects_bare_tmp(monkeypatch, tmp_pat
 
   # Bare /tmp path rejected
   monkeypatch.setattr(
-    sys, "argv", ["confind_blackbox_parity", "--out", "/tmp/confind_parity_results.json"]
+    sys, "argv", ["confind_blackbox_parity", "--out", "/tmp/confind_parity_results.json"]  # audit-ci: ignore test_hardcoded_tmp
   )
   with pytest.raises(SystemExit) as caught_tmp:
     harness.main()

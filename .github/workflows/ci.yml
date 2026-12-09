@@ -11,12 +11,19 @@ on:
       - main
   workflow_dispatch:
 
+# Cancel superseded PR commits immediately, while giving every push on main
+# its own unique run_id group so merges are never dropped or replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   quality-checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python
@@ -24,31 +31,25 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Create virtual environment
-        run: uv venv
-      - name: Install dependencies
-        run: |
-          source .venv/bin/activate
-          uv pip install .[dev]
+        uses: astral-sh/setup-uv@v5
+      - name: Sync dev tooling from uv.lock (no Rust build)
+        run: uv sync --locked --no-dev --no-install-project --extra dev --python '3.11'
       - name: Check version strings agree
-        run: |
-          source .venv/bin/activate
-          python scripts/check_versions.py
+        run: uv run --no-sync python scripts/check_versions.py
       - name: Lint with Ruff
-        run: |
-          source .venv/bin/activate
-          ruff check .
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync ruff check .
       - name: Type check with Ty
-        run: |
-          source .venv/bin/activate
-          ty check
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync ty check --extra-search-path src
 
   tests:
     name: tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     strategy:
       fail-fast: false
       matrix:
@@ -63,30 +64,71 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py-tests-${{ matrix.python-version }}
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Create virtual environment
-        run: uv venv
+        uses: astral-sh/setup-uv@v5
       - name: Fetch AmberTools/antechamber assets (not vendored in git)
-        # Runs BEFORE install so the DEF is present on disk when `uv pip
-        # install .[dev]` (non-editable) builds the wheel -- maturin's
-        # `include = ["src/proxide/**/*"]` only packages what already
-        # exists at build time; fetching after install would leave the
-        # installed wheel without the DEF regardless of what's on disk.
-        run: |
-          source .venv/bin/activate
-          python scripts/fetch_amber_assets.py
-      - name: Install dependencies
-        run: |
-          source .venv/bin/activate
-          uv pip install .[dev,openmm]
+        # Runs BEFORE install so the DEF is present on disk when `uv sync
+        # --no-editable` builds the wheel -- maturin's `include` only packages
+        # what already exists at build time.
+        run: python scripts/fetch_amber_assets.py
+      - name: Install locked dependencies and proxide wheel
+        run: uv sync --locked --no-dev --no-editable --extra dev --extra openmm --python '${{ matrix.python-version }}'
       - name: Verify GAFF2 rules load from the installed package
         # Fail-loud smoke gate for debt #1896: confirms a DEF fetched into the
         # tree round-trips through a non-editable build and loads via the same
         # PROXIDE_GAFF2_DEF-aware path gaff2.py's real callers use. Published
         # wheels do not carry this GPL file; publish.yml's smoke jobs assert that.
+        run: uv run --no-sync python -c "from proxide.chem.gaff2 import load_gaff2_rules; r, _ = load_gaff2_rules(); assert r, 'no GAFF2 rules loaded'"
+      - name: Run Smoke Tests
+        run: uv run --no-sync pytest -rs -m smoke
+      - name: Run All Tests
+        if: ${{ !cancelled() }}
+        run: uv run --no-sync pytest -rs
+
+  tests-unlocked:
+    name: tests-unlocked (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py-tests-unlocked
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+      - name: Create virtual environment
+        run: uv venv --python '3.12'
+      - name: Fetch AmberTools/antechamber assets (not vendored in git)
+        run: |
+          source .venv/bin/activate
+          python scripts/fetch_amber_assets.py
+      - name: Install latest unlocked dependencies
+        run: |
+          source .venv/bin/activate
+          uv pip install .[dev,openmm]
+      - name: Verify GAFF2 rules load from the installed package
         run: |
           source .venv/bin/activate
           python -c "from proxide.chem.gaff2 import load_gaff2_rules; r, _ = load_gaff2_rules(); assert r, 'no GAFF2 rules loaded'"
@@ -95,30 +137,21 @@ jobs:
           source .venv/bin/activate
           pytest -rs -m smoke
       - name: Run All Tests
+        if: ${{ !cancelled() }}
         run: |
           source .venv/bin/activate
           pytest -rs
 
-  rust-checks:
+  rust-lint-wasm:
+    name: rust-lint-wasm
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
-      # HDF5's file-open path takes a POSIX advisory lock by default; under
-      # cargo test's default parallel test threads, two `hdf5::File::create`
-      # calls (even against distinct tempdir paths) can race and fail with
-      # "unable to lock file, errno = 11". This disables that locking, which
-      # single-process test runs don't need. Verified locally: without it,
-      # mdcath_h5/mdtraj_h5 tests fail intermittently; with it, 5/5 clean runs.
-      HDF5_USE_FILE_LOCKING: "FALSE"
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v4
       - name: Fetch AmberTools/antechamber assets (not vendored in git)
-        # Kept as a raw curl+digest-verify step (rather than
-        # scripts/fetch_amber_assets.py) because this job's Python setup
-        # step runs late (only needed for numpy), well after the Rust steps
-        # below that compile crates/proxide-gaff2 and need this file
-        # present first. Ref + digest here MUST stay in sync with
-        # scripts/fetch_amber_assets.py's ASSETS list -- see that script's
-        # docstring for why this file is fetched, not committed.
         run: |
           mkdir -p src/proxide/assets/gaff/dat
           curl -sSL -o src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF \
@@ -127,10 +160,13 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: '1.100.0'
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-lint-wasm
       - name: Install protoc (required by proxide-rotlib prost-build)
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Install cargo-hack
@@ -140,15 +176,42 @@ jobs:
       - name: Rustfmt Check
         run: cargo fmt --all -- --check
       - name: Clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --exclude proxide-confind --exclude proxide-rotlib --exclude proxide_fixer -- -D warnings
-      - name: Feature Powerset Check (Native)
-        run: cargo hack check --feature-powerset
       - name: WASM Compatibility Check
+        if: ${{ !cancelled() }}
         # proxide_py binds CPython via PyO3 (pyo3-ffi needs libc types that
         # don't exist on wasm32-unknown-unknown) and was never meant to be
         # wasm-compatible; exclude it (and proxide_py_gpl, which builds the
         # same sources) from this check.
         run: cargo hack check --target wasm32-unknown-unknown --no-default-features --exclude proxide_py --exclude proxide_py_gpl
+
+  rust-tests:
+    name: rust-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      HDF5_USE_FILE_LOCKING: 'FALSE'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch AmberTools/antechamber assets (not vendored in git)
+        run: |
+          mkdir -p src/proxide/assets/gaff/dat
+          curl -sSL -o src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF \
+            https://raw.githubusercontent.com/Amber-MD/AmberClassic/20e92d4b44e84cc0ca84bdf7f640eba0c1d1f2ed/dat/antechamber/ATOMTYPE_GFF2.DEF
+          echo "7a076ac2e667ab87057befc7a5985be4cead83e01ff5d2d3dab9f1d65bff637e  src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF" | sha256sum -c -
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-tests
+      - name: Install protoc (required by proxide-rotlib prost-build)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
       - name: Set up Python (for numpy, used by xtc_tests' MDA fixture)
         uses: actions/setup-python@v5
         with:
@@ -157,14 +220,84 @@ jobs:
         run: pip install numpy
       - name: Run Workspace Tests
         run: cargo test --workspace
+
+  rust-serial-bench:
+    name: rust-serial-bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      HDF5_USE_FILE_LOCKING: 'FALSE'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch AmberTools/antechamber assets (not vendored in git)
+        run: |
+          mkdir -p src/proxide/assets/gaff/dat
+          curl -sSL -o src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF \
+            https://raw.githubusercontent.com/Amber-MD/AmberClassic/20e92d4b44e84cc0ca84bdf7f640eba0c1d1f2ed/dat/antechamber/ATOMTYPE_GFF2.DEF
+          echo "7a076ac2e667ab87057befc7a5985be4cead83e01ff5d2d3dab9f1d65bff637e  src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF" | sha256sum -c -
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-serial-bench
+      - name: Install protoc (required by proxide-rotlib prost-build)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Set up Python (for numpy, used by xtc_tests' MDA fixture)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install numpy
+        run: pip install numpy
       - name: Run Serial Fallback Tests
         run: cargo test --workspace --no-default-features
       - name: Verify Benchmarks Compile
+        if: ${{ !cancelled() }}
         run: cargo bench --workspace --no-run
+
+  rust-powerset:
+    name: rust-powerset
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch AmberTools/antechamber assets (not vendored in git)
+        run: |
+          mkdir -p src/proxide/assets/gaff/dat
+          curl -sSL -o src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF \
+            https://raw.githubusercontent.com/Amber-MD/AmberClassic/20e92d4b44e84cc0ca84bdf7f640eba0c1d1f2ed/dat/antechamber/ATOMTYPE_GFF2.DEF
+          echo "7a076ac2e667ab87057befc7a5985be4cead83e01ff5d2d3dab9f1d65bff637e  src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF" | sha256sum -c -
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-powerset
+      - name: Install protoc (required by proxide-rotlib prost-build)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-hack
+      - name: Feature Powerset Check (Native)
+        run: cargo hack check --feature-powerset
 
   # Espaloma JAX charges ([espaloma] extra uses expaloma from PyPI).
   test-espaloma:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     permissions:
       contents: read
     steps:
@@ -173,16 +306,18 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: py-espaloma
       - name: Install uv
-        run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
-      - name: Create virtual environment
-        run: uv venv
-      - name: Install with espaloma extra
-        run: |
-          source .venv/bin/activate
-          uv pip install -e ".[dev,espaloma]"
+        uses: astral-sh/setup-uv@v5
+      - name: Install locked dependencies with espaloma extra
+        run: uv sync --locked --no-dev --extra dev --extra espaloma --python '3.11'
       - name: Run Espaloma-marked tests
         # debt #1900: this job installs the [espaloma] extra specifically so
         # these tests run for real, not via pytest.importorskip's silent
@@ -202,9 +337,8 @@ jobs:
         # test that otherwise collected and "passed" as a skip). YAML-valid
         # multi-line `run:` block, no shell escaping surprises.
         run: |
-          source .venv/bin/activate
           set -o pipefail
-          pytest -m espaloma tests/chem/test_partial_charges.py tests/chem/test_gaff2_charges.py -v -rs \
+          uv run --no-sync pytest -m espaloma tests/chem/test_partial_charges.py tests/chem/test_gaff2_charges.py -v -rs \
             | tee pytest_espaloma.log
           if grep -qE '[0-9]+ skipped' pytest_espaloma.log; then
             echo "::error::Espaloma-marked tests were skipped in the test-espaloma job, which installs the [espaloma] extra specifically to run them for real. A skip here means expaloma/rdkit import failed silently instead of the extra actually being exercised -- failing the build instead of reporting a quiet green."
