@@ -139,7 +139,7 @@ def measure_chi(
                 break
             coord = positions[slot]
             # Without a mask, treat an all-zero slot as absent (atom37 fill value).
-            if np.any(np.isnan(coord)) or (atom_mask is None and np.all(coord == 0.0)):
+            if np.any(~np.isfinite(coord)) or (atom_mask is None and np.all(coord == 0.0)):
                 missing = True
                 break
             pts.append(coord)

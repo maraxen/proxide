@@ -459,6 +459,24 @@ pub fn _hetatm_residues() -> Vec<&'static str> {
     formatters::residue_policy::HETATM_RESIDUES.to_vec()
 }
 
+/// Emit a silenceable `UserWarning` when Atom37 formats UNK-typed residues.
+fn warn_unk_atom37(py: Python, unk_residues: &[(usize, String)]) -> PyResult<()> {
+    if unk_residues.is_empty() {
+        return Ok(());
+    }
+    let (count, summary) = formatters::format_residue_summary(unk_residues);
+    let msg = format!(
+        "{} residues typed as UNK in Atom37 (atoms still placed by name): {}",
+        count, summary
+    );
+    PyErr::warn_bound(
+        py,
+        &py.get_type_bound::<pyo3::exceptions::PyUserWarning>(),
+        &msg,
+        1,
+    )
+}
+
 /// Format-cache counters (hits, misses, entries) for tests. Private: not in `__all__`.
 #[pyfunction]
 pub fn _format_cache_stats() -> (u64, u64, usize) {
@@ -529,6 +547,9 @@ pub fn parse_structure(
     if let Some(key) = &cache_key {
         if let Some(cached) = formatters::get_cached(key) {
             log::debug!("Cache hit for {}", path);
+            if let Some(ref unk) = cached.unk_residues {
+                warn_unk_atom37(py, unk)?;
+            }
             return cached.to_py_dict(py).map(|d| d.into_py(py));
         }
     }
@@ -779,6 +800,8 @@ fn process_models(
                     pyo3::exceptions::PyValueError::new_err(format!("Formatting failed: {}", e))
                 })?;
 
+            warn_unk_atom37(py, &ref_formatted.unk_residues)?;
+
             let dict = ref_formatted.to_py_dict(py)?;
 
             // --- Multi-Model Stacking for Atom37 ---
@@ -942,6 +965,7 @@ fn process_models(
                     coord_shape: None,
                     full_per_atom: None,
                     unique_chain_ids: None,
+                    unk_residues: Some(ref_formatted.unk_residues.clone()),
                 })
             } else {
                 None
@@ -956,23 +980,11 @@ fn process_models(
 
             // Emit UserWarning if there are unplaced residues
             if !formatted.unplaced_residues.is_empty() {
-                let count = formatted.unplaced_residues.len();
-                let names: Vec<String> = formatted
-                    .unplaced_residues
-                    .iter()
-                    .take(10)
-                    .map(|(idx, name)| format!("RES#{}{}", idx, name))
-                    .collect();
-                let suffix = if count > 10 {
-                    format!(" (+{} more)", count - 10)
-                } else {
-                    String::new()
-                };
+                let (count, summary) =
+                    formatters::format_residue_summary(&formatted.unplaced_residues);
                 let msg = format!(
-                    "{} residues with atoms but no atom14 layout: {}{}",
-                    count,
-                    names.join(", "),
-                    suffix
+                    "{} residues with atoms but no atom14 layout: {}",
+                    count, summary
                 );
 
                 PyErr::warn_bound(
@@ -1020,6 +1032,7 @@ fn process_models(
                     // of the same file returned less than the first
                     // (backlog #5684 / debt #2353).
                     unique_chain_ids: None,
+                    unk_residues: None,
                     full_per_atom: Some(formatters::FullPerAtom {
                         atom_residue_ids: formatted.atom_residue_ids.clone(),
                         elements: formatted.elements.clone(),

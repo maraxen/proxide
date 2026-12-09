@@ -2,6 +2,9 @@
 //!
 //! Allows users to specify exactly which atoms they want extracted per residue.
 //! Useful for non-standard representations or specific analysis needs.
+//!
+//! Unplaced slots are zero-filled: coordinates where `atom_mask == 0` are 0.0 and
+//! carry no meaning. Use `atom_mask`, never NaN tests, to find missing atoms.
 
 #![allow(dead_code)]
 
@@ -57,8 +60,8 @@ impl CustomFormatter {
             .map(|(i, name)| (name.as_str(), i))
             .collect();
 
-        // Initialize output arrays
-        let mut coordinates = vec![f32::NAN; n_res * n_atoms * 3];
+        // Initialize output arrays (zero-filled for unplaced slots, matching Atom37/Atom14)
+        let mut coordinates = vec![0.0f32; n_res * n_atoms * 3];
         let mut atom_mask = vec![0.0f32; n_res * n_atoms];
         let mut aatype = Vec::with_capacity(n_res);
         let mut residue_index = Vec::with_capacity(n_res);
@@ -188,9 +191,11 @@ mod tests {
 
         let formatted = CustomFormatter::format(&processed, &spec, &atom_names).unwrap();
 
-        // CA and CB should be present, CG should be missing
+        // CA and CB should be present, CG should be missing (zero-filled and finite)
         assert_eq!(formatted.atom_mask[0], 1.0); // CA
         assert_eq!(formatted.atom_mask[1], 1.0); // CB
-        assert_eq!(formatted.atom_mask[2], 0.0); // CG (missing)
+        assert_eq!(formatted.atom_mask[2], 0.0); // CG
+        assert_eq!(&formatted.coordinates[6..9], &[0.0, 0.0, 0.0]);
+        assert!(formatted.coordinates.iter().all(|c| c.is_finite()));
     }
 }

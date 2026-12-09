@@ -90,6 +90,17 @@ def _slice_if_len(arr: Any | None, mask: np.ndarray, expected_len: int) -> Any |
   return arr
 
 
+def _remap_residue_pairs(
+  pairs: tuple[tuple[int, str], ...] | None,
+  res_mask: np.ndarray | None,
+) -> tuple[tuple[int, str], ...] | None:
+  """Filter and re-index ``(res_idx, res_name)`` diagnostic pairs under ``res_mask``."""
+  if pairs is None or res_mask is None:
+    return pairs
+  old_to_new = {int(old): new for new, old in enumerate(np.flatnonzero(res_mask))}
+  return tuple((old_to_new[idx], name) for idx, name in pairs if idx in old_to_new)
+
+
 def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protein:  # noqa: C901, PLR0912, PLR0915
   """Filter a Protein (Atom37/Atom14 or Full) to the requested chain ID(s)."""
   target_chains = {chain_id} if isinstance(chain_id, str) else set(chain_id)
@@ -296,6 +307,8 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     numbering=obj.numbering,
     coulomb14scale=getattr(obj, "coulomb14scale", None),
     lj14scale=getattr(obj, "lj14scale", None),
+    unk_residues=_remap_residue_pairs(getattr(obj, "unk_residues", None), res_mask),
+    unplaced_residues=_remap_residue_pairs(getattr(obj, "unplaced_residues", None), res_mask),
   )
 
 

@@ -217,6 +217,12 @@ class Protein:
   exception_14_params: Any | None = None
   coulomb14scale: Any | None = struct.field(default=None, pytree_node=False)
   lj14scale: Any | None = struct.field(default=None, pytree_node=False)
+  # (res_idx, res_name) pairs for UNK-typed residues in Atom37 (atoms still placed by name).
+  unk_residues: tuple[tuple[int, str], ...] | None = struct.field(default=None, pytree_node=False)
+  # (res_idx, res_name) pairs for residues with atoms but no Atom14 layout.
+  unplaced_residues: tuple[tuple[int, str], ...] | None = struct.field(
+    default=None, pytree_node=False
+  )
 
   scale_matrix_vdw: Any | None = None
   scale_matrix_elec: Any | None = None
@@ -548,6 +554,12 @@ class Protein:
         else None,
         coulomb14scale=rust_dict.get("coulomb14scale"),
         lj14scale=rust_dict.get("lj14scale"),
+        unk_residues=tuple((int(i), str(n)) for i, n in rust_dict["unk_residues"])
+        if rust_dict.get("unk_residues") is not None
+        else None,
+        unplaced_residues=tuple((int(i), str(n)) for i, n in rust_dict["unplaced_residues"])
+        if rust_dict.get("unplaced_residues") is not None
+        else None,
       )
 
     # Flat format (Full)

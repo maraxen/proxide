@@ -142,22 +142,11 @@ impl Atom14Formatter {
 
         // Warn if there are unplaced residues
         if !unplaced_residues.is_empty() {
-            let count = unplaced_residues.len();
-            let names: Vec<String> = unplaced_residues
-                .iter()
-                .take(10)
-                .map(|(idx, name)| format!("RES#{}{}", idx, name))
-                .collect();
-            let suffix = if count > 10 {
-                format!(" (+{} more)", count - 10)
-            } else {
-                String::new()
-            };
+            let (count, summary) = super::format_residue_summary(&unplaced_residues);
             log::warn!(
-                "Atom14: {} residues with atoms but no atom14 layout: {}{}",
+                "Atom14: {} residues with atoms but no atom14 layout: {}",
                 count,
-                names.join(", "),
-                suffix
+                summary
             );
         }
 

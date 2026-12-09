@@ -9,7 +9,7 @@
 use super::residue_policy::{
     lookup_alias_for_type, rename_layout_atom, AliasPolicy, ATOM37_ALIASES,
 };
-use proxide_core::chem::{build_atom_order, build_standard_atom_mask};
+use proxide_core::chem::{build_atom_order, build_standard_atom_mask, RESTYPE_1TO3};
 use proxide_core::processing::ProcessedStructure;
 use proxide_core::spec::OutputSpec;
 use std::collections::HashMap;
@@ -29,6 +29,8 @@ pub struct FormattedAtom37 {
     pub residue_names: Vec<String>, // (N_res,) as-read residue names
     /// (N_res,) one character per residue; `' '` for a blank insertion code.
     pub insertion_codes: Vec<String>,
+    /// `(residue_index, res_name)` for UNK-typed residues whose atoms were still placed by name.
+    pub unk_residues: Vec<(usize, String)>,
 }
 
 /// Atom37 formatter - converts to standardized (N_res, 37, 3) representation
@@ -67,6 +69,7 @@ impl Atom37Formatter {
         let mut insertion_codes: Vec<String> = Vec::with_capacity(num_residues);
         let mut b_factors = vec![0.0f32; num_residues * 37];
         let mut occupancies = vec![0.0f32; num_residues * 37];
+        let mut unk_residues: Vec<(usize, String)> = Vec::new();
 
         // Process each residue
         for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
@@ -75,6 +78,10 @@ impl Atom37Formatter {
             residue_names.push(res_info.res_name.clone());
             insertion_codes.push(res_info.insertion_code.to_string());
             residue_index[res_idx] = res_info.res_id;
+
+            if res_info.num_atoms > 0 && res_info.res_type >= RESTYPE_1TO3.len() {
+                unk_residues.push((res_idx, res_info.res_name.clone()));
+            }
 
             // Map chain to index
             chain_index[res_idx] = *processed
@@ -134,6 +141,15 @@ impl Atom37Formatter {
             }
         }
 
+        if !unk_residues.is_empty() {
+            let (count, summary) = super::format_residue_summary(&unk_residues);
+            log::debug!(
+                "Atom37: {} residues typed as UNK (atoms still placed by name): {}",
+                count,
+                summary
+            );
+        }
+
         Ok(FormattedAtom37 {
             coordinates,
             atom_mask,
@@ -144,6 +160,7 @@ impl Atom37Formatter {
             insertion_codes,
             b_factors,
             occupancies,
+            unk_residues,
         })
     }
 }
@@ -204,6 +221,7 @@ mod tests {
 
         // Check aatype (ALA = 0)
         assert_eq!(formatted.aatype[0], 0);
+        assert!(formatted.unk_residues.is_empty());
 
         // Check that N, CA, C, CB, O are present
         let atom_order = build_atom_order();
@@ -359,11 +377,44 @@ mod tests {
 
         // Unknown residue should have type 20
         assert_eq!(formatted.aatype[0], UNK_RESTYPE_INDEX as i8);
+        assert_eq!(formatted.unk_residues, vec![(0, "UNK".to_string())]);
 
         // CA should still be present
         let atom_order = build_atom_order();
         let ca_idx = atom_order["CA"];
         assert_eq!(formatted.atom_mask[ca_idx], 1.0);
+    }
+
+    #[test]
+    fn test_atom37_custom_unk_residue_reports_name_and_places_atoms() {
+        let mut raw = RawAtomData::with_capacity(2);
+        for (i, (name, elem, x)) in [("N", "N", 0.0), ("CA", "C", 1.5)].iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: i as i32 + 1,
+                atom_name: (*name).to_string(),
+                alt_loc: ' ',
+                res_name: "XYZ".to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 1,
+                i_code: ' ',
+                x: *x,
+                y: 0.0,
+                z: 0.0,
+                occupancy: 1.0,
+                temp_factor: 20.0,
+                element: (*elem).to_string(),
+                charge: None,
+                radius: None,
+                is_hetatm: false,
+            });
+        }
+        let processed = ProcessedStructure::from_raw(raw).unwrap();
+        let formatted = Atom37Formatter::format(&processed, &create_test_spec()).unwrap();
+        assert_eq!(formatted.aatype[0], UNK_RESTYPE_INDEX as i8);
+        assert_eq!(formatted.unk_residues, vec![(0, "XYZ".to_string())]);
+        let atom_order = build_atom_order();
+        assert_eq!(formatted.atom_mask[atom_order["N"]], 1.0);
+        assert_eq!(formatted.atom_mask[atom_order["CA"]], 1.0);
     }
 
     #[test]

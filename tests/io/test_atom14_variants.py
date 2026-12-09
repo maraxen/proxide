@@ -4,7 +4,8 @@ MSE (selenomethionine) is typed as MET in the model-facing arrays (aatype 12).
 Each array format's alias policy places its SE in the SD slot. Writers keep the
 selenium: an MSE residue is written as HETATM MSE with an SE atom. A residue
 with atoms but no layout (unknown names, ligands) is reported with a UserWarning by
-Atom14. Atom37 places atoms by name and reports nothing.
+Atom14. Atom37 places atoms by name and reports UNK-typed residues via
+``unk_residues`` and a silenceable UserWarning stating atoms were still placed by name.
 """
 
 from __future__ import annotations
@@ -123,7 +124,34 @@ def test_unknown_residue_still_warns(fmt, tmp_path):
   # Negative control: a residue name with no alias and no layout keeps the warning.
   path = _write_residue_pdb(tmp_path, "XYZ", "ATOM", _XYZ_ATOMS)
   with pytest.warns(UserWarning, match="XYZ"):
-    _parse(fmt, path)
+    protein = _parse(fmt, path)
+  assert protein.unplaced_residues == ((0, "XYZ"),)
+
+
+def test_atom37_unknown_residue_reports_unk_and_places_atoms_by_name(tmp_path):
+  # #2920: Atom37 reports UNK-typed residues while stating atoms were still placed by name.
+  path = _write_residue_pdb(tmp_path, "XYZ", "ATOM", _XYZ_ATOMS[:2])  # N and CA
+  with pytest.warns(UserWarning, match=r"XYZ") as recorded:
+    protein = _parse(CoordFormat.Atom37, path)
+  messages = [str(w.message) for w in recorded]
+  assert any("UNK" in m and "placed by name" in m and "no atom37 layout" not in m.lower() for m in messages)
+  assert int(np.asarray(protein.aatype)[0]) == _UNK
+  assert protein.unk_residues == ((0, "XYZ"),)
+  mask = np.asarray(protein.atom_mask)[0]
+  assert float(mask[atom_types.index("N")]) == 1.0
+  assert float(mask[atom_types.index("CA")]) == 1.0
+
+  # Second parse (cache hit) preserves unk_residues and the silenceable warning.
+  with pytest.warns(UserWarning, match=r"placed by name"):
+    cached_protein = _parse(CoordFormat.Atom37, path)
+  assert cached_protein.unk_residues == ((0, "XYZ"),)
+
+  # Warning respects Python warnings filtering.
+  with warnings.catch_warnings(record=True) as silenced:
+    warnings.simplefilter("ignore", UserWarning)
+    quiet = _parse(CoordFormat.Atom37, path)
+  assert silenced == []
+  assert quiet.unk_residues == ((0, "XYZ"),)
 
 
 _UBQ = Path(__file__).resolve().parents[2] / "crates" / "proxide-io" / "tests" / "data" / "1UBQ.cif"
