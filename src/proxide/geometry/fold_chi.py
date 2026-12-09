@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 
 from proxide.chem.chi import get_chi_symmetry_class
+from proxide.chem.residues import normalize_resname
 
 
 def fold_symmetric_chi(
@@ -57,6 +58,7 @@ def fold_symmetric_chi(
         If (restype_3, chi_index) is not in CHI_SYMMETRY_CLASS.
     """
     chi_value_rad = float(chi_value_rad)
+    restype_3 = normalize_resname(restype_3)
     symmetry_class = get_chi_symmetry_class(restype_3, chi_index)
 
     if symmetry_class == "none" or symmetry_class == "non_rotameric_sp2":

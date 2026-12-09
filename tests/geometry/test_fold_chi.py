@@ -356,3 +356,37 @@ class TestSymmetryEquivalence:
 
             # All should fold to the same value
             assert abs(folded_base - folded_ring) < TOLERANCE_RAD
+
+
+class TestCanonicalAliasesAndNegativeControls:
+    """Test CHARMM/AMBER residue aliases and UNK/KeyError negative controls."""
+
+    @pytest.mark.parametrize(
+        ("alias", "canonical", "chi_idx"),
+        [
+            ("HSD", "HIS", 1),
+            ("HSE", "HIS", 1),
+            ("HSP", "HIS", 1),
+            ("HID", "HIS", 1),
+            ("HIE", "HIS", 1),
+            ("HIP", "HIS", 1),
+            ("CYX", "CYS", 0),
+            ("CYM", "CYS", 0),
+            ("CSS", "CYS", 0),
+            ("ASH", "ASP", 1),
+            ("GLH", "GLU", 2),
+            ("LYN", "LYS", 3),
+        ],
+    )
+    def test_fold_symmetric_chi_aliases_match_canonical(self, alias, canonical, chi_idx):
+        for deg in (-135.0, -45.0, 45.0, 135.0):
+            rad = math.radians(deg)
+            assert fold_symmetric_chi(rad, alias, chi_idx) == pytest.approx(
+                fold_symmetric_chi(rad, canonical, chi_idx),
+                abs=TOLERANCE_RAD,
+            )
+
+    @pytest.mark.parametrize("unknown", ["UNK", "FOO"])
+    def test_fold_symmetric_chi_unknown_raises_keyerror(self, unknown):
+        with pytest.raises(KeyError):
+            fold_symmetric_chi(math.radians(45.0), unknown, 0)

@@ -294,3 +294,40 @@ class TestMissingAtomsFromAtomMask:
     positions = np.array(frame.coordinates[0], dtype=np.float64)
     result = measure_chi(positions, "LEU")
     assert result["chi2"] is None
+
+
+class TestMeasureChiAliasesAndNegativeControls:
+  """CHARMM/AMBER protonated/disulfide aliases and UNK negative controls."""
+
+  @pytest.mark.parametrize(
+    ("alias", "canonical"),
+    [
+      ("HSD", "HIS"),
+      ("HSE", "HIS"),
+      ("HSP", "HIS"),
+      ("HID", "HIS"),
+      ("HIE", "HIS"),
+      ("HIP", "HIS"),
+      ("CYX", "CYS"),
+      ("CYM", "CYS"),
+      ("CSS", "CYS"),
+      ("ASH", "ASP"),
+      ("GLH", "GLU"),
+      ("LYN", "LYS"),
+    ],
+  )
+  def test_measure_chi_alias_matches_canonical(self, alias, canonical):
+    rng = np.random.default_rng(42)
+    positions = rng.normal(size=(37, 3)) + 5.0
+    mask = np.ones(37, dtype=bool)
+    res_alias = measure_chi(positions, alias, atom_mask=mask)
+    res_canon = measure_chi(positions, canonical, atom_mask=mask)
+    assert res_alias.keys() == res_canon.keys()
+    assert len(res_alias) > 0
+    for key in res_canon:
+      assert res_alias[key] == pytest.approx(res_canon[key])
+
+  @pytest.mark.parametrize("unknown", ["UNK", "HOH", "FOO"])
+  def test_measure_chi_unknown_returns_empty_dict(self, unknown):
+    positions = np.ones((37, 3), dtype=np.float64)
+    assert measure_chi(positions, unknown) == {}
