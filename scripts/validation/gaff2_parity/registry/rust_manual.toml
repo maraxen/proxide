@@ -1,0 +1,20 @@
+repo = "https://github.com/maraxen/proxide"
+verify_git = true
+
+[[knobs]]
+ref = "atom_type_set"
+type = "str"
+default_repr = "'gaff2'"
+source = "src/proxide/chem/gaff2.py"
+line = 1240
+resolved = true
+help_text = "GAFF2 atom-type rule table matched by Python and Rust engines"
+
+[[knobs]]
+ref = "kekulize"
+type = "bool"
+default_repr = "True"
+source = "src/proxide/chem/gaff2.py"
+line = 1289
+resolved = true
+help_text = "Chem.Kekulize(..., clearAromaticFlags=False) contract required before Rust assign_gaff_atom_types"

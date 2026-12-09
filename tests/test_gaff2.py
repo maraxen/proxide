@@ -713,3 +713,135 @@ def test_unmatched_atom_raises_rather_than_per_element_fallback():
     # Empty rules list: first atom immediately raises
     with pytest.raises(Gaff2AtomTypeMissingError):
         assign_gaff2_atom_types(mol, rules=[], wildatom_map={})
+
+
+def _assert_ffxml_bonds_valid(
+    mol: Chem.Mol, ffxml: str, resname: str
+) -> dict[str, str]:
+    """Parse FFXML, check every bond has k > 0 and every X-H bond < 0.12 nm.
+
+    Returns mapping of `<Type name>` -> `<Type class>` from `<AtomTypes>`.
+    """
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(ffxml)
+    type_classes: dict[str, str] = {}
+    for type_el in root.findall("./AtomTypes/Type"):
+        type_classes[type_el.attrib["name"]] = type_el.attrib["class"]
+
+    h_type_names = {
+        f"{resname}_{atom.GetIdx()}"
+        for atom in mol.GetAtoms()
+        if atom.GetAtomicNum() == 1
+    }
+    n_type_names = {
+        f"{resname}_{atom.GetIdx()}"
+        for atom in mol.GetAtoms()
+        if atom.GetAtomicNum() == 7
+    }
+
+    bonds = root.findall("./HarmonicBondForce/Bond")
+    assert len(bonds) == mol.GetNumBonds()
+
+    xh_count = 0
+    nh_count = 0
+    for bond_el in bonds:
+        t1 = bond_el.attrib["type1"]
+        t2 = bond_el.attrib["type2"]
+        length = float(bond_el.attrib["length"])
+        k = float(bond_el.attrib["k"])
+        assert k > 0.0, f"Bond {t1}-{t2} has non-positive force constant k={k}"
+        if t1 in h_type_names or t2 in h_type_names:
+            xh_count += 1
+            assert length < 0.12, (
+                f"X-H bond {t1}-{t2} ({type_classes[t1]}-{type_classes[t2]}) "
+                f"equilibrium length {length} nm >= 0.12 nm"
+            )
+            if t1 in n_type_names or t2 in n_type_names:
+                nh_count += 1
+
+    assert xh_count == len(h_type_names)
+    assert nh_count > 0
+    return type_classes
+
+
+def test_debt_2420_protonated_trp_and_indole_nh_ffxml():
+    """Debt #2420: build_gaff2_ffxml types NH3+ and indole NH with physical N-H bonds.
+
+    Protonated tryptophan (NH3+ and indole NH) and standalone indole both
+    lack a subset of torsion rows in gaff-2.2.20.dat (e.g. X-c3-nz-X and
+    X-ca-cc-X), so default missing_torsions='raise' raises while
+    missing_torsions='omit' warns and emits valid FFXML with X-H < 0.12 nm
+    and k > 0.0 for every bond.
+    """
+    from proxide.chem.gaff2 import build_gaff2_ffxml
+
+    # 1. Protonated zwitterionic tryptophan: contains both NH3+ (nz) and indole NH (na)
+    trp_mol = prepare_mol("[NH3+][C@@H](Cc1c[nH]c2ccccc12)C(=O)[O-]")
+    trp_charges = [0.0] * trp_mol.GetNumAtoms()
+    with pytest.raises(Gaff2ParameterMissingError, match="no GAFF2 torsion parameters"):
+        build_gaff2_ffxml(trp_mol, "TRP", trp_charges)
+
+    with pytest.warns(UserWarning):
+        trp_xml = build_gaff2_ffxml(
+            trp_mol, "TRP", trp_charges, missing_torsions="omit"
+        )
+    trp_classes = _assert_ffxml_bonds_valid(trp_mol, trp_xml, "TRP")
+
+    trp_n_classes = {
+        trp_classes[f"TRP_{atom.GetIdx()}"]
+        for atom in trp_mol.GetAtoms()
+        if atom.GetAtomicNum() == 7
+    }
+    assert trp_n_classes == {"nz", "na"}, f"Expected nz and na, got {trp_n_classes}"
+    for atom in trp_mol.GetAtoms():
+        if atom.GetAtomicNum() == 7:
+            for nbr in atom.GetNeighbors():
+                if nbr.GetAtomicNum() == 1:
+                    assert trp_classes[f"TRP_{nbr.GetIdx()}"] == "hn"
+
+    # 2. Standalone indole NH (na)
+    indole_mol = prepare_mol("c1ccc2[nH]ccc2c1")
+    indole_charges = [0.0] * indole_mol.GetNumAtoms()
+    with pytest.raises(Gaff2ParameterMissingError, match="no GAFF2 torsion parameters"):
+        build_gaff2_ffxml(indole_mol, "IND", indole_charges)
+
+    with pytest.warns(UserWarning):
+        indole_xml = build_gaff2_ffxml(
+            indole_mol, "IND", indole_charges, missing_torsions="omit"
+        )
+    indole_classes = _assert_ffxml_bonds_valid(indole_mol, indole_xml, "IND")
+
+    indole_n = next(a for a in indole_mol.GetAtoms() if a.GetAtomicNum() == 7)
+    assert indole_classes[f"IND_{indole_n.GetIdx()}"] == "na"
+    for nbr in indole_n.GetNeighbors():
+        if nbr.GetAtomicNum() == 1:
+            assert indole_classes[f"IND_{nbr.GetIdx()}"] == "hn"
+
+
+def test_missing_param_lookup_bond_and_angle_raise():
+    """Negative control: _lookup_bond_params and _lookup_angle_params raise on misses."""
+    from proxide.chem.gaff2 import _lookup_angle_params, _lookup_bond_params
+
+    params = load_gaff2_parameters()
+
+    # Direct bond miss and _BOND_TYPE_SUB-exercised bond miss
+    substitutions: list[dict] = []
+    with pytest.raises(Gaff2ParameterMissingError, match="no GAFF2 bond parameters for zz-c3"):
+        _lookup_bond_params("zz", "c3", params, substitutions=substitutions)
+    assert substitutions == []
+    with pytest.raises(Gaff2ParameterMissingError, match="no GAFF2 bond parameters for cx-zz"):
+        _lookup_bond_params("cx", "zz", params, substitutions=substitutions)
+    assert substitutions == []
+
+    # Direct angle miss and _BOND_TYPE_SUB-exercised angle miss
+    with pytest.raises(
+        Gaff2ParameterMissingError, match="no GAFF2 angle parameters for zz-c3-hc"
+    ):
+        _lookup_angle_params("zz", "c3", "hc", params, substitutions=substitutions)
+    assert substitutions == []
+    with pytest.raises(
+        Gaff2ParameterMissingError, match="no GAFF2 angle parameters for cx-c2-zz"
+    ):
+        _lookup_angle_params("cx", "c2", "zz", params, substitutions=substitutions)
+    assert substitutions == []

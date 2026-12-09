@@ -1,0 +1,37 @@
+[metadata]
+title = "Phase 1 sealed_dump.v1 producer: ParmEd AmberParameterSet on gaff-2.2.20.dat"
+created = "261209"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = "ParmEd AmberParameterSet extracts deterministic float64 arrays across all six gaff-2.2.20.dat tables (mass, vdw, bond, angle, torsion, improper) from a clean pinned ParmEd checkout and seals them into a verified sealed_dump.v1 archive."
+stage_name = "production"
+novel = false
+
+[controls]
+positive_outcome = ["pass"]
+negative_outcome = ["fail"]
+
+[breakdown]
+unit = "table"
+waive = "All six gaff-2.2.20.dat tables are sealed together into one content-addressed sealed_dump.v1 manifest with per-table shapes recorded."
+
+[outcomes.pass]
+condition = "all_tables_written = true AND parmed_dirty = false"
+decision = "Publish dump_sha256 for proxide-gaff2-parmdat-v3 sealed_dump reference."
+reasoning = "Clean ParmEd checkout produced verified float64 arrays for all six tables."
+is_residual = false
+
+[outcomes.fail]
+condition = "NOT (all_tables_written = true AND parmed_dirty = false)"
+decision = "Do not reference the sealed dump; inspect checkout cleanliness or missing tables."
+reasoning = "A dirty ParmEd checkout or missing table invalidates the sealed reference."
+is_residual = true
+
+[result_schema]
+all_tables_written = "bool"
+dump_sha256 = "str"
+gaff_dat_sha256 = "str"
+parmed_dirty = "bool"
+parmed_version = "str"
+upstream_commit = "str"

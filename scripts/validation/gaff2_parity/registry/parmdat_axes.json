@@ -1,0 +1,29 @@
+{
+  "axis": [
+    {
+      "name": "table",
+      "kind": "custom",
+      "values": [
+        "mass",
+        "vdw",
+        "bond",
+        "angle",
+        "torsion",
+        "improper"
+      ],
+      "tier": "production_shape",
+      "bounds": {
+        "shapes": {
+          "n_rows": [
+            1,
+            20000
+          ]
+        },
+        "padding_bins": [],
+        "batch_sizes": [],
+        "dataset_sha256": "14ad62c8e532c47e2e400e2ca6ad8052b33bda4c4b9bc6f49b6a528e527512be"
+      },
+      "note": "All six gaff-2.2.20.dat parameter tables (mass=99, vdw=97, bond=1335, angle=9712, torsion=1814 terms, improper=35 canonical rows)."
+    }
+  ]
+}

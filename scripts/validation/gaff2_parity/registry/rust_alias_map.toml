@@ -1,0 +1,23 @@
+[[row]]
+ref = "atom_type_set"
+targets = ["atom_type_set"]
+equivalence = "identical"
+kind = "semantics"
+upstream = true
+parity_test_ids = [
+  "proxide-gaff2-rust-v1::gaff2-antechamber-independent",
+  "proxide-gaff2-rust-v1::gaff2-geostd",
+]
+note = "GAFF2 DEF rule table shared between Python assign_gaff2_atom_types and Rust proxide-gaff2."
+
+[[row]]
+ref = "kekulize"
+targets = ["kekulize"]
+equivalence = "identical"
+kind = "semantics"
+upstream = true
+parity_test_ids = [
+  "proxide-gaff2-rust-v1::gaff2-antechamber-independent",
+  "proxide-gaff2-rust-v1::gaff2-geostd",
+]
+note = "Requires Chem.Kekulize(mol, clearAromaticFlags=False) before extracting bond orders for Rust assign_gaff_atom_types."

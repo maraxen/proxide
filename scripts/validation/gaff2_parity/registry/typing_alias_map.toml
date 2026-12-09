@@ -1,0 +1,32 @@
+[[row]]
+ref = "atom_type_set"
+targets = ["atom_type_set"]
+equivalence = "identical"
+kind = "semantics"
+upstream = true
+parity_test_ids = [
+  "proxide-gaff2-typing-v1::gaff2-antechamber-independent",
+  "proxide-gaff2-typing-v1::gaff2-geostd",
+]
+note = "Selects GAFF2 (ATOMTYPE_GFF2.DEF / -at gaff2) atom-type rules."
+
+[[row]]
+ref = "charge_method"
+targets = []
+equivalence = "exclusion"
+reason = "no_op"
+upstream = true
+parity_test_ids = []
+note = "Antechamber -c dc skips charge calculation completely and does not affect GAFF2 atom type assignment."
+
+[[row]]
+ref = "kekulize"
+targets = ["kekulize"]
+equivalence = "identical"
+kind = "semantics"
+upstream = true
+parity_test_ids = [
+  "proxide-gaff2-typing-v1::gaff2-antechamber-independent",
+  "proxide-gaff2-typing-v1::gaff2-geostd",
+]
+note = "Preserves Kekule single/double bond identity alongside aromaticity flags for f8/f9 and ring alternation."

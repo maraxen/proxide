@@ -1,0 +1,29 @@
+repo = "ambertools/antechamber"
+verify_git = false
+
+[[knobs]]
+ref = "atom_type_set"
+type = "str"
+default_repr = "'gaff2'"
+source = "antechamber/antechamber.c"
+line = 1
+resolved = true
+help_text = "Antechamber -at gaff2 atom-type rule set selection"
+
+[[knobs]]
+ref = "charge_method"
+type = "str"
+default_repr = "'dc'"
+source = "antechamber/antechamber.c"
+line = 2
+resolved = true
+help_text = "Antechamber -c dc dummy-charge mode skipping SQM charge calculation during atom-type extraction"
+
+[[knobs]]
+ref = "kekulize"
+type = "bool"
+default_repr = "True"
+source = "antechamber/atomtype.c"
+line = 1
+resolved = true
+help_text = "Kekulized single/double bond identity with aromatic flags preserved for atom typing"

@@ -1,0 +1,148 @@
+[parity]
+schema_version = "1.0.0"
+record_id = "proxide-gaff2-typing-v1"
+prong = "reimplementation"
+layer_under_test = "module"
+instrumentation = "instrumented"
+mode = "confirmatory"
+strictness = "inconclusive_blocks"
+prior_runs = [
+  "260820_gaff2-parity-verdict:parity.bth.toml",
+  "260820_gaff2-parity-verdict:gaff2_external_reference",
+  "260820_gaff2-parity-verdict:gaff2_geostd_sample",
+]
+control = false
+badge_min_tier = "production_shape"
+
+[implementation]
+name = "proxide"
+repo = "https://github.com/maraxen/proxide"
+licence = "MIT"
+third_party = false
+
+[[reference]]
+id = "amber-geostd-antechamber"
+role = "comparator"
+kind = "sealed_dump"
+identity = { dump_sha256 = "0000000000000000000000000000000000000000000000000000000000000000", producer_run_id = "run_0000", upstream_commit = "eaf8906a478e0fee4e6e6d3d3b2854d0fa13eabb" }
+licence = "GPL-2.0-or-later"
+
+[[reference]]
+id = "atomtype-gff2-def"
+role = "specification"
+kind = "documentation"
+identity = { sha256 = "0000000000000000000000000000000000000000000000000000000000000000", source = "Amber-MD/AmberClassic dat/antechamber/ATOMTYPE_GFF2.DEF" }
+licence = "GPL-2.0-or-later"
+
+[[reference]]
+id = "114502-1-online-gaff2-pdf"
+role = "specification"
+kind = "paper"
+identity = { sha256 = "b1cfad0105dc8cdccf2c78c28cc94284d1b127d0cb881cbf812ef8cf42d8187a", source = "references/gaff2/114502_1_online_gaff2.pdf" }
+licence = "proprietary"
+
+[reference_set]
+authoritative = "amber-geostd-antechamber"
+authority_judgement = "jdg_b400779388671043"
+
+[registry]
+registry_id = "0000000000000000000000000000000000000000000000000000000000000000"
+drift_status_max_age_days = 30
+
+[[shared_stage]]
+id = "rdkit_kekulize_sssr"
+name = "RDKit Kekulization and SSSR ring perception"
+library = "rdkit"
+version = "2024.03+"
+produces = "Kekulized RDKit Mol with preserved aromatic flags and SSSR rings"
+
+[[shared_stage]]
+id = "smiles_to_sdf_3d"
+name = "RDKit SMILES-to-SDF explicit-H 3D embedding"
+library = "rdkit"
+version = "2024.03+"
+produces = "Deterministic explicit-H SDF ligand geometries shared with antechamber"
+
+[[assumption]]
+id = "gaff2_ew_atoms_set"
+text = "Electron-withdrawing element set _EW_ATOMS includes S in addition to N, O, F, Cl, Br, I per antechamber aromatic.c."
+load_bearing = true
+status = "probed"
+evidence = "scripts/validation/gaff2_external_reference.py"
+
+[[assumption]]
+id = "cc_cd_alternation_convention"
+text = "Conjugated ring alternation (cc/cd, ce/cf, cp/cq) follows AmberTools atomtype.c atadjust()/cpadjust() post-processing."
+load_bearing = true
+status = "probed"
+evidence = ".praxia/docs/audits/260820_gaff2-parity-verdict.md"
+
+[[assumption]]
+id = "geostd_independent_mol2_decode"
+text = "geostd .mol2 inputs are decoded in build_gaff2_sealed_dump.py independently of proxide.io.parsing.molecule.Molecule.from_mol2."
+load_bearing = true
+status = "unprobed"
+probe = "scripts/validation/gaff2_parity/build_gaff2_sealed_dump.py"
+
+[[use]]
+id = "gaff2-antechamber-independent"
+purpose = "Bitwise per-atom GAFF2 typing agreement against independent antechamber output on SMILES-to-SDF ligands"
+output_type = "scores"
+quantity = "Per-atom GAFF2 type string vector (heavy and H atoms) per SMILES-derived SDF ligand"
+parity_kind = "bitwise"
+min_n = 21
+metric = { id = "bitwise_equal", impl = "bathos.parity.metrics:compare_bitwise@builtin" }
+negative_control = { kind = "mutant", impl = "scripts/validation/gaff2_parity/mutants.py::drop_ar1", expect = "fail" }
+judgement_id = "jdg_46d341018ad10944"
+
+[[use]]
+id = "gaff2-geostd"
+purpose = "Bitwise per-atom GAFF2 typing agreement against independently decoded AmberTools geostd .mol2 ligands"
+output_type = "scores"
+quantity = "Per-atom GAFF2 type string vector (heavy and H atoms) per geostd ligand"
+parity_kind = "bitwise"
+min_n = 1
+rejects_with = ["ValueError", "KekulizeException"]
+metric = { id = "bitwise_equal", impl = "bathos.parity.metrics:compare_bitwise@builtin" }
+negative_control = { kind = "mutant", impl = "scripts/validation/gaff2_parity/mutants.py::drop_ar1", expect = "fail" }
+judgement_id = "jdg_3263f158393e8450"
+
+[environment]
+pool_critical = [
+  "x64_enabled",
+  "xla_flags",
+  "device_kind",
+  "platform",
+  "git_sha",
+  "torch_deterministic_algorithms",
+  "torch_tf32",
+  "torch_default_dtype",
+  "python_version",
+  "jax_version",
+  "jaxlib_version",
+  "torch_version",
+  "cuda_version",
+  "cudnn_version",
+  "driver_version",
+]
+frameworks = { ours = ["other"], reference = ["none"] }
+
+[[cell_plan]]
+use_id = "gaff2-antechamber-independent"
+component_id = "assign_gaff2_atom_types"
+knob_setting = { kekulize = true, atom_type_set = "gaff2" }
+axis_value = { corpus = "antechamber_independent" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "per_input"
+corpus_sha256 = "0000000000000000000000000000000000000000000000000000000000000001"
+
+[[cell_plan]]
+use_id = "gaff2-geostd"
+component_id = "assign_gaff2_atom_types"
+knob_setting = { kekulize = true, atom_type_set = "gaff2" }
+axis_value = { corpus = "geostd" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "per_input"
+corpus_sha256 = "0000000000000000000000000000000000000000000000000000000000000002"

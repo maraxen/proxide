@@ -1,0 +1,147 @@
+[parity]
+schema_version = "1.0.0"
+record_id = "proxide-gaff2-parmdat-v4"
+prong = "reimplementation"
+layer_under_test = "module"
+instrumentation = "instrumented"
+mode = "confirmatory"
+strictness = "inconclusive_blocks"
+prior_runs = [
+  "261001_proxide-debt-sweep-2:gaff2_dat_parmed_parity:v2",
+  "proxide-gaff2-parmdat-v2@0175d93cc276",
+  "proxide-gaff2-parmdat-v3@fc409800c973",
+]
+control = false
+badge_min_tier = "production_shape"
+
+[implementation]
+name = "proxide"
+repo = "https://github.com/maraxen/proxide"
+licence = "MIT"
+third_party = false
+
+[[reference]]
+id = "parmed-amber-parameterset"
+role = "comparator"
+kind = "sealed_dump"
+identity = { dump_sha256 = "ae5ce51c0087d03d4dd5c43a3d9e3da8636938d0f6c450c82371d1b7f039ca35", producer_run_id = "d6f17cb0-fd2f-4120-a1eb-6f967e8b9f55", upstream_commit = "d3140213260b269ad4a2aa077f9606db60ab1f8c" }
+licence = "LGPL-2.1-or-later"
+
+[reference_set]
+authoritative = "parmed-amber-parameterset"
+authority_judgement = "jdg_7b6f5b453b4c309c"
+
+[registry]
+registry_id = "8c7d8c7e947e3559851318edc3cdaa7b9556080afedb21194012abaa7f4490ed"
+drift_status_max_age_days = 30
+
+[[shared_stage]]
+id = "gaff_dat_canonical_key_order"
+name = "Pinned gaff-2.2.20.dat fixture and canonical key ordering"
+library = "proxide.chem._gaff2_parmdat_validation"
+version = "0.3.1"
+produces = "Canonical sorted-key float64 arrays across mass, vdw, bond, angle, torsion, and improper tables"
+
+[[assumption]]
+id = "dat_improper_pn_ignored"
+text = "proxide load_gaff2_parameters intentionally omits parm.dat improper PN periodicity matching existing debt #2375 policy."
+load_bearing = true
+status = "probed"
+evidence = "src/proxide/chem/gaff2.py:1654-1661"
+
+[[assumption]]
+id = "torsion_redefinition_replaces_earlier"
+text = "Later torsion blocks with the same atom-type quartet after a positive-PN terminator replace earlier definitions, matching ParmEd AmberParameterSet."
+load_bearing = true
+status = "probed"
+evidence = "src/proxide/chem/gaff2.py:1620-1643"
+
+[[use]]
+id = "gaff2-parmdat-tables"
+purpose = "Full-table bitwise agreement of proxide load_gaff2_parameters on gaff-2.2.20.dat against sealed ParmEd AmberParameterSet dump"
+output_type = "scores"
+quantity = "Per-table force-field parameters (mass, vdw, bond, angle, torsion, improper)"
+parity_kind = "bitwise"
+metric = { id = "bitwise_equal", impl = "bathos.parity.metrics:compare_bitwise@builtin" }
+negative_control = { kind = "mutant", impl = "scripts/validation/gaff2_parity/mutants.py::tamper_bond_k", expect = "fail" }
+judgement_id = "jdg_00061d56f975a00b"
+
+[environment]
+pool_critical = [
+  "x64_enabled",
+  "xla_flags",
+  "device_kind",
+  "platform",
+  "git_sha",
+  "torch_deterministic_algorithms",
+  "torch_tf32",
+  "torch_default_dtype",
+  "python_version",
+  "jax_version",
+  "jaxlib_version",
+  "torch_version",
+  "cuda_version",
+  "cudnn_version",
+  "driver_version",
+]
+frameworks = { ours = ["numpy"], reference = ["numpy"] }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "mass" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "all_runs"
+reference_members = { params = "mass" }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "vdw" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "all_runs"
+reference_members = { params = "vdw" }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "bond" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "all_runs"
+reference_members = { params = "bond" }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "angle" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "all_runs"
+reference_members = { params = "angle" }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "torsion" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "all_runs"
+reference_members = { params = "torsion" }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "improper" }
+data_tier = "production_shape"
+pairing = "fixture"
+pooling_rule = "all_runs"
+reference_members = { params = "improper" }

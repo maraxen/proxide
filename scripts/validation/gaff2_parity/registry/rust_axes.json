@@ -1,0 +1,25 @@
+{
+  "axis": [
+    {
+      "name": "corpus",
+      "kind": "custom",
+      "values": [
+        "antechamber_independent",
+        "geostd"
+      ],
+      "tier": "production_shape",
+      "bounds": {
+        "shapes": {
+          "n_atoms": [
+            1,
+            500
+          ]
+        },
+        "padding_bins": [],
+        "batch_sizes": [],
+        "dataset_sha256": ""
+      },
+      "note": "Disjoint atom-typing ligand corpora for Rust-vs-Python chained verification."
+    }
+  ]
+}
