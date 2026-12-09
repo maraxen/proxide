@@ -378,3 +378,27 @@ class TestInterModeConcatScalarAndFormats:
     stack = parse_structure("tests/data/1uao.pdb", OutputSpec(coord_format=CoordFormat.Atom37))
     with pytest.raises(ValueError, match="models; select one first"):
       transforms.concatenate_proteins_for_inter_mode([stack, stack])
+
+  def test_concatenate_empty_vs_nonempty_atom_types_and_zero_residue_full(self, tmp_path) -> None:
+    """#2921: empty-vs-nonempty string lists and 0-residue Full structures concatenate cleanly."""
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    protein = parse_structure(self.PDB, OutputSpec(coord_format=CoordFormat.Atom37), use_jax=False)
+    p_empty = protein.replace(atom_types=[])
+    p_nonempty = protein.replace(atom_types=["C"] * 10)
+    with pytest.warns(UserWarning, match="atom_types cannot be concatenated"):
+      out_types = transforms.concatenate_proteins_for_inter_mode([p_empty, p_nonempty])
+    assert out_types.atom_types is None
+
+    lig_pdb = tmp_path / "pure_lig.pdb"
+    lig_pdb.write_text(
+      "HETATM    1  C1  LIG B 201      10.000   0.000   0.000  1.00 20.00           C\n"
+      "HETATM    2  C2  LIG B 201      11.500   0.000   0.000  1.00 20.00           C\n"
+      "END\n"
+    )
+    lig_full = parse_structure(lig_pdb, OutputSpec(coord_format=CoordFormat.Full), use_jax=False)
+    assert np.asarray(lig_full.chain_index).shape == (0,)
+    out_lig = transforms.concatenate_proteins_for_inter_mode([lig_full, lig_full])
+    assert out_lig.coordinates.shape == (1, 4, 3)
+    assert out_lig.chain_index.shape == (1, 0)
+    assert out_lig.chain_ids == []

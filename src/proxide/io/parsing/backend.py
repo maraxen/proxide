@@ -134,9 +134,9 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
   new_chain_ids = [unique_ids[i] for i in kept_old]
   old_to_new = {old: new for new, old in enumerate(kept_old)}
 
-  if has_chain_vocab:
+  if has_chain_vocab or (c_idx.size > 0 and len(c_idx) == len(obj.aatype)):
     res_mask = np.isin(c_idx, list(allowed_indices))
-    if res_mask.sum() == 0:
+    if has_chain_vocab and not is_full and res_mask.sum() == 0:
       msg = f"chain(s) {sorted(target_chains)} have no residues in this structure"
       raise ValueError(msg)
     new_aatype = obj.aatype[res_mask]
@@ -150,7 +150,8 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_residue_names = _slice_seq(obj.residue_names, res_mask)
     new_dihedrals = _slice_if_len(obj.dihedrals, res_mask, len(res_mask))
   else:
-    # Fallback when a synthetic Full Protein provides atom_chain_ids without chain_ids.
+    # Fallback when a synthetic Full Protein provides atom_chain_ids
+    # with empty or unaligned chain_index.
     res_mask = None
     new_aatype = obj.aatype
     new_res_idx = obj.residue_index

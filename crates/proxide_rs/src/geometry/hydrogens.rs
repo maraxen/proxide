@@ -247,17 +247,22 @@ pub fn add_hydrogens(
     );
 
     // 5. SEQUENTIAL: Append atoms, update bonds, and fix residue_info
-    // Count hydrogens per residue for naming
-    let mut res_h_counts: HashMap<i32, usize> = HashMap::new();
+    // Count hydrogens per residue (keyed by chain, res_id, insertion_code) for naming
+    let mut res_h_counts: HashMap<(String, i32, char), usize> = HashMap::new();
 
     // Track hydrogens added per residue for residue_info update
-    let mut res_h_added: HashMap<i32, usize> = HashMap::new();
+    let mut res_h_added: HashMap<(String, i32, char), usize> = HashMap::new();
     let mut new_atoms: Vec<AtomRecord> = Vec::new();
     let mut new_bonds: Vec<[usize; 2]> = Vec::new();
 
     for (parent_idx, res_id, h_coords) in h_positions {
+        let res_key = (
+            chain_ids[parent_idx].clone(),
+            res_id,
+            insertion_codes[parent_idx],
+        );
         for h_pos in h_coords {
-            let count = res_h_counts.entry(res_id).or_insert(0);
+            let count = res_h_counts.entry(res_key.clone()).or_insert(0);
             *count += 1;
             let h_name = format!("H{}", count);
 
@@ -284,7 +289,7 @@ pub fn add_hydrogens(
             new_bonds.push([parent_idx, n_original + new_atoms.len() - 1]);
 
             // Track for residue_info update
-            *res_h_added.entry(res_id).or_insert(0) += 1;
+            *res_h_added.entry(res_key.clone()).or_insert(0) += 1;
         }
     }
 
@@ -301,7 +306,12 @@ pub fn add_hydrogens(
 
     // 7. Update residue_info.num_atoms for each residue that received hydrogens
     for res_info in structure.residue_info.iter_mut() {
-        if let Some(&h_count) = res_h_added.get(&res_info.res_id) {
+        let res_key = (
+            res_info.chain_id.clone(),
+            res_info.res_id,
+            res_info.insertion_code,
+        );
+        if let Some(&h_count) = res_h_added.get(&res_key) {
             res_info.num_atoms += h_count;
         }
     }

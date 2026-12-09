@@ -309,7 +309,8 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     original_chains = protein.chain_index
     remapped_chains = original_chains + chain_offset
     remapped_chain_ids.append(remapped_chains)
-    chain_offset = int(np.max(remapped_chains)) + 1
+    if np.asarray(remapped_chains).size > 0:
+      chain_offset = int(np.max(remapped_chains)) + 1
 
   chain_ids = np.concatenate(remapped_chain_ids, axis=0)
   # residue_names are per-residue strings: concatenate them directly, since tree_map would
@@ -348,7 +349,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     if p.chain_ids is None:
       all_chain_ids = None
       break
-    span = int(np.max(p.chain_index)) + 1
+    span = int(np.max(p.chain_index)) + 1 if np.asarray(p.chain_index).size > 0 else 0
     names = [str(c) for c in list(p.chain_ids)[:span]]
     all_chain_ids.extend(names + [""] * (span - len(names)))
   string_fields = sorted(
@@ -403,7 +404,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
   stripped = [
     p.replace(
       **dict.fromkeys(
-        set(_string_valued_field_names(p)) | set(meta) | {"hetero"},
+        set(_string_valued_field_names(p)) | set(string_fields) | set(meta) | {"hetero"},
       )
     )
     for p in proteins

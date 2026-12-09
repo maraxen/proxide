@@ -581,35 +581,35 @@ impl ProcessedStructure {
             filtered.is_hetatm.push(old_raw.is_hetatm[i]);
 
             if let Some(ref c) = old_raw.charges {
-                if i < c.len() {
+                if !c.is_empty() {
                     filtered
                         .charges
                         .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(c[i]);
+                        .push(c.get(i).copied().unwrap_or(0.0));
                 }
             }
             if let Some(ref r) = old_raw.radii {
-                if i < r.len() {
+                if !r.is_empty() {
                     filtered
                         .radii
                         .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(r[i]);
+                        .push(r.get(i).copied().unwrap_or(0.0));
                 }
             }
             if let Some(ref s) = old_raw.sigmas {
-                if i < s.len() {
+                if !s.is_empty() {
                     filtered
                         .sigmas
                         .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(s[i]);
+                        .push(s.get(i).copied().unwrap_or(0.0));
                 }
             }
             if let Some(ref e) = old_raw.epsilons {
-                if i < e.len() {
+                if !e.is_empty() {
                     filtered
                         .epsilons
                         .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(e[i]);
+                        .push(e.get(i).copied().unwrap_or(0.0));
                 }
             }
 
@@ -706,28 +706,36 @@ pub fn rebuild_topology(
         new_raw.is_hetatm.push(old_raw.is_hetatm[idx]);
 
         if let Some(ref c) = old_raw.charges {
-            if new_raw.charges.is_none() {
-                new_raw.charges = Some(Vec::with_capacity(n));
+            if !c.is_empty() {
+                new_raw
+                    .charges
+                    .get_or_insert_with(|| Vec::with_capacity(n))
+                    .push(c.get(idx).copied().unwrap_or(0.0));
             }
-            new_raw.charges.as_mut().unwrap().push(c[idx]);
         }
         if let Some(ref r) = old_raw.radii {
-            if new_raw.radii.is_none() {
-                new_raw.radii = Some(Vec::with_capacity(n));
+            if !r.is_empty() {
+                new_raw
+                    .radii
+                    .get_or_insert_with(|| Vec::with_capacity(n))
+                    .push(r.get(idx).copied().unwrap_or(0.0));
             }
-            new_raw.radii.as_mut().unwrap().push(r[idx]);
         }
         if let Some(ref s) = old_raw.sigmas {
-            if new_raw.sigmas.is_none() {
-                new_raw.sigmas = Some(Vec::with_capacity(n));
+            if !s.is_empty() {
+                new_raw
+                    .sigmas
+                    .get_or_insert_with(|| Vec::with_capacity(n))
+                    .push(s.get(idx).copied().unwrap_or(0.0));
             }
-            new_raw.sigmas.as_mut().unwrap().push(s[idx]);
         }
         if let Some(ref e) = old_raw.epsilons {
-            if new_raw.epsilons.is_none() {
-                new_raw.epsilons = Some(Vec::with_capacity(n));
+            if !e.is_empty() {
+                new_raw
+                    .epsilons
+                    .get_or_insert_with(|| Vec::with_capacity(n))
+                    .push(e.get(idx).copied().unwrap_or(0.0));
             }
-            new_raw.epsilons.as_mut().unwrap().push(e[idx]);
         }
     }
 
@@ -1510,5 +1518,79 @@ mod tests {
             assert_eq!(structure.num_residues, 2);
             assert_eq!(structure.residue_info[1].res_name, "MSE");
         }
+    }
+
+    #[test]
+    fn test_rebuild_topology_guards_shorter_optional_physics_vectors() {
+        let cfg = ResidueClassificationConfig::default();
+        let mut raw = RawAtomData::new();
+        // Two heavy atoms with PQR-style charges/radii (and sigmas/epsilons),
+        // followed by an appended H atom that has no entries in those vectors.
+        for (serial, res_seq, atom_name, elem, charge, radius) in [
+            (1, 1, "CA", "C", Some(-0.25), Some(1.7)),
+            (2, 2, "CA", "C", Some(0.5), Some(1.8)),
+        ] {
+            raw.add_atom(AtomRecord {
+                serial,
+                atom_name: atom_name.to_string(),
+                alt_loc: ' ',
+                res_name: "ALA".to_string(),
+                chain_id: "A".to_string(),
+                res_seq,
+                i_code: ' ',
+                x: serial as f32,
+                y: 0.0,
+                z: 0.0,
+                occupancy: 1.0,
+                temp_factor: 20.0,
+                element: elem.to_string(),
+                charge,
+                radius,
+                is_hetatm: false,
+            });
+        }
+        raw.sigmas = Some(vec![3.1, 3.2]);
+        raw.epsilons = Some(vec![0.1, 0.2]);
+        // Append H atom belonging to residue 1 without pushing to charges/radii/sigmas/epsilons
+        raw.add_atom(AtomRecord {
+            serial: 3,
+            atom_name: "H1".to_string(),
+            alt_loc: ' ',
+            res_name: "ALA".to_string(),
+            chain_id: "A".to_string(),
+            res_seq: 1,
+            i_code: ' ',
+            x: 1.5,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: "H".to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: false,
+        });
+
+        let structure = ProcessedStructure::from_raw_with_config(raw, cfg).unwrap();
+        let (rebuilt, _) = rebuild_topology(structure, vec![[0, 2]], cfg).unwrap();
+
+        assert_eq!(rebuilt.raw_atoms.num_atoms, 3);
+        assert_eq!(rebuilt.raw_atoms.atom_names, vec!["CA", "H1", "CA"]);
+        assert_eq!(
+            rebuilt.raw_atoms.charges.as_deref(),
+            Some(&[-0.25, 0.0, 0.5][..])
+        );
+        assert_eq!(
+            rebuilt.raw_atoms.radii.as_deref(),
+            Some(&[1.7, 0.0, 1.8][..])
+        );
+        assert_eq!(
+            rebuilt.raw_atoms.sigmas.as_deref(),
+            Some(&[3.1, 0.0, 3.2][..])
+        );
+        assert_eq!(
+            rebuilt.raw_atoms.epsilons.as_deref(),
+            Some(&[0.1, 0.0, 0.2][..])
+        );
     }
 }
