@@ -83,6 +83,39 @@ class TestMappingsExtended(unittest.TestCase):
         # Check specific values if known, or just type
         self.assertTrue(np.issubdtype(aatypes.dtype, np.integer))
 
+    def test_residue_names_to_aatype_aliases_and_unknown(self):
+        """Test CHARMM/AMBER aliases and UNK/unknown negative controls."""
+        alias_pairs = [
+            ("HSD", "HIS"),
+            ("HSE", "HIS"),
+            ("HSP", "HIS"),
+            ("HID", "HIS"),
+            ("HIE", "HIS"),
+            ("HIP", "HIS"),
+            ("CYX", "CYS"),
+            ("CYM", "CYS"),
+            ("CSS", "CYS"),
+            ("ASH", "ASP"),
+            ("GLH", "GLU"),
+            ("LYN", "LYS"),
+        ]
+        aliases = np.array([a for a, _ in alias_pairs])
+        canonicals = np.array([c for _, c in alias_pairs])
+        np.testing.assert_array_equal(
+            mappings.residue_names_to_aatype(aliases),
+            mappings.residue_names_to_aatype(canonicals),
+        )
+
+        # Negative controls: UNK and unknown names map to UNK index
+        unk_idx = mappings.residue_names_to_aatype(np.array(["UNK"]))[0]
+        unknown_indices = mappings.residue_names_to_aatype(np.array(["FOO", "HOH", "UNK"]))
+        np.testing.assert_array_equal(unknown_indices, np.array([unk_idx, unk_idx, unk_idx]))
+
+        # Empty input
+        empty = mappings.residue_names_to_aatype(np.array([], dtype="U3"))
+        self.assertEqual(len(empty), 0)
+        self.assertEqual(empty.dtype, np.int8)
+
     def test_atom_names_to_index(self):
         """Test atom name to index conversion."""
         atom_names = np.array(["N", "CA", "C", "O"])

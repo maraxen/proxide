@@ -18,9 +18,15 @@ from proxide.chem.reference_frame import (
   LigandTopology,
   build_ligand_reference_frame,
 )
+from proxide.chem.residues import (
+  CANONICAL_RESNAME_ALIASES,
+  normalize_resname,
+)
 
 __all__ = [
   "assign_masses",
+  "CANONICAL_RESNAME_ALIASES",
+  "normalize_resname",
   "CHARGE_SOURCE_ESPALOMA_AM1BCC",
   "assign_espaloma_charges_rdkit",
   "assign_espaloma_charges_from_proxide_molecule",

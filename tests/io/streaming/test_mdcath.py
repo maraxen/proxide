@@ -5,9 +5,13 @@ import pytest
 
 h5py = pytest.importorskip("h5py")
 
+from proxide.io.parsing.mappings import residue_names_to_aatype
 from proxide.io.parsing.structures import ProcessedStructure
 from proxide.io.parsing.types import TrajectoryStaticFeatures
-from proxide.io.streaming.mdcath import parse_mdcath_to_processed_structure
+from proxide.io.streaming.mdcath import (
+    _get_static_features_mdcath,
+    parse_mdcath_to_processed_structure,
+)
 
 
 def create_mock_mdcath_file(path: pathlib.Path, with_chain: bool = False):
@@ -77,3 +81,33 @@ def test_parse_mdcath_with_chain(tmp_path):
         # Check atom_array.chain_id
         assert struct.atom_array.chain_id[0] == "A"
         assert struct.atom_array.chain_id[10] == "B"
+
+
+def test_mdcath_static_features_charmm_amber_aliases_and_unknown(tmp_path):
+    """mdCATH static feature extraction resolves CHARMM/AMBER aliases and UNK."""
+    h5_path = tmp_path / "test_mdcath_aliases.h5"
+    resnames = np.array(
+        ["HSD", "HSE", "HSP", "HID", "HIE", "HIP", "CYX", "CYM", "CSS", "ASH", "GLH", "LYN", "UNK"],
+        dtype="S3",
+    )
+    canonical = np.array(
+        ["HIS", "HIS", "HIS", "HIS", "HIS", "HIS", "CYS", "CYS", "CYS", "ASP", "GLU", "LYS", "UNK"],
+        dtype="U3",
+    )
+    n_res = len(resnames)
+    with h5py.File(h5_path, "w") as f:
+        domain_grp = f.create_group("1abcA00")
+        domain_grp.create_dataset("resname", data=resnames)
+        temp_grp = domain_grp.create_group("320")
+        replica_grp = temp_grp.create_group("0")
+        replica_grp.create_dataset("coords", data=np.zeros((1, n_res * 5, 3), dtype=np.float32))
+        replica_grp.create_dataset("dssp", data=np.zeros((1, n_res), dtype="S1"))
+
+    with h5py.File(h5_path, "r") as f:
+        static_features, raw_resnames = _get_static_features_mdcath(f["1abcA00"])
+
+    np.testing.assert_array_equal(static_features.aatype, residue_names_to_aatype(canonical))
+    assert list(raw_resnames) == [r.decode() for r in resnames]
+    # All 12 aliases have populated heavy-atom masks; UNK has all False.
+    assert np.all(static_features.static_atom_mask_37[:-1].any(axis=1))
+    assert not np.any(static_features.static_atom_mask_37[-1])

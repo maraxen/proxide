@@ -144,3 +144,51 @@ def test_make_atom14_dists_bounds(mock_load_stereo):
     expected_upper_vb = 2.462 + 15 * 0.038
     assert np.isclose(lower_bound[ala_idx, n_idx, c_idx], expected_lower_vb)
     assert np.isclose(upper_bound[ala_idx, n_idx, c_idx], expected_upper_vb)
+
+
+@pytest.mark.smoke
+def test_restype_3to1_strict_1_to_1_invariant():
+    """restype_3to1 must remain a strict 1-to-1 mapping of the 20 canonical names."""
+    assert len(rc.restype_3to1) == 20
+    assert set(rc.restype_3to1.keys()) == set(rc.restype_1to3.values())
+    assert set(rc.restype_3to1.values()) == set(rc.restypes)
+    for alias in rc.CANONICAL_RESNAME_ALIASES:
+        assert alias not in rc.restype_3to1
+        assert alias not in rc.resname_to_idx
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    ("raw_name", "expected"),
+    [
+        # CHARMM histidine protonation states
+        ("HSD", "HIS"),
+        ("HSE", "HIS"),
+        ("HSP", "HIS"),
+        # AMBER histidine protonation states
+        ("HID", "HIS"),
+        ("HIE", "HIS"),
+        ("HIP", "HIS"),
+        # Cysteine disulfide / deprotonated
+        ("CYX", "CYS"),
+        ("CYM", "CYS"),
+        ("CSS", "CYS"),
+        # Protonated acidic / neutral basic
+        ("ASH", "ASP"),
+        ("GLH", "GLU"),
+        ("LYN", "LYS"),
+        # Case and whitespace normalization
+        (" hsd ", "HIS"),
+        ("cyx", "CYS"),
+        # Canonical pass-through
+        ("ALA", "ALA"),
+        ("HIS", "HIS"),
+        # Negative controls: unknown residues stay unchanged
+        ("UNK", "UNK"),
+        ("HOH", "HOH"),
+        ("FOO", "FOO"),
+    ],
+)
+def test_normalize_resname(raw_name, expected):
+    """normalize_resname resolves CHARMM/AMBER aliases while preserving unknowns."""
+    assert rc.normalize_resname(raw_name) == expected

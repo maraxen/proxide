@@ -152,13 +152,9 @@ def chi_to_coords(
         Shape (37,), bool.  True for atoms that were placed (have non-zero
         entries in the source residue-geometry tables).
     """
-    if restype3 not in restype_order:
-        # Try via restype_order which uses 1-letter; we accept 3-letter directly
-        pass
-    restype3 = restype3.upper()
-
     # Map restype3 → integer index (same ordering as restypes)
-    from proxide.chem.residues import restype_3to1
+    from proxide.chem.residues import normalize_resname, restype_3to1
+    restype3 = normalize_resname(restype3)
     try:
         restype1 = restype_3to1[restype3]
     except KeyError as exc:

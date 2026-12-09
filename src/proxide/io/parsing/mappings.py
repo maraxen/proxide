@@ -13,6 +13,7 @@ from alphex import Policy, known, perm
 
 from proxide.chem.residues import (
   atom_order,
+  normalize_resname,
   resname_to_idx,
   restype_order,
   restype_order_with_x,
@@ -141,10 +142,24 @@ def residue_names_to_aatype(
 ) -> np.ndarray:
   """Convert 3-letter residue names to amino acid type indices."""
   logger.debug("Converting %d 3-letter residue names to aatype indices.", len(residue_names))
-  if aa_map is None:
+  if aa_map is None or aa_map is resname_to_idx:
     aa_map = resname_to_idx
+    if len(residue_names) == 0:
+      normalized_names = np.empty(0, dtype="U3")
+    else:
+      normalized_names = np.array(
+        [
+          normalize_resname(
+            r.decode("utf-8") if isinstance(r, (bytes, np.bytes_)) else str(r),
+          )
+          for r in residue_names
+        ],
+        dtype=str,
+      )
+  else:
+    normalized_names = residue_names
 
-  aa_indices = string_key_to_index(residue_names, aa_map, unk_restype_index)
+  aa_indices = string_key_to_index(normalized_names, aa_map, unk_restype_index)
   aa_indices = af_to_mpnn(aa_indices)
   return np.asarray(aa_indices, dtype=np.int8)
 

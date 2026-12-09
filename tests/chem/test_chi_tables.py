@@ -243,3 +243,35 @@ class TestVerifyFourDistinctAtomsFunction:
         all_valid, violations = chi.verify_four_distinct_atoms({})
         assert all_valid is True
         assert violations == {}
+
+
+@pytest.mark.smoke
+class TestGetChiSymmetryClassAliases:
+    """Test CHARMM/AMBER aliases and negative controls in get_chi_symmetry_class."""
+
+    @pytest.mark.parametrize(
+        ("alias", "chi_idx", "expected"),
+        [
+            ("HSD", 0, "none"),
+            ("HSD", 1, "non_rotameric_sp2"),
+            ("HSE", 1, "non_rotameric_sp2"),
+            ("HSP", 1, "non_rotameric_sp2"),
+            ("HID", 1, "non_rotameric_sp2"),
+            ("HIE", 1, "non_rotameric_sp2"),
+            ("HIP", 1, "non_rotameric_sp2"),
+            ("CYX", 0, "none"),
+            ("CYM", 0, "none"),
+            ("CSS", 0, "none"),
+            ("ASH", 0, "none"),
+            ("ASH", 1, "pi_periodic_180"),
+            ("GLH", 2, "pi_periodic_180"),
+            ("LYN", 3, "none"),
+        ],
+    )
+    def test_aliases_resolve_to_canonical_symmetry_class(self, alias, chi_idx, expected):
+        assert chi.get_chi_symmetry_class(alias, chi_idx) == expected
+
+    @pytest.mark.parametrize("unknown", ["UNK", "HOH", "FOO"])
+    def test_unknown_residue_raises_keyerror(self, unknown):
+        with pytest.raises(KeyError):
+            chi.get_chi_symmetry_class(unknown, 0)
