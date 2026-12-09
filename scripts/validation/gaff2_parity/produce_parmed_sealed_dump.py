@@ -22,7 +22,7 @@ from bathos.parity.ref_witness import verify_checkout_commit
 from bathos.parity.sealed_dump_writer import write_sealed_dump
 from bathos.parity.store import ParityStore
 
-from proxide.chem._gaff2_parmdat_validation import PARMDAT_TABLES, _canon_improper
+from proxide.chem._gaff2_parmdat_validation import PARMDAT_TABLES, canonicalize_improper_table
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DAT = _REPO_ROOT / "src" / "proxide" / "assets" / "gaff" / "dat" / "gaff-2.2.20.dat"
@@ -51,9 +51,9 @@ def extract_parmed_table_arrays(ps: Any, table: str) -> np.ndarray:
     }
     return np.asarray([term for k in sorted(torsions) for term in torsions[k]], dtype=np.float64)
   if table == "improper":
-    impropers = {
-      _canon_improper(k): (v.phi_k, v.phase) for k, v in ps.improper_periodic_types.items()
-    }
+    impropers = canonicalize_improper_table(
+      (k, (v.phi_k, v.phase)) for k, v in ps.improper_periodic_types.items()
+    )
     return np.asarray([impropers[k] for k in sorted(impropers)], dtype=np.float64)
   raise ValueError(f"Unknown table: {table!r}")
 

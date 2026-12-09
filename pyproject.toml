@@ -206,7 +206,10 @@ unsupported-operator = "ignore"
 # just not folded into that block since this one isn't about optional
 # rdkit/expaloma imports.
 [[tool.ty.overrides]]
-include = ["src/proxide/chem/reference_frame.py"]
+include = [
+  "src/proxide/chem/reference_frame.py",
+  "src/proxide/chem/_gaff2_rust_validation.py",
+]
 
 [tool.ty.overrides.rules]
 unresolved-import = "ignore"
@@ -275,7 +278,6 @@ invalid-argument-type = "ignore"
 [[tool.ty.overrides]]
 include = [
   "src/proxide/chem/gaff2.py",
-  "src/proxide/chem/_gaff2_rust_validation.py",
   "src/proxide/chem/partial_charges.py",
   "src/proxide/io/parsing/molecule.py",
 ]

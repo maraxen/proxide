@@ -826,17 +826,22 @@ def test_missing_param_lookup_bond_and_angle_raise():
     params = load_gaff2_parameters()
 
     # Direct bond miss and _BOND_TYPE_SUB-exercised bond miss
+    substitutions: list[dict] = []
     with pytest.raises(Gaff2ParameterMissingError, match="no GAFF2 bond parameters for zz-c3"):
-        _lookup_bond_params("zz", "c3", params)
+        _lookup_bond_params("zz", "c3", params, substitutions=substitutions)
+    assert substitutions == []
     with pytest.raises(Gaff2ParameterMissingError, match="no GAFF2 bond parameters for cx-zz"):
-        _lookup_bond_params("cx", "zz", params)
+        _lookup_bond_params("cx", "zz", params, substitutions=substitutions)
+    assert substitutions == []
 
     # Direct angle miss and _BOND_TYPE_SUB-exercised angle miss
     with pytest.raises(
         Gaff2ParameterMissingError, match="no GAFF2 angle parameters for zz-c3-hc"
     ):
-        _lookup_angle_params("zz", "c3", "hc", params)
+        _lookup_angle_params("zz", "c3", "hc", params, substitutions=substitutions)
+    assert substitutions == []
     with pytest.raises(
         Gaff2ParameterMissingError, match="no GAFF2 angle parameters for cx-c2-zz"
     ):
-        _lookup_angle_params("cx", "c2", "zz", params)
+        _lookup_angle_params("cx", "c2", "zz", params, substitutions=substitutions)
+    assert substitutions == []

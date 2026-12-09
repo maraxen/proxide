@@ -17,7 +17,7 @@ status: converged_near_ready
 
 ## Participants & Provenance
 
-- **Spec Under Review:** [261208_gaff2-bathos-v1-parity-record.md](file:///home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/.praxia/docs/specs/261208_gaff2-bathos-v1-parity-record.md) (`r0` -> `r1` -> `r2` -> `r3`)
+- **Spec Under Review:** [.praxia/docs/specs/261208_gaff2-bathos-v1-parity-record.md](../specs/261208_gaff2-bathos-v1-parity-record.md) (`r0` -> `r1` -> `r2` -> `r3`)
 - **Spikes (`holds`, `resolved` in `evidence.jsonl`):**
   - `S3` (`evidence:proxide:01M9C76TWV8J6Z8RWCWHVHBWRK`)
   - `S9` (`evidence:proxide:01M9C78PDCHFSRZN0TEHNB67FE`)
@@ -66,6 +66,6 @@ status: converged_near_ready
 ---
 
 ## Reconciled Sprint Artifacts
-- Converged Spec: [261208_gaff2-bathos-v1-parity-record.md](file:///home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/.praxia/docs/specs/261208_gaff2-bathos-v1-parity-record.md)
+- Converged Spec: [.praxia/docs/specs/261208_gaff2-bathos-v1-parity-record.md](../specs/261208_gaff2-bathos-v1-parity-record.md)
 - Sprint 164 Plan TOML: [261208_sprint-gaff2-bathos-parity-paper.toml](file:///home/marielle/projects/proxide/.praxia/sprint_plans/261208_sprint-gaff2-bathos-parity-paper.toml)
 - Reconciled Backlog Items: `proxide` `#7110`, `#7111`, `#7112`; `agentic-parity-paper` `#7109`; prerequisite `bathos` `#7113`.

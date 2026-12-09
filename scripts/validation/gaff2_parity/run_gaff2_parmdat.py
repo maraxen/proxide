@@ -38,7 +38,12 @@ _THIS_DIR = Path(__file__).resolve().parent
 if str(_THIS_DIR) not in sys.path:
   sys.path.insert(0, str(_THIS_DIR))
 
-from mutants import DAT_TAMPERS, apply_dat_tamper, tamper_bond_k, write_tampered_dat  # noqa: E402
+from mutants import (  # noqa: E402
+  DAT_TAMPERS,
+  apply_dat_tamper,
+  dat_tamper_by_name,
+  tamper_bond_k,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DAT = _REPO_ROOT / "src" / "proxide" / "assets" / "gaff" / "dat" / "gaff-2.2.20.dat"
@@ -54,10 +59,36 @@ def _default_dump_sha256(decl_path: Path = _DECL_PATH) -> str:
   refs = data.get("reference", [])
   if not isinstance(refs, list) or not refs:
     raise SystemExit(f"Declaration {decl_path} has no [[reference]] entries")
-  ident = refs[0].get("identity", {})
+  ref_set = data.get("reference_set")
+  auth_id = str(ref_set.get("authoritative", "")).strip() if isinstance(ref_set, dict) else ""
+  target_ref: dict[str, Any] | None = None
+  if auth_id:
+    for ref in refs:
+      if isinstance(ref, dict) and str(ref.get("id", "")).strip() == auth_id:
+        target_ref = ref
+        break
+    if target_ref is None:
+      raise SystemExit(
+        f"Declaration {decl_path} reference_set.authoritative {auth_id!r} "
+        "not found in [[reference]]"
+      )
+  else:
+    comparators = [ref for ref in refs if isinstance(ref, dict) and ref.get("role") == "comparator"]
+    if len(comparators) != 1:
+      raise SystemExit(
+        f"Declaration {decl_path} must declare [reference_set].authoritative or a single comparator"
+      )
+    target_ref = comparators[0]
+  if target_ref.get("kind") != "sealed_dump":
+    raise SystemExit(
+      f"Authoritative reference {target_ref.get('id')!r} in {decl_path} is not kind='sealed_dump'"
+    )
+  ident = target_ref.get("identity", {})
   dump_sha = str(ident.get("dump_sha256", "")).strip().lower()
   if not dump_sha:
-    raise SystemExit(f"Declaration {decl_path} reference[0].identity missing dump_sha256")
+    raise SystemExit(
+      f"Declaration {decl_path} reference {target_ref.get('id')!r} identity missing dump_sha256"
+    )
   return dump_sha
 
 
@@ -69,25 +100,31 @@ def _bitwise_differ(ours: np.ndarray, ref: np.ndarray) -> tuple[bool, int, str]:
 def _run_negative_controls(
   dat_path: Path,
   ref_arrays_by_table: dict[str, np.ndarray],
+  ours_arrays_by_table: dict[str, np.ndarray],
 ) -> dict[str, int]:
+  dat_text = dat_path.read_text(encoding="utf-8")
   counts: dict[str, int] = {}
   with tempfile.TemporaryDirectory() as tmpdir:
     tmp_path = Path(tmpdir)
     for tamper in DAT_TAMPERS:
-      tampered_path = write_tampered_dat(dat_path, tmp_path, tamper)
+      tampered_path = tmp_path / f"tampered_{tamper.name}.dat"
+      tampered_path.write_text(apply_dat_tamper(dat_text, tamper), encoding="utf-8")
       ours_tampered = extract_dat_table_arrays(tampered_path, tamper.table)
-      differ, _n_diff, _reason = _bitwise_differ(ours_tampered, ref_arrays_by_table[tamper.table])
-      counts[tamper.name] = 1 if differ else 0
+      diff_ref, _n_ref, _ = _bitwise_differ(ours_tampered, ref_arrays_by_table[tamper.table])
+      diff_ours, _n_ours, _ = _bitwise_differ(ours_tampered, ours_arrays_by_table[tamper.table])
+      counts[tamper.name] = 1 if (diff_ref and diff_ours) else 0
 
     # Also exercise named negative_control.impl mutant from gaff2_parm_dat.parity.bth.toml.
-    bond_text = tamper_bond_k(dat_path.read_text(encoding="utf-8"))
-    assert bond_text == apply_dat_tamper(dat_path.read_text(encoding="utf-8"), DAT_TAMPERS[2])
+    bond_text = tamper_bond_k(dat_text)
+    expected_bond_text = apply_dat_tamper(dat_text, dat_tamper_by_name("bond"))
+    if bond_text != expected_bond_text:
+      raise RuntimeError("tamper_bond_k output diverged from dat_tamper_by_name('bond')")
     bond_path = tmp_path / "tampered_named_bond.dat"
     bond_path.write_text(bond_text, encoding="utf-8")
-    bond_differ, _n_diff, _reason = _bitwise_differ(
-      extract_dat_table_arrays(bond_path, "bond"), ref_arrays_by_table["bond"]
-    )
-    if not bond_differ:
+    tampered_bond = extract_dat_table_arrays(bond_path, "bond")
+    bond_diff_ref, _n_ref, _ = _bitwise_differ(tampered_bond, ref_arrays_by_table["bond"])
+    bond_diff_ours, _n_ours, _ = _bitwise_differ(tampered_bond, ours_arrays_by_table["bond"])
+    if not (bond_diff_ref and bond_diff_ours):
       counts["bond"] = 0
   return counts
 
@@ -141,12 +178,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     raise SystemExit(f"Sealed dump {dump_sha256} missing tables: {missing_tables}")
 
   table_summaries: dict[str, dict[str, Any]] = {}
+  ours_arrays_by_table: dict[str, np.ndarray] = {}
   manifests: dict[str, str] = {}
   n_differing_bytes_max = 0
 
   for table in PARMDAT_TABLES:
     with compared_call(side="ours", frameworks=("numpy",)) as ours_cc:
       ours_arr = ours_cc.call(extract_dat_table_arrays, args.dat, table)
+
+    ours_arrays_by_table[table] = ours_arr
 
     ref_arr = ref_arrays_by_table[table]
     differ, n_diff, reason = _bitwise_differ(ours_arr, ref_arr)
@@ -185,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
       "pass": not differ,
     }
 
-  neg_counts = _run_negative_controls(args.dat, ref_arrays_by_table)
+  neg_counts = _run_negative_controls(args.dat, ref_arrays_by_table, ours_arrays_by_table)
   all_tables_pass = all(v["pass"] for v in table_summaries.values())
   neg_min = min(neg_counts.values())
 

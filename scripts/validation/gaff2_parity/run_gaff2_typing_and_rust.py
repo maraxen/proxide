@@ -39,11 +39,13 @@ def check_track_c2_prerequisites() -> list[GateStatus]:
   statuses: list[GateStatus] = []
 
   def_ok = _DEF_PATH.is_file() and _DEF_PATH.stat().st_size > 0
-  statuses.append(GateStatus(
-    name="owner_staged_atomtype_gff2_def",
-    ready=def_ok,
-    detail=str(_DEF_PATH) if def_ok else f"Missing owner-staged DEF at {_DEF_PATH}",
-  ))
+  statuses.append(
+    GateStatus(
+      name="owner_staged_atomtype_gff2_def",
+      ready=def_ok,
+      detail=str(_DEF_PATH) if def_ok else f"Missing owner-staged DEF at {_DEF_PATH}",
+    )
+  )
 
   try:
     proxider = importlib.import_module("proxide._proxider")
@@ -53,41 +55,49 @@ def check_track_c2_prerequisites() -> list[GateStatus]:
     has_gpl_fn = hasattr(proxider, "assign_gaff_atom_types") and hasattr(
       proxider, "canonicalize_ligand_topology"
     )
-    statuses.append(GateStatus(
-      name="crates_proxide_py_gpl_ligand_frame",
-      ready=has_gpl_fn,
-      detail=(
-        "crates/proxide_py_gpl (--features ligand-frame) loaded"
-        if has_gpl_fn
-        else (
-          "MIT crates/proxide_py loaded; rebuild crates/proxide_py_gpl "
-          "with --features ligand-frame"
-        )
-      ),
-    ))
+    statuses.append(
+      GateStatus(
+        name="crates_proxide_py_gpl_ligand_frame",
+        ready=has_gpl_fn,
+        detail=(
+          "crates/proxide_py_gpl (--features ligand-frame) loaded"
+          if has_gpl_fn
+          else (
+            "MIT crates/proxide_py loaded; rebuild crates/proxide_py_gpl "
+            "with --features ligand-frame"
+          )
+        ),
+      )
+    )
   except Exception as exc:  # noqa: BLE001
-    statuses.append(GateStatus(
-      name="crates_proxide_py_gpl_ligand_frame",
-      ready=False,
-      detail=f"Failed to import proxide._proxider: {type(exc).__name__}: {exc}",
-    ))
+    statuses.append(
+      GateStatus(
+        name="crates_proxide_py_gpl_ligand_frame",
+        ready=False,
+        detail=f"Failed to import proxide._proxider: {type(exc).__name__}: {exc}",
+      )
+    )
 
   try:
     from bathos.parity.npy_stdlib import StringArray
     from bathos.parity.sealed_dump_writer import _coerce_case_arrays
 
     _coerce_case_arrays({"atom_types": StringArray((1,), ("c3",))}, context_label="gate_check")
-    statuses.append(GateStatus(
-      name="bathos_7113_sealed_dump_string_array",
-      ready=True,
-      detail="sealed_dump_writer accepts StringArray",
-    ))
+    statuses.append(
+      GateStatus(
+        name="bathos_7113_sealed_dump_string_array",
+        ready=True,
+        detail="sealed_dump_writer accepts StringArray",
+      )
+    )
   except Exception as exc:  # noqa: BLE001
-    statuses.append(GateStatus(
-      name="bathos_7113_sealed_dump_string_array",
-      ready=False,
-      detail=f"Blocked on bathos #7113 ({type(exc).__name__}: {exc})",
-    ))
+    statuses.append(
+      GateStatus(
+        name="bathos_7113_sealed_dump_string_array",
+        ready=False,
+        detail=f"Blocked on bathos #7113 ({type(exc).__name__}: {exc})",
+      )
+    )
 
   try:
     from bathos.parity import grader as bth_grader
@@ -95,21 +105,25 @@ def check_track_c2_prerequisites() -> list[GateStatus]:
     wp05c_ready = hasattr(bth_grader, "verify_entry_binding") or hasattr(
       bth_grader, "check_wp05c_entry_binding"
     )
-    statuses.append(GateStatus(
-      name="bathos_6987_wp05c",
-      ready=wp05c_ready,
-      detail=(
-        "WP05c entry binding hooks present"
-        if wp05c_ready
-        else "Blocked on bathos #6987 (WP05c entry-binding hooks absent in bathos 0.20.0)"
-      ),
-    ))
+    statuses.append(
+      GateStatus(
+        name="bathos_6987_wp05c",
+        ready=wp05c_ready,
+        detail=(
+          "WP05c entry binding hooks present"
+          if wp05c_ready
+          else "Blocked on bathos #6987 (WP05c entry-binding hooks absent in bathos 0.20.0)"
+        ),
+      )
+    )
   except Exception as exc:  # noqa: BLE001
-    statuses.append(GateStatus(
-      name="bathos_6987_wp05c",
-      ready=False,
-      detail=f"Blocked on bathos #6987 ({type(exc).__name__}: {exc})",
-    ))
+    statuses.append(
+      GateStatus(
+        name="bathos_6987_wp05c",
+        ready=False,
+        detail=f"Blocked on bathos #6987 ({type(exc).__name__}: {exc})",
+      )
+    )
 
   return statuses
 

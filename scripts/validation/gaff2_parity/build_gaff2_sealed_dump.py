@@ -23,15 +23,72 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-_ELEMENT_SYMBOLS = frozenset({
-  "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
-  "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
-  "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
-  "Ga", "Ge", "As", "Se", "Br", "Kr",
-  "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
-  "In", "Sn", "Sb", "Te", "I", "Xe",
-  "Cs", "Ba", "Pt", "Au", "Hg", "Tl", "Pb", "Bi",
-})
+_ELEMENT_SYMBOLS = frozenset(
+  {
+    "H",
+    "He",
+    "Li",
+    "Be",
+    "B",
+    "C",
+    "N",
+    "O",
+    "F",
+    "Ne",
+    "Na",
+    "Mg",
+    "Al",
+    "Si",
+    "P",
+    "S",
+    "Cl",
+    "Ar",
+    "K",
+    "Ca",
+    "Sc",
+    "Ti",
+    "V",
+    "Cr",
+    "Mn",
+    "Fe",
+    "Co",
+    "Ni",
+    "Cu",
+    "Zn",
+    "Ga",
+    "Ge",
+    "As",
+    "Se",
+    "Br",
+    "Kr",
+    "Rb",
+    "Sr",
+    "Y",
+    "Zr",
+    "Nb",
+    "Mo",
+    "Tc",
+    "Ru",
+    "Rh",
+    "Pd",
+    "Ag",
+    "Cd",
+    "In",
+    "Sn",
+    "Sb",
+    "Te",
+    "I",
+    "Xe",
+    "Cs",
+    "Ba",
+    "Pt",
+    "Au",
+    "Hg",
+    "Tl",
+    "Pb",
+    "Bi",
+  }
+)
 
 # Common GAFF2 / SYBYL two-letter tokens whose first letter is also an element,
 # or vice versa, mapped deterministically to IUPAC element symbols.
@@ -43,7 +100,6 @@ _GAFF_PREFIX_TO_ELEMENT: tuple[tuple[str, str], ...] = (
   ("zn", "Zn"),
   ("mg", "Mg"),
   ("ca", "Ca"),
-  ("na", "Na"),
   ("cu", "Cu"),
   ("mn", "Mn"),
   ("se", "Se"),
@@ -73,11 +129,14 @@ class Mol2Record:
 
 
 def _infer_element(atom_type_token: str, atom_name: str) -> str:
-  sybyl_base = atom_type_token.split(".", 1)[0].strip()
-  if sybyl_base.capitalize() in _ELEMENT_SYMBOLS and atom_type_token.find(".") != -1:
+  raw_type = atom_type_token.strip()
+  sybyl_base = raw_type.split(".", 1)[0].strip()
+  if sybyl_base.capitalize() in _ELEMENT_SYMBOLS and "." in raw_type:
     return sybyl_base.capitalize()
+  if raw_type in {"Na", "Na+"} or raw_type.startswith(("Na.", "Na+")):
+    return "Na"
 
-  low_type = atom_type_token.strip().lower()
+  low_type = raw_type.lower()
   # Exact GAFF2 calcium/strontium/etc. vs 'ca' (aromatic carbon) disambiguation:
   # in GAFF2 mol2 files 'ca' is aromatic carbon, whereas 'Cl'/'Br' are halogens.
   if low_type == "ca":
@@ -98,8 +157,9 @@ def _infer_element(atom_type_token: str, atom_name: str) -> str:
 
 
 def parse_mol2_independent(path: Path) -> Mol2Record:
-  """Decode a Tripos ``.mol2`` file without importing ``proxide.io.parsing``."""
+  """Decode a single-molecule Tripos ``.mol2`` file without importing ``proxide.io.parsing``."""
   section: str | None = None
+  molecule_sections = 0
   mol_line_idx = 0
   name = path.stem
   elements: list[str] = []
@@ -110,7 +170,11 @@ def parse_mol2_independent(path: Path) -> Mol2Record:
   for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
     line = raw_line.strip()
     if line.startswith("@<TRIPOS>"):
-      section = line[len("@<TRIPOS>"):]
+      section = line[len("@<TRIPOS>") :]
+      if section == "MOLECULE":
+        molecule_sections += 1
+        if molecule_sections > 1:
+          raise ValueError(f"{path}: multi-MOLECULE .mol2 files are not supported")
       continue
     if section == "MOLECULE":
       if line.startswith("#"):
@@ -139,6 +203,16 @@ def parse_mol2_independent(path: Path) -> Mol2Record:
 
   if not elements:
     raise ValueError(f"{path}: no ATOM records decoded")
+  if len(gaff_types) != len(elements):
+    raise ValueError(
+      f"{path}: gaff_types length {len(gaff_types)} != elements length {len(elements)}"
+    )
+  n_atoms = len(elements)
+  for a1, a2, _btype in bonds:
+    if not (0 <= a1 < n_atoms) or not (0 <= a2 < n_atoms) or a1 == a2:
+      raise ValueError(
+        f"{path}: bond ({a1 + 1}, {a2 + 1}) out of bounds or self-loop for {n_atoms} atoms"
+      )
   return Mol2Record(
     name=name,
     elements=tuple(elements),
@@ -149,7 +223,12 @@ def parse_mol2_independent(path: Path) -> Mol2Record:
 
 
 def mol2_record_to_rdkit(record: Mol2Record) -> Any:
-  """Build and sanitize an RDKit ``Mol`` from an independently parsed ``Mol2Record``."""
+  """Build and sanitize an RDKit ``Mol`` from an independently parsed ``Mol2Record``.
+
+  Tripos ``.mol2`` records decoded without formal charges can raise RDKit
+  ``AtomValenceException`` on charged nitrogens/oxygens (e.g. quaternary
+  amines); ``build_geostd_cases`` captures those rejections per ``FR-5``.
+  """
   from rdkit import Chem
 
   rw = Chem.RWMol()
@@ -213,11 +292,13 @@ def build_geostd_cases(
       record = parse_mol2_independent(path)
       _mol = mol2_record_to_rdkit(record)
     except Exception as exc:  # noqa: BLE001 -- record malformed corpus entries per FR-5
-      rejected.append({
-        "path": str(path),
-        "input_sha256": input_sha,
-        "error": f"{type(exc).__name__}: {exc}",
-      })
+      rejected.append(
+        {
+          "path": str(path),
+          "input_sha256": input_sha,
+          "error": f"{type(exc).__name__}: {exc}",
+        }
+      )
       continue
     cases[input_sha] = {
       "atom_types": StringArray((len(record.gaff_types),), record.gaff_types),
@@ -229,7 +310,9 @@ def main(argv: Sequence[str] | None = None) -> int:
   parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
   parser.add_argument("--geostd-dir", type=Path, required=True)
   parser.add_argument("--parity-store", type=Path, required=True)
-  parser.add_argument("--upstream-repo", type=str, default="https://github.com/phenix-project/geostd")
+  parser.add_argument(
+    "--upstream-repo", type=str, default="https://github.com/phenix-project/geostd"
+  )
   parser.add_argument("--upstream-commit", type=str, required=True)
   parser.add_argument("--out-manifest", type=Path, default=None)
   args = parser.parse_args(argv)

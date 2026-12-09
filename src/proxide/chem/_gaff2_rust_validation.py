@@ -1,27 +1,54 @@
 """Package-scope validation wrapper for Rust GAFF2 atom-typing parity.
 
 Wraps ``proxide._proxider.assign_gaff_atom_types`` (available when built from
-``crates/proxide_py_gpl`` with ``--features ligand-frame`` / ``gaff2-engine``)
-so parity runs record a package-scope code key under ``G06``.
+``crates/proxide_py_gpl`` with ``--features gaff2-engine``) so parity runs
+record a package-scope code key under ``G06``.
 """
 
 from __future__ import annotations
 
-from typing import Any
+import inspect
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+  from rdkit import Chem as _ChemType
+else:
+  _ChemType = Any
 
 try:
-  from rdkit import Chem
+  from rdkit import Chem as _rdkit_chem
+
+  Chem: Any = _rdkit_chem
 except ImportError:  # pragma: no cover - optional dependency
-  Chem = None  # type: ignore[assignment]
+  Chem = None
 
 try:
-  from proxide._proxider import assign_gaff_atom_types as _rust_assign_gaff_atom_types
-except ImportError:  # pragma: no cover - MIT/unbuilt environments
-  _rust_assign_gaff_atom_types = None  # type: ignore[assignment]
+  import proxide._proxider as _proxider_mod
+  from proxide._proxider import assign_gaff_atom_types as _rust_assign_fn
+
+  _proxider: Any = _proxider_mod
+  _rust_assign_gaff_atom_types: Any = _rust_assign_fn
+except ImportError:  # pragma: no cover - unbuilt extension environments
+  _proxider = None
+  _rust_assign_gaff_atom_types = None
+
+
+_ALLOWED_KEKULE_BOND_ORDERS = {1.0: 1, 2.0: 2, 3.0: 3}
+
+
+def _has_gaff2_engine_binding() -> bool:
+  """Return True iff the compiled ``assign_gaff_atom_types`` accepts graph inputs."""
+  if _rust_assign_gaff_atom_types is None or _proxider is None:
+    return False
+  try:
+    sig = inspect.signature(_rust_assign_gaff_atom_types)
+    return "bonds" in sig.parameters
+  except (TypeError, ValueError):
+    return hasattr(_proxider, "canonicalize_ligand_topology")
 
 
 def mol_to_rust_inputs(
-  mol: Any,
+  mol: _ChemType,
   *,
   kekulize: bool = True,
 ) -> tuple[list[str], list[tuple[int, int, int, bool]], list[int], list[list[int]]]:
@@ -29,7 +56,8 @@ def mol_to_rust_inputs(
 
   Mirrors ``proxide.chem.gaff2.assign_gaff2_atom_types``'s internal
   ``Chem.Kekulize(..., clearAromaticFlags=False)`` contract when ``kekulize=True``
-  without mutating *mol*.
+  without mutating *mol*. Un-kekulized aromatic or non-integer bonds are rejected
+  with ``ValueError``.
   """
   if Chem is None:
     raise ImportError("RDKit is required for mol_to_rust_inputs")
@@ -40,15 +68,23 @@ def mol_to_rust_inputs(
 
   elements = [atom.GetSymbol() for atom in work.GetAtoms()]
   formal_charges = [atom.GetFormalCharge() for atom in work.GetAtoms()]
-  bonds = [
-    (
-      bond.GetBeginAtomIdx(),
-      bond.GetEndAtomIdx(),
-      int(round(bond.GetBondTypeAsDouble())),
-      bond.GetIsAromatic(),
+  bonds: list[tuple[int, int, int, bool]] = []
+  for bond in work.GetBonds():
+    btype = bond.GetBondType()
+    border = bond.GetBondTypeAsDouble()
+    if btype == Chem.BondType.AROMATIC or border not in _ALLOWED_KEKULE_BOND_ORDERS:
+      raise ValueError(
+        f"Non-Kekule bond {bond.GetBeginAtomIdx()}-{bond.GetEndAtomIdx()} "
+        f"(type={btype}, order={border}); call with kekulize=True or Kekulize first"
+      )
+    bonds.append(
+      (
+        bond.GetBeginAtomIdx(),
+        bond.GetEndAtomIdx(),
+        _ALLOWED_KEKULE_BOND_ORDERS[border],
+        bond.GetIsAromatic(),
+      )
     )
-    for bond in work.GetBonds()
-  ]
   rings = [list(ring) for ring in work.GetRingInfo().AtomRings()]
   return elements, bonds, formal_charges, rings
 
@@ -60,27 +96,22 @@ def assign_gaff_atom_types_from_graph(
   rings: list[list[int]] | None = None,
 ) -> list[str]:
   """Invoke ``proxide._proxider.assign_gaff_atom_types`` on plain graph inputs."""
-  if _rust_assign_gaff_atom_types is None:
-    raise ImportError(
-      "proxide._proxider.assign_gaff_atom_types is unavailable; build crates/proxide_py_gpl"
-    )
-  try:
-    result = _rust_assign_gaff_atom_types(
-      elements,
-      bonds,
-      formal_charges=formal_charges,
-      rings=rings,
-    )
-  except TypeError as exc:
+  if _rust_assign_gaff_atom_types is None or not _has_gaff2_engine_binding():
     raise RuntimeError(
-      "proxide._proxider.assign_gaff_atom_types rejected graph arguments; "
-      "rebuild from crates/proxide_py_gpl with --features ligand-frame"
-    ) from exc
+      "proxide._proxider.assign_gaff_atom_types with gaff2-engine is unavailable; "
+      "rebuild from crates/proxide_py_gpl with --features gaff2-engine"
+    )
+  result = _rust_assign_gaff_atom_types(
+    elements,
+    bonds,
+    formal_charges=formal_charges,
+    rings=rings,
+  )
   return list(result)
 
 
 def assign_gaff2_atom_types_rust(
-  mol: Any,
+  mol: _ChemType,
   *,
   kekulize: bool = True,
 ) -> list[str]:

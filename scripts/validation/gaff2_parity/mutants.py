@@ -186,7 +186,12 @@ def apply_atom_typing_mutant(atom_types: Sequence[str], mutant: AtomTypingMutant
     idx = mutant.fallback_index
     if idx < 0 or idx >= len(out):
       raise ValueError(f"Fallback index {idx} out of range for length {len(out)}")
-    out[idx] = mutant.to_type if out[idx] != mutant.to_type else mutant.fallback_type
+    for candidate in (mutant.to_type, mutant.fallback_type, "c3", "du"):
+      if out[idx] != candidate:
+        out[idx] = candidate
+        break
+  if out == list(atom_types):
+    raise ValueError(f"Atom-typing mutant {mutant.name!r} produced no change")
   return out
 
 
@@ -203,4 +208,3 @@ def drop_ar1(atom_types: Sequence[str]) -> list[str]:
 def rust_no_kekulize(atom_types: Sequence[str]) -> list[str]:
   """Named negative-control mutant referenced by ``gaff2_rust.parity.bth.toml``."""
   return apply_atom_typing_mutant(atom_types, RUST_MUTANTS[0])
-
