@@ -89,6 +89,7 @@ def compute_rbf_features_rust(
   noise_std: float | None = None,
   noise_seed: int | None = None,
   compute_physics: bool = False,
+  numbering: str | None = None,
 ) -> Protein:
   """Compute RBF features using Rust backend and attach to Protein.
 
@@ -99,8 +100,10 @@ def compute_rbf_features_rust(
     protein: Input protein structure.
     num_neighbors: Number of K-nearest neighbors (default: 30).
     noise_std: Standard deviation for Gaussian backbone noise. None = no noise.
-    noise_seed: Random seed for reproducible noising. None = random seed.
+    noise_seed: Random seed for reproducible noising. None = default seed (0).
     compute_physics: Whether to compute physics features (charges, sigmas, epsilons).
+    numbering: mmCIF numbering convention (``"auth"`` or ``"label"``). Defaults to
+      ``protein.numbering`` if set, otherwise ``"auth"``.
 
   Returns:
     Protein with rbf_features and neighbor_indices populated.
@@ -125,14 +128,20 @@ def compute_rbf_features_rust(
     )
     return protein
 
+  effective_numbering = (
+    numbering if numbering is not None else getattr(protein, "numbering", None) or "auth"
+  )
+  seed = 0 if noise_seed is None else int(noise_seed)
+
   try:
     # Call Rust projection
     result = _proxider.project_to_mpnn_batch(
       source_path,
       num_neighbors,
       noise_std,
-      noise_seed,
+      seed,
       compute_physics,
+      numbering=effective_numbering,
     )
 
     # Update protein with RBF features
@@ -280,6 +289,12 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       raise ValueError(msg)
 
   proteins = list(elements)
+  for p in proteins:
+    if getattr(p, "n_models", 1) > 1:
+      msg = (
+        f"concatenate_proteins_for_inter_mode: Protein stacks {p.n_models} models; select one first"
+      )
+      raise ValueError(msg)
 
   structure_indices = []
   for i, protein in enumerate(proteins):
@@ -338,7 +353,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     all_chain_ids.extend(names + [""] * (span - len(names)))
   string_fields = sorted(
     {name for p in proteins for name in _string_valued_field_names(p)}
-    - {"residue_names", "insertion_codes", "chain_ids", "format", "source"}
+    - {"residue_names", "insertion_codes", "chain_ids", "format", "source", "numbering"}
   )
   if string_fields:
     warnings.warn(
@@ -347,15 +362,50 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       UserWarning,
       stacklevel=2,
     )
-  meta = {
+  meta_fields = ("format", "source", "numbering", "coulomb14scale", "lj14scale")
+  meta: dict[str, Any] = {
     name: getattr(proteins[0], name)
     if all(getattr(p, name) == getattr(proteins[0], name) for p in proteins)
     else None
-    for name in ("format", "source")
+    for name in meta_fields
   }
+  handled = (
+    set(meta_fields)
+    | set(string_fields)
+    | {"residue_names", "insertion_codes", "chain_ids", "hetero", "chain_index", "mapping"}
+  )
+  # Strip 0-d arrays, Python scalars, and empty sequences before tree_map(np.concatenate)
+  # and the batching tree_map(lambda x: x[None, ...]), since np.concatenate raises on 0-d
+  # arrays and Python scalars are not subscriptable.
+  for field in dataclasses.fields(Protein):
+    if field.name in handled:
+      continue
+    vals = [getattr(p, field.name) for p in proteins]
+    has_non_concat = any(
+      isinstance(v, (bool, int, float, np.generic))
+      or (hasattr(v, "ndim") and v.ndim == 0)
+      or (isinstance(v, (list, tuple)) and len(v) == 0)
+      for v in vals
+      if v is not None
+    )
+    if not has_non_concat:
+      continue
+    all_scalar = all(
+      v is not None
+      and (isinstance(v, (bool, int, float, np.generic)) or (hasattr(v, "ndim") and v.ndim == 0))
+      for v in vals
+    )
+    if all_scalar and all(np.array_equal(np.asarray(v), np.asarray(vals[0])) for v in vals):
+      meta[field.name] = vals[0]
+    else:
+      meta[field.name] = None
   # hetero is per-atom and has no concatenation rule here: it is None in the result.
   stripped = [
-    p.replace(hetero=None, **{name: None for name in _string_valued_field_names(p)})
+    p.replace(
+      **dict.fromkeys(
+        set(_string_valued_field_names(p)) | set(meta) | {"hetero"},
+      )
+    )
     for p in proteins
   ]
   concatenated = jax.tree_util.tree_map(lambda *x: np.concatenate(x, axis=0), *stripped)
@@ -855,6 +905,12 @@ def pad_and_collate_proteins(
   )
 
   proteins = list(elements)
+  for p in proteins:
+    if getattr(p, "n_models", 1) > 1:
+      msg = (
+        f"concatenate_proteins_for_inter_mode: Protein stacks {p.n_models} models; select one first"
+      )
+      raise ValueError(msg)
 
   # Use fixed max_length if provided, otherwise use max in batch
   pad_len = max_length if max_length is not None else max(p.coordinates.shape[0] for p in proteins)

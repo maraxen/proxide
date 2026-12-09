@@ -26,7 +26,7 @@ from biotite.structure import (
 )
 
 from proxide.chem.residues import atom_order
-from proxide.core.containers import Protein, ProteinStream
+from proxide.core.containers import Protein, ProteinStream, validate_insertion_codes
 from proxide.io.parsing.coords import process_coordinates
 from proxide.io.parsing.mappings import atom_names_to_index, residue_names_to_aatype
 from proxide.io.parsing.structures import ProcessedStructure
@@ -135,7 +135,8 @@ def _extract_biotite_static_features(
   logger.debug("Found %d residues in the processed AtomArray.", num_residues_all_atoms)
 
   residue_indices = np.asarray(residue_indices, dtype=np.int32)
-  chain_index = chain_index[get_residue_starts(atom_array)]
+  starts = get_residue_starts(atom_array)
+  chain_index = chain_index[starts]
   residue_inv_indices = get_residue_positions(
     atom_array,
     np.arange(atom_array.array_length()),
@@ -172,6 +173,31 @@ def _extract_biotite_static_features(
   num_residues = aatype.shape[0]
   logger.info("Filtered AtomArray to %d valid residues (those containing N).", num_residues)
 
+  filtered_res_names = [str(r) for r in np.asarray(residue_names)[nitrogen_mask]]
+  raw_ins = getattr(atom_array, "ins_code", None)
+  if raw_ins is not None:
+    raw_res_codes = np.asarray(raw_ins)[starts][nitrogen_mask]
+    insertion_codes: list[str] | None = validate_insertion_codes(
+      [" " if str(c).strip() in ("", ".", "?") else str(c).strip()[0] for c in raw_res_codes],
+      num_residues,
+    )
+  else:
+    insertion_codes = None
+
+  raw_chain_ids = getattr(atom_array, "chain_id", None)
+  chain_ids_vocab: list[str] | None = None
+  if (
+    raw_chain_ids is not None
+    and raw_chain_ids.dtype != np.int32
+    and num_residues > 0
+    and int(np.min(chain_index)) >= 0
+  ):
+    res_chain_strs = np.asarray(raw_chain_ids)[starts][nitrogen_mask]
+    if all(str(cid) != "" for cid in res_chain_strs):
+      chain_ids_vocab = [""] * (int(np.max(chain_index)) + 1)
+      for idx, cid in zip(chain_index, res_chain_strs, strict=True):
+        chain_ids_vocab[int(idx)] = str(cid)
+
   valid_residue_mask = nitrogen_mask[np.asarray(residue_inv_indices)]
   atom_mask &= valid_residue_mask
 
@@ -183,6 +209,9 @@ def _extract_biotite_static_features(
     valid_atom_mask=atom_mask,
     nitrogen_mask=nitrogen_mask,
     num_residues=num_residues,
+    residue_names=filtered_res_names,
+    insertion_codes=insertion_codes,
+    chain_ids=chain_ids_vocab,
   ), atom_array
 
 
@@ -336,7 +365,9 @@ def processed_structure_to_protein_tuples(
     atom_mask_2d = static_features.static_atom_mask_37.astype(np.float32)
 
     # Built from topology/static features, which carry no B-factor or occupancy:
-    # both stay None (debt #2367).
+    # both stay None (debt #2367). hetero is Full-layout-only (Atom37 proteins
+    # must keep hetero=None so write_pdb/write_mmcif accept them; MSE/HETATM
+    # records are preserved via residue_names).
     return Protein(
       coordinates=jnp.array(coords_37, dtype=jnp.float32),
       aatype=jnp.array(static_features.aatype, dtype=jnp.int8),
@@ -351,6 +382,12 @@ def processed_structure_to_protein_tuples(
       radii=jnp.array(radii, dtype=jnp.float32) if radii is not None else None,
       epsilons=jnp.array(epsilons, dtype=jnp.float32) if epsilons is not None else None,
       sigmas=jnp.array(sigmas, dtype=jnp.float32) if sigmas is not None else None,
+      residue_names=static_features.residue_names,
+      insertion_codes=static_features.insertion_codes,
+      chain_ids=static_features.chain_ids,
+      hetero=None,
+      format="Atom37",
+      source=source_name,
       elements=None,
       atom_names=None,
     )

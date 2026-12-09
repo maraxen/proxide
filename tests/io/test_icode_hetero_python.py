@@ -26,7 +26,8 @@ from proxide import CoordFormat, OutputSpec, parse_structure
 from proxide.core.containers import Protein
 from proxide.io.fixtures import load_npz_icode_fields
 from proxide.io.parsing.backend import load_rust, parse_amber_trajectory
-from proxide.io.writing import _reject_if_batched, write_npz
+from proxide.io.parsing.registry import ParsingError
+from proxide.io.writing import _reject_if_batched, write_npz, write_pdb
 from proxide.ops.transforms import (
   _pad_protein,
   _stack_padded_proteins,
@@ -346,3 +347,115 @@ def test_full_parse_is_never_read_as_atom14_or_atom37(tmp_path: Path, n_ligand_a
   assert np.asarray(protein.coordinates).shape == (n_atoms, 3)
   assert len(protein.insertion_codes) == n_atoms
   assert list(np.asarray(protein.hetero)) == [False] * 5 + [True] * n_ligand_atoms
+
+
+# --- #3594: CoordFormat.Full chain filtering ----------------------------------------------------
+
+
+@pytest.mark.parametrize("target_chain", ["A", "B"])
+def test_chain_filter_full_multi_chain_slices_all_per_atom_fields(
+  tmp_path: Path, full: Protein, target_chain: str
+) -> None:
+  filtered = next(
+    iter(
+      load_rust(
+        FIXTURE,
+        chain_id=target_chain,
+        add_hydrogens=False,
+        coord_format=CoordFormat.Full,
+      )
+    )
+  )
+  keep = np.array([cid == target_chain for cid in full.atom_chain_ids], dtype=bool)
+  n_kept = int(keep.sum())
+  assert n_kept > 0
+
+  assert filtered.format == "Full"
+  assert filtered.chain_ids == [target_chain]
+  assert np.all(np.asarray(filtered.chain_index) == 0)
+  assert np.asarray(filtered.coordinates).shape == (n_kept, 3)
+  assert np.asarray(filtered.full_coordinates).shape == (n_kept, 3)
+  assert np.asarray(filtered.atom_mask).shape == (n_kept,)
+  assert np.asarray(filtered.b_factors).shape == (n_kept,)
+  assert np.asarray(filtered.occupancies).shape == (n_kept,)
+  assert len(filtered.atom_names) == n_kept
+  assert len(filtered.elements) == n_kept
+  assert len(filtered.res_names) == n_kept
+  assert filtered.atom_chain_ids == [target_chain] * n_kept
+  assert filtered.insertion_codes == [
+    c for c, k in zip(full.insertion_codes, keep, strict=True) if k
+  ]
+  np.testing.assert_array_equal(np.asarray(filtered.hetero), np.asarray(full.hetero)[keep])
+  np.testing.assert_allclose(np.asarray(filtered.coordinates), np.asarray(full.coordinates)[keep])
+
+  out_pdb = write_pdb(filtered, tmp_path / f"chain_{target_chain}.pdb")
+  reparsed = parse_structure(out_pdb, OutputSpec(coord_format=CoordFormat.Full), use_jax=False)
+  assert set(reparsed.atom_chain_ids) == {target_chain}
+  assert reparsed.insertion_codes == filtered.insertion_codes
+
+  with pytest.raises(ParsingError, match=r"chain\(s\) \['Z'\] not in structure"):
+    next(iter(load_rust(FIXTURE, chain_id="Z", coord_format=CoordFormat.Full)))
+
+
+def test_chain_filter_full_slices_physics_arrays(tmp_path: Path) -> None:
+  src = [ln for ln in (DATA / "5awl.pdb").read_text().splitlines() if ln.startswith("ATOM")]
+  two_chains = tmp_path / "two_chains.pdb"
+  two_chains.write_text(
+    "\n".join(src)
+    + "\nTER\n"
+    + "\n".join(ln[:21] + "B" + ln[22:] for ln in src)
+    + "\nEND\n"
+  )
+  filtered = next(
+    iter(
+      load_rust(
+        two_chains,
+        chain_id="B",
+        coord_format=CoordFormat.Full,
+        populate_physics=True,
+        force_field_name=str(Path(__file__).resolve().parents[2] / "src/proxide/assets/protein.ff14SB.xml"),
+      )
+    )
+  )
+  n_atoms = np.asarray(filtered.coordinates).shape[0]
+  assert n_atoms > 0
+  assert filtered.chain_ids == ["B"]
+  assert np.asarray(filtered.charges).shape == (n_atoms,)
+  assert np.asarray(filtered.sigmas).shape == (n_atoms,)
+  assert np.asarray(filtered.epsilons).shape == (n_atoms,)
+
+
+# --- #3595: Biotite AtomArray ins_code + write_pdb round-trip ----------------------------------
+
+
+def test_biotite_utils_insertion_codes_and_write_pdb_round_trip(tmp_path: Path) -> None:
+  pdb_mod = pytest.importorskip("biotite.structure.io.pdb")
+  from proxide.io.parsing.structures import ProcessedStructure
+  from proxide.io.parsing.utils import processed_structure_to_protein_tuples
+
+  atom_array = pdb_mod.PDBFile.read(str(FIXTURE)).get_structure(model=1)
+  processed = ProcessedStructure(
+    atom_array=atom_array,
+    r_indices=np.asarray(atom_array.res_id, dtype=np.int32),
+    chain_ids=np.zeros(atom_array.array_length(), dtype=np.int32),
+  )
+  protein = next(iter(processed_structure_to_protein_tuples(processed, str(FIXTURE))))
+
+  assert protein.insertion_codes == RESIDUE_CODES
+  assert protein.residue_names == ["ALA", "GLY", "SER", "THR", "MSE", "ALA", "ALA", "GLY"]
+  assert protein.chain_ids == ["A", "B"]
+  assert protein.hetero is None
+
+  out_pdb = write_pdb(protein, tmp_path / "biotite_roundtrip.pdb")
+  atom_rows = [
+    ln for ln in out_pdb.read_text().splitlines() if ln.startswith(("ATOM", "HETATM"))
+  ]
+  assert any(ln[22:27].strip() == "52A" and ln[26] == "A" for ln in atom_rows)
+  assert any(ln[22:27].strip() == "52B" and ln[26] == "B" for ln in atom_rows)
+  mse_rows = [ln for ln in atom_rows if ln[17:20] == "MSE"]
+  assert mse_rows and all(ln.startswith("HETATM") for ln in mse_rows)
+
+  reparsed = parse_structure(out_pdb, OutputSpec(coord_format=CoordFormat.Atom37), use_jax=False)
+  assert reparsed.insertion_codes == RESIDUE_CODES
+  assert "MSE" in list(reparsed.residue_names)
+  assert len(reparsed.coordinates) == 8

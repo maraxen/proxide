@@ -140,6 +140,7 @@ class Protein:
   full_coordinates: Any | None = None
   full_atom_mask: Any | None = None
   source: str | None = None
+  numbering: str | None = None
 
   # Derived features
   physics_features: Any | None = None
@@ -340,6 +341,7 @@ class Protein:
     rust_dict: dict,
     source: str | None = None,
     use_jax: bool = True,
+    numbering: str | None = None,
   ) -> Protein:
     """Create a Protein instance directly from Rust parser output dictionary.
 
@@ -499,6 +501,7 @@ class Protein:
         else None,
         format="Atom37",
         source=source,
+        numbering=numbering,
         # No vocabulary means the chain ids are unknown: None, not ["A", ...]
         # (debt #2354; writers then emit the PDB blank chain / raise for mmCIF).
         chain_ids=rust_dict.get("unique_chain_ids") or None,
@@ -648,6 +651,8 @@ class Protein:
       else None,
       format="Full",
       source=source,
+      numbering=numbering,
+      chain_ids=rust_dict.get("unique_chain_ids") or None,
       masses=_slice_if_padded(rust_dict.get("masses")),
       constrained_bonds=convert(rust_dict.get("constrained_bonds"))
       if rust_dict.get("constrained_bonds") is not None
