@@ -96,21 +96,34 @@ ATOM_TYPE_REFERENCE = {
     "CCN": ["c3", "c3", "n8"],        # ethylamine
 }
 
-# Known mass values (from gaff-2.2.20.dat)
-# Note: heavy atom types - hydrogens use different scaling
+# Known atomic mass values in amu (from gaff-2.2.20.dat MASS section)
 MASS_REFERENCE = {
-    "c3": 1.9069,   # sp3 carbon
-    "cp": 1.8606,   # aromatic carbon  
-    "cx": 1.9069,   # sp3 carbon (triangle ring)
-    "oh": 1.82,     # hydroxyl oxygen
-    "op": 1.7713,   # ring oxygen
-    "os": 1.465,   # ether oxygen
-    "n3": 1.7952,  # sp3 nitrogen
-    "ni": 1.7852,  # amine nitrogen  
-    "nb": 1.7107,  # aromatic nitrogen
-    # Hydrogen masses - use hc as reference
-    "hc": 0.135,   # aliphatic hydrogen
-    "ho": 0.0953,  # hydroxyl hydrogen
+    "c3": 12.01,   # sp3 carbon
+    "cp": 12.01,   # biphenyl-junction aromatic carbon
+    "cx": 12.01,   # sp3 carbon (triangle ring)
+    "oh": 16.0,    # hydroxyl oxygen
+    "op": 16.0,    # 3-membered ring oxygen
+    "os": 16.0,    # ether/ester oxygen
+    "n3": 14.01,   # sp3 nitrogen
+    "ni": 14.01,   # 3-membered ring nitrogen
+    "nb": 14.01,   # aromatic nitrogen
+    "hc": 1.008,   # aliphatic hydrogen
+    "ho": 1.008,   # hydroxyl hydrogen
+}
+
+# Known vdW Rmin/2 values in Angstroms (from gaff-2.2.20.dat MOD4 RE section)
+VDW_RMIN_HALF_REFERENCE = {
+    "c3": 1.9069,  # sp3 carbon
+    "cp": 1.8606,  # biphenyl-junction aromatic carbon
+    "cx": 1.9069,  # sp3 carbon (triangle ring)
+    "oh": 1.8200,  # hydroxyl oxygen
+    "op": 1.7713,  # 3-membered ring oxygen
+    "os": 1.7713,  # ether/ester oxygen
+    "n3": 1.8886,  # sp3 nitrogen
+    "ni": 1.7852,  # 3-membered ring nitrogen
+    "nb": 1.8993,  # aromatic nitrogen
+    "hc": 1.4593,  # aliphatic hydrogen
+    "ho": 0.3019,  # hydroxyl hydrogen
 }
 
 # Known bond values (kb in kcal/mol/A^2, r0 in Angstroms)
@@ -165,8 +178,38 @@ def get_reference_atom_types(smiles: str) -> list[str]:
 
 
 def get_reference_mass(atom_type: str) -> float:
-    """Get reference mass for an atom type."""
+    """Get reference atomic mass (amu) for an atom type."""
     return MASS_REFERENCE.get(atom_type, 0.0)
+
+
+def get_reference_vdw_rmin_half(atom_type: str) -> float:
+    """Get reference vdW Rmin/2 (Angstroms) for an atom type."""
+    return VDW_RMIN_HALF_REFERENCE.get(atom_type, 0.0)
+
+
+def test_reference_mass_and_vdw_rmin_half_match_dat_loader() -> None:
+    """Verify MASS_REFERENCE and VDW_RMIN_HALF_REFERENCE against gaff-2.2.20.dat."""
+    from proxide.chem.gaff2 import load_gaff2_parameters
+
+    params = load_gaff2_parameters()
+
+    assert set(MASS_REFERENCE) == set(VDW_RMIN_HALF_REFERENCE)
+    for atom_type, expected_mass in MASS_REFERENCE.items():
+        assert atom_type in params["masses"], f"missing mass for {atom_type}"
+        assert params["masses"][atom_type] == pytest.approx(expected_mass, abs=1e-4)
+        assert get_reference_mass(atom_type) == pytest.approx(expected_mass, abs=1e-4)
+
+    for atom_type, expected_rmin_half in VDW_RMIN_HALF_REFERENCE.items():
+        assert atom_type in params["vdw"], f"missing vdW for {atom_type}"
+        actual_rmin_half, _epsilon = params["vdw"][atom_type]
+        assert actual_rmin_half == pytest.approx(expected_rmin_half, abs=1e-4)
+        assert get_reference_vdw_rmin_half(atom_type) == pytest.approx(
+            expected_rmin_half, abs=1e-4
+        )
+        # Ensure atomic masses and vdW Rmin/2 values remain distinct tables
+        assert MASS_REFERENCE[atom_type] != pytest.approx(
+            VDW_RMIN_HALF_REFERENCE[atom_type], abs=1e-2
+        )
 
 
 def get_reference_bond(atom_type1: str, atom_type2: str) -> tuple[float, float]:

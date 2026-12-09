@@ -1,0 +1,13 @@
+{
+  "prereg": {
+    "id": "S1",
+    "claims": {
+      "A1": "Installed bth 0.20.0 lacks `bth parity readiness` (WP50, Ring 4) while providing `validate`, `declare`, `grade`, `audit`, `register`, `report`, `export`, `import`, `amend`, `discrepancies`, `capture-ref-env`, and `metrics`.",
+      "A2": "Installed `bth parity validate --draft` validates a schema_version='1.0.0' draft TOML with `per_input` pooling, `corpus_sha256`, `min_n`, `sealed_dump`, and `chained_record` without requiring Ring 3 Wave 2 (`#6987`) or Ring 4 (`WP50`)."
+    },
+    "question": "What exact `bth parity` subcommands exist in installed `bth 0.20.0`, and does `bth parity validate --draft` accept a minimal GAFF2 `1.0.0` declaration using `per_input`, `sealed_dump`, and `chained_record`?",
+    "command": "bash -c '.../run_s1.sh'",
+    "expect_if_true": "Exit 0; `bth --version` prints 0.20.0, `bth parity --help` lacks `readiness`, and `bth parity validate --draft` exits 0 on both draft TOMLs.",
+    "expect_if_false": "Non-zero exit from `bth parity validate --draft` or presence/absence of commands differs from expectation."
+  }
+}

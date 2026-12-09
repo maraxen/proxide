@@ -1,0 +1,12 @@
+{
+  "prereg": {
+    "id": "S4",
+    "claims": {
+      "A5": "Removing `in_house = true` on `chained_record` and adding `[[assumption]]` satisfies `bth parity validate --draft` (exit 0) in `bathos 0.20.0`, while `bathos.parity.{npy_stdlib,compared_call,evidence,sealed_dump_writer,corpus,env_capture_ref}` import cleanly under Python 3.12 (`proxide/.venv`), and `_proxider` only exists in the stale primary checkout until built in `$WT`."
+    },
+    "question": "Do corrected GAFF2 draft TOMLs pass `bth parity validate --draft`, do `bathos` pure-stdlib recorder modules import cleanly under Python 3.12, and where does `_proxider` live?",
+    "command": "bash -c '.../run_s4.sh'",
+    "expect_if_true": "Exit 0 from `bth parity validate --draft` on both fixed draft TOMLs, all 6 `bathos.parity.*` modules import OK in Python 3.12, and `_proxider*.so` path reported.",
+    "expect_if_false": "Validation still fails on another schema constraint or `bathos` recorder fails to import in Python 3.12."
+  }
+}

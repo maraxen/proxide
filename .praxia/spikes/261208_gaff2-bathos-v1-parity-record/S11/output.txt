@@ -1,0 +1,12 @@
+py: 3.12.3
+py312_import_ok: bathos.parity.npy_stdlib
+py312_import_ok: bathos.parity.compared_call
+py312_import_ok: bathos.parity.evidence
+py312_import_ok: bathos.parity.sealed_dump_writer
+py312_import_ok: bathos.parity.corpus
+test_gaff2_agent_rule: True
+parity_grade_cmd (declaration_path: 'str', *, parity_store: 'str' = '', catalog_dir: 'str' = '', out: 'str' = '', as_of: 'str' = '', verify: 'bool' = False, no_track: 'bool' = False, json_out: "Annotated[bool, cyclopts.Parameter(name='--json')]" = False) -> 'None'
+parity_register_cmd (declaration_path: 'str', *, result_path: 'str' = '', parity_store: 'str' = '', catalog_dir: 'str' = '', campaign_id: 'str' = '', grade_run_id: 'str' = '', json_out: "Annotated[bool, cyclopts.Parameter(name='--json')]" = False) -> 'None'
+parity_export_cmd (report_path: 'str', *, out: 'str' = '', result_path: 'str' = '', decl_path: 'str' = '', parity_store: 'str' = '', catalog_dir: 'str' = '', include_weights: 'bool' = False, withheld: "Annotated[list[str] | None, cyclopts.Parameter(name='--withheld')]" = None, json_out: "Annotated[bool, cyclopts.Parameter(name='--json')]" = False) -> 'None'
+parity_capture_ref_env_cmd (*, python: 'str', parity_store: 'str' = '', cwd: 'str' = '', require_complete: 'bool' = False, json_out: "Annotated[bool, cyclopts.Parameter(name='--json')]" = False) -> 'None'
+registry_extract_default_manual: True

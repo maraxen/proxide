@@ -1,0 +1,13 @@
+{
+  "prereg": {
+    "id": "S11",
+    "claims": {
+      "A4_bridge": "Pure-stdlib bathos.parity recorder modules (npy_stdlib, compared_call, evidence, sealed_dump_writer, corpus) import cleanly in proxide/.venv (3.12.3), while env_capture_ref imports cisternal in the 3.14.6 bathos env.",
+      "A7_policy_cli": "tests/test_gaff2.py:22-23 states agents never fetch or stub ATOMTYPE_GFF2.DEF, and bth parity CLI requires --out on export, --python/--cwd on capture-ref-env, declaration paths on grade/register, and bth registry subcommands."
+    },
+    "question": "Do pure-stdlib bathos recorders import in Python 3.12.3, does test_gaff2.py state the human-only DEF rule at lines 21-24, and do bth parity / bth registry CLI flags match C3 and C6?",
+    "command": "bash /home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/.praxia/spikes/261208_gaff2-bathos-v1-parity-record/S11/run_s11.sh",
+    "expect_if_true": "Exit 0; all 5 pure-stdlib bathos modules import OK in 3.12.3, test_gaff2.py rule confirmed, and CLI flags match.",
+    "expect_if_false": "Import failure or CLI flag mismatch."
+  }
+}

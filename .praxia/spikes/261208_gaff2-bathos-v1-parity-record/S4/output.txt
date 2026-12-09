@@ -1,0 +1,30 @@
+=== bth parity validate --draft v2 ===
+WARNING: BTH_LOG_DIR not writable, using /tmp/bathos_logs
+WARNING (draft): [G01_PLACEHOLDER] registry.registry_id: low-entropy or sentinel hex digest in 'registry.registry_id' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] reference[0].identity.dump_sha256: low-entropy or sentinel hex digest in 'reference[0].identity.dump_sha256' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] reference[0].identity.producer_run_id: sentinel token (pending/todo/tbd/fixme/changeme/placeholder/unknown) in 'reference[0].identity.producer_run_id' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] reference[1].identity.sha256: low-entropy or sentinel hex digest in 'reference[1].identity.sha256' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] cell_plan[0].corpus_sha256: low-entropy or sentinel hex digest in 'cell_plan[0].corpus_sha256' (replace before declare/amend, or pass --draft to bth parity validate)
+ERROR: [G01_MISSING_FIELD] assumption[0].status: missing required field 'assumption[0].status'
+ERROR: [G01_MISSING_FIELD] assumption[0].status: missing required field 'assumption[0].status'
+exit_typing_v2=1
+WARNING: BTH_LOG_DIR not writable, using /tmp/bathos_logs
+WARNING (draft): [G01_PLACEHOLDER] registry.registry_id: low-entropy or sentinel hex digest in 'registry.registry_id' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] reference[0].identity.commit: low-entropy or sentinel hex digest in 'reference[0].identity.commit' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] reference[0].identity.base_result_sha256: low-entropy or sentinel hex digest in 'reference[0].identity.base_result_sha256' (replace before declare/amend, or pass --draft to bth parity validate)
+WARNING (draft): [G01_PLACEHOLDER] cell_plan[0].corpus_sha256: low-entropy or sentinel hex digest in 'cell_plan[0].corpus_sha256' (replace before declare/amend, or pass --draft to bth parity validate)
+ERROR: [G01_MISSING_FIELD] assumption[0].status: missing required field 'assumption[0].status'
+ERROR: [G01_MISSING_FIELD] assumption[0].status: missing required field 'assumption[0].status'
+exit_rust_v2=1
+=== bathos pure-stdlib modules under py3.12 ===
+py: 3.12.3
+import OK: bathos.parity.npy_stdlib
+import OK: bathos.parity.compared_call
+import OK: bathos.parity.evidence
+import OK: bathos.parity.sealed_dump_writer
+import OK: bathos.parity.corpus
+import FAIL: bathos.parity.env_capture_ref ModuleNotFoundError No module named 'cisternal'
+=== where is _proxider*.so ===
+/home/marielle/projects/proxide/src/proxide/_proxider.abi3.so
+/home/marielle/projects/proxide/.claude/worktrees/261123-pdb-writer-icode-hetero/src/proxide/_proxider.abi3.so
+/home/marielle/projects/proxide/.claude/worktrees/t2-remove-cgenff-261123/src/proxide/_proxider.abi3.so

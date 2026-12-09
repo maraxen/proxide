@@ -1,0 +1,39 @@
+# Discrepancy register for proxide-gaff2-typing-v1 (WP44, Spec §3.14.2).
+# Specification-level contradictions and omissions are recorded here rather than
+# policy_difference (which is reserved solely for genuine proxide-vs-antechamber divergences).
+
+[[discrepancy]]
+id = "DISC-GAFF2-001"
+topic = "2020 ABCG2 charge-model PDF vs ATOMTYPE_GFF2.DEF footer specification"
+kind = "contradiction"
+we_follow = "atomtype-gff2-def"
+reason = "references/gaff2/114502_1_online_gaff2.pdf (He et al., JCP 153, 114502, 2020) describes the ABCG2 charge model and explicitly states the GAFF2 atom-typing methods paper was unpublished as of 2020; the ATOMTYPE_GFF2.DEF footer provides the authoritative ATD rule syntax and precedence."
+judgement_id = "jdg_3eeb532a7fb33597"
+
+[[discrepancy.locations]]
+source = "114502-1-online-gaff2-pdf"
+at = "references/gaff2/114502_1_online_gaff2.pdf"
+says = "ABCG2 charge-model paper; notes GAFF2 atom-typing methods paper was unpublished as of 2020 and does not enumerate ATD rules."
+
+[[discrepancy.locations]]
+source = "atomtype-gff2-def"
+at = "Footer: Field descriptions / Specific symbols / Predefined words / Miscellaneous"
+says = "Self-contained GAFF2 ATD rule grammar and declaration-order precedence specification."
+
+[[discrepancy]]
+id = "DISC-GAFF2-002"
+topic = "Conjugated ring-alternation relabeling (cc/cd, ce/cf, cp/cq) omitted from ATOMTYPE_GFF2.DEF"
+kind = "omission"
+we_follow = "amber-geostd-antechamber"
+reason = "ATOMTYPE_GFF2.DEF contains no ATD rules for primed alternating labels (cd, cf, nd, nf, pd, pf, cq); AmberTools antechamber assigns alternating conjugated labels via atadjust()/cpadjust() post-processing in atomtype.c."
+judgement_id = "jdg_060d0ed2d0c42faa"
+
+[[discrepancy.locations]]
+source = "atomtype-gff2-def"
+at = "ATD rule table"
+says = "Defines cc, ce, cg, nc, ne, pc, pe, and cp ATD rules; omits primed alternating labels cd, cf, nd, nf, pd, pf, and cq."
+
+[[discrepancy.locations]]
+source = "amber-geostd-antechamber"
+at = "AmberClassic src/antechamber/atomtype.c atadjust()/cpadjust()"
+says = "Post-processes connected conjugated components to alternate unprimed and primed labels across double bonds."

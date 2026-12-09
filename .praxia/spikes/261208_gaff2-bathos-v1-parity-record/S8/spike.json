@@ -1,0 +1,13 @@
+{
+  "prereg": {
+    "id": "S8",
+    "claims": {
+      "A_C2_sealed_str": "bathos 0.20.0 write_sealed_dump rejects StringArray(shape=(2,), values=('c3', 'hc')) with TypeError/ValueError via coerce_to_raw_array.",
+      "A_C2_per_input": "bathos 0.20.0 _evaluate_per_input_manifest fails with fixture_mismatch when a sealed_dump has 2 molecule keys and a per-input manifest emits 1 key."
+    },
+    "question": "With valid write_sealed_dump keyword args, does StringArray fail write_sealed_dump and does multi-key sealed_dump trigger fixture_mismatch in _evaluate_per_input_manifest?",
+    "command": "bash /home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/.praxia/spikes/261208_gaff2-bathos-v1-parity-record/S8/run_s8.sh",
+    "expect_if_true": "write_sealed_dump raises on StringArray, and _evaluate_per_input_manifest returns verdict='fail', reason containing 'fixture_mismatch'.",
+    "expect_if_false": "write_sealed_dump succeeds on StringArray or _evaluate_per_input_manifest passes."
+  }
+}

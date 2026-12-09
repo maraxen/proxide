@@ -1,0 +1,8 @@
+[[row]]
+ref = "gaff_version"
+targets = ["gaff_version"]
+equivalence = "identical"
+kind = "semantics"
+upstream = true
+parity_test_ids = ["proxide-gaff2-parmdat-v2::gaff2-parmdat-tables"]
+note = "Selects the pinned gaff-2.2.20.dat parameter file loaded by both proxide load_gaff2_parameters and ParmEd AmberParameterSet."

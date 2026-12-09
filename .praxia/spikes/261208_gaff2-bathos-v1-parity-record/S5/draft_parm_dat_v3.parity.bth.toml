@@ -1,0 +1,72 @@
+[parity]
+schema_version = "1.0.0"
+record_id = "proxide-gaff2-parmdat-spike-v1"
+prong = "reimplementation"
+layer_under_test = "module"
+instrumentation = "instrumented"
+mode = "confirmatory"
+strictness = "inconclusive_blocks"
+prior_runs = ["261001_proxide-debt-sweep-2:gaff2_dat_parmed_parity"]
+control = false
+badge_min_tier = "production_shape"
+
+[implementation]
+name = "proxide"
+repo = "https://github.com/maraxen/proxide"
+licence = "MIT"
+third_party = false
+
+[[reference]]
+id = "parmed-amber-parameterset"
+role = "comparator"
+kind = "upstream_live"
+identity = { package = "parmed", version = "4.3.0", artifact_sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
+licence = "LGPL-2.1-or-later"
+
+[reference_set]
+authoritative = "parmed-amber-parameterset"
+authority_judgement = "jdg_spike0000000005"
+
+[registry]
+registry_id = "0000000000000000000000000000000000000000000000000000000000000000"
+drift_status_max_age_days = 30
+
+[[assumption]]
+id = "dat_improper_pn_ignored"
+text = "proxide load_gaff2_parameters intentionally omits parm.dat improper PN periodicity matching existing debt #2375 policy."
+load_bearing = true
+status = "probed"
+evidence = "src/proxide/chem/gaff2.py:1824"
+
+[[use]]
+id = "gaff2-parmdat-tables"
+purpose = "Spike check for gaff-2.2.20.dat table parity vs ParmEd AmberParameterSet"
+output_type = "scores"
+quantity = "Per-table force-field parameters (mass, vdW, bond, angle, torsion, improper)"
+parity_kind = "within_tolerance"
+metric = { id = "max_abs_diff", impl = "bathos.parity.metrics:compare_within_tolerance@builtin" }
+negative_control = { kind = "mutant", impl = "scripts/validation/gaff2_parity/mutants.py::tamper_bond_k", expect = "fail" }
+judgement_id = "jdg_spike0000000006"
+
+[[tolerance]]
+id = "parmdat-f64-owner"
+dtype = "float64"
+applies_to = ["load_gaff2_parameters"]
+atol = 1e-6
+rtol = 0.0
+basis = "owner_stated"
+judgement_id = "jdg_spike0000000007"
+
+[environment]
+pool_critical = ["git_sha", "python_version"]
+frameworks = { ours = ["none"], reference = ["none"] }
+
+[[cell_plan]]
+use_id = "gaff2-parmdat-tables"
+component_id = "load_gaff2_parameters"
+knob_setting = { gaff_version = "gaff-2.2.20" }
+axis_value = { table = "bonds" }
+data_tier = "production_shape"
+pairing = "live"
+pooling_rule = "all_runs"
+tolerance_id = "parmdat-f64-owner"

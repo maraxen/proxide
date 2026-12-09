@@ -275,6 +275,7 @@ invalid-argument-type = "ignore"
 [[tool.ty.overrides]]
 include = [
   "src/proxide/chem/gaff2.py",
+  "src/proxide/chem/_gaff2_rust_validation.py",
   "src/proxide/chem/partial_charges.py",
   "src/proxide/io/parsing/molecule.py",
 ]

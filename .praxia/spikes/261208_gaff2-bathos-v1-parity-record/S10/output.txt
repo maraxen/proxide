@@ -1,0 +1,10 @@
+rdkit_present: True
+parmed_present: False
+openmm_present: True
+antechamber_on_path: False
+geostd_cache_exists: False
+test_gaff2_rule_lines: False
+c3: ref=1.9069 dat_mass=12.01 rmin_half=1.9069
+oh: ref=1.82 dat_mass=16.0 rmin_half=1.82
+hc: ref=0.135 dat_mass=1.008 rmin_half=1.4593
+proxide_py_gpl_has_gaff2_engine: True

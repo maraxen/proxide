@@ -1,0 +1,12 @@
+{
+  "prereg": {
+    "id": "S2",
+    "claims": {
+      "A3": "`proxide/.venv/bin/python` (3.12.3) has `proxide` + `rdkit` but NOT `parmed`, and `/home/marielle/.local/bin/antechamber` / `espaloma-smoke` / `.cache/geostd` are absent locally, while `bathos` runs on Python 3.14.6 (`requires-python >= 3.13`) yet its pure-stdlib parity writer/recorder modules (`compared_call`, `sealed_dump_writer`, `evidence`, `env_capture_ref`) can be checked for Python 3.12 importability."
+    },
+    "question": "Can `proxide` and `bathos` run in the same interpreter locally, or is a cross-interpreter bridge needed between `proxide/.venv` (3.12) and `bathos` (3.13+/3.14), and which external references (`ParmEd`, `antechamber`, `geostd`) are actually installed locally?",
+    "command": "bash -c '.../run_s2.sh'",
+    "expect_if_true": "Script finishes cleanly, reporting exact import results in `proxide/.venv` (3.12.3) vs `bathos` venv (3.14.6) vs `/home/marielle/.local/bin/python3.13`, plus binary presence for `antechamber`/`parmed`/`.cache/geostd`.",
+    "expect_if_false": "Unexpected dependency already present or pure-stdlib bathos writer fails on Python 3.12."
+  }
+}

@@ -1,0 +1,54 @@
+=== fetch_amber_assets.py --check in fresh worktree ===
+MISSING: /home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF -- run without --check to fetch it
+exit_check=1
+=== .gitignore check ===
+24:/src/proxide/assets/gaff/dat/ATOMTYPE_GFF2.DEF
+83:.praxia/subagent_outputs/*.head
+84:.praxia/subagent_outputs/*.start
+94:outputs/
+=== gaff2.py anchors ===
+1237-}
+1238-
+1239-
+1240:def assign_gaff2_atom_types(
+1241-  mol: Chem.Mol,
+1242-  rules: list[Gaff2Rule] | None = None,
+1243-  wildatom_map: dict[str, list[str]] | None = None,
+--
+1352-  """The resolved ATOMTYPE_GFF2.DEF path does not exist."""
+1353-
+1354-
+1355:class Gaff2ParameterMissingError(ValueError):
+1356-  """A GAFF2 force-field term has no parameters in the loaded .dat table.
+1357-
+1358-  Raised instead of filling a stand-in (0.0 force constants, a 1.50 A bond,
+--
+1778-            }
+1779-          )
+1780-        return params["bonds"][(a, b)]
+1781:  raise Gaff2ParameterMissingError(f"no GAFF2 bond parameters for {ti}-{tj}")
+1782-
+1783-
+1784-def _lookup_angle_params(
+--
+1803-            }
+1804-          )
+1805-        return params["angles"][(a, b, c)]
+1806:  raise Gaff2ParameterMissingError(f"no GAFF2 angle parameters for {ti}-{tj}-{tk}")
+1807-
+1808-
+1809-def _lookup_improper_params(
+--
+1869-          parameters after specific, generic ``X-b-c-X`` and substitution
+1870-          lookup (e.g. GAFF2.2's amide ``nt`` has no torsion rows; AMBER's
+1871-          parmchk2 would supply them). ``"raise"`` (default) raises
+1872:          Gaff2ParameterMissingError; ``"omit"`` leaves the term out and
+1873-          emits one UserWarning listing every omitted quartet. Omission
+1874-          used to happen silently for every such torsion (debt #2368).
+1875-
+--
+=== MASS_REFERENCE callers ===
+/home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/tests/test_gaff2_golden.py:101:MASS_REFERENCE = {
+/home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/tests/test_gaff2_golden.py:167:def get_reference_mass(atom_type: str) -> float:
+/home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/tests/test_gaff2_golden.py:169:    return MASS_REFERENCE.get(atom_type, 0.0)
+/home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/tests/test_gaff2_golden.py:1227:        ref_mass = get_reference_mass(atom_type)

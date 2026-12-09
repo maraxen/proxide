@@ -1,0 +1,11 @@
+repo = "https://github.com/ParmEd/ParmEd"
+verify_git = true
+
+[[knobs]]
+ref = "gaff_version"
+type = "str"
+default_repr = "'gaff-2.2.20'"
+source = "parmed/amber/readparm.py"
+line = 1
+resolved = true
+help_text = "GAFF parameter file version parsed by AmberParameterSet (gaff-2.2.20.dat)"

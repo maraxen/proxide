@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "<string>", line 18, in <module>
+    sd = write_sealed_dump(
+        td_p / 'dump_int',
+    ...<2 lines>...
+        git_commit='b'*40,
+    )
+TypeError: write_sealed_dump() got an unexpected keyword argument 'run_id'
+STR_EXPECTED_FAIL: TypeError write_sealed_dump() got an unexpected keyword argument 'run_id'

@@ -1,0 +1,40 @@
+[metadata]
+title = "Track C1 bathos 1.0.0 execution: proxide-gaff2-parmdat-v2 (gaff-2.2.20.dat vs ParmEd)"
+created = "261209"
+schema_version = "0.3"
+
+[experiment]
+hypothesis = "proxide.chem._gaff2_parmdat_validation.extract_dat_table_arrays agrees within 1e-6 (float64) with ParmEd AmberParameterSet across all six gaff-2.2.20.dat tables (mass, vdw, bond, angle, torsion, improper), and all seven planted-tamper negative controls in mutants.py trigger >= 1 mismatch."
+stage_name = "validation"
+novel = false
+
+[controls]
+positive_outcome = ["pass"]
+negative_outcome = ["fail"]
+
+[breakdown]
+unit = "table"
+waive = "Per-table max_abs_diff and shapes are recorded individually in cell_evidence.v1 manifests across all 6 gaff-2.2.20.dat tables."
+
+[parity]
+record = "proxide-gaff2-parmdat-v2"
+declaration = "gaff2_parm_dat.parity.bth.toml"
+
+[outcomes.pass]
+condition = "all_pass = true AND negative_controls_min >= 1 AND max_abs_diff <= 1e-6"
+decision = "Record cell_evidence.v1 manifests for all 6 gaff-2.2.20.dat tables and proceed to bathos grade/audit/register/report/export."
+reasoning = "All 6 tables match ParmEd within tolerance and all 7 negative-control tampers fail as expected."
+is_residual = false
+
+[outcomes.fail]
+condition = "NOT (all_pass = true AND negative_controls_min >= 1 AND max_abs_diff <= 1e-6)"
+decision = "Do not register; investigate failing table or unkilled mutant."
+reasoning = "Any table mismatch or missed tamper falsifies the parity check."
+is_residual = true
+
+[result_schema]
+all_pass = "bool"
+max_abs_diff = "float"
+negative_controls_min = "int"
+parmed_dirty = "bool"
+parmed_version = "str"

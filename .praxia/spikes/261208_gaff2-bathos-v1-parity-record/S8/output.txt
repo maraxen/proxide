@@ -1,0 +1,11 @@
+COERCE_EXPECTED_FAIL: TypeError Cannot encode object of type StringArray without NumPy: pass RawArray or ndarray
+STR_DUMP_EXPECTED_FAIL: SealedDumpError Cannot encode arrays['mol1']: Cannot encode object of type StringArray without NumPy: pass RawArray or ndarray
+INT_DUMP_OK: 6f4813b1b296
+Traceback (most recent call last):
+  File "/tmp/s8_probe.py", line 48, in <module>
+    w = write_cell_evidence(
+        store=store,
+    ...<3 lines>...
+        per_input=[{"input_digest": d1, "status": "ok", "ours": {"mol1_types": np.array([1, 2], dtype=np.int64)}}],
+    )
+TypeError: write_cell_evidence() missing 1 required keyword-only argument: 'input_sha256'

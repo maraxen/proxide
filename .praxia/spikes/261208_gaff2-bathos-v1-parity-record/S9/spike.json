@@ -1,0 +1,15 @@
+{
+  "prereg": {
+    "id": "S9",
+    "claims": {
+      "A1": "Installed bth 0.20.0 exposes validate/declare/grade/audit/register/report/export/discrepancies/capture-ref-env/metrics and bth registry commands, omits readiness (WP50), activates 13/24 applicable G-codes (11 pending), and enforces chained PROVISIONAL floor.",
+      "A2": "bathos 0.20.0 sealed_dump_writer rejects StringArray and grader._evaluate_per_input_manifest scopes sealed_dump to full dump keys unless per-input dump lookup (bathos #7113) lands.",
+      "A3": "bathos 0.20.0 CLI signatures require declaration paths on grade/register, subcommands on report, --out on export, --python/--cwd on capture-ref-env, manual extractor on bth registry, closed JUDGEMENT_STEPS, and DECLARABLE_FRAMEWORKS.",
+      "A4": "All three GAFF2 draft 1.0.0 declarations pass bth parity validate --draft (exit 0) when [[assumption]] uses status='probed' and chained_record omits in_house."
+    },
+    "question": "Do installed bth 0.20.0 and bathos source confirm A1, A2, A3, and A4 deterministically?",
+    "command": "bash /home/marielle/projects/proxide/.claude/worktrees/261208-gaff2-bathos-parity/.praxia/spikes/261208_gaff2-bathos-v1-parity-record/S9/run_s9.sh",
+    "expect_if_true": "Exit 0; deterministic verification of A1-A4 printed and both S5 draft validations exit 0.",
+    "expect_if_false": "Non-zero exit or unexpected CLI/schema mismatch."
+  }
+}
