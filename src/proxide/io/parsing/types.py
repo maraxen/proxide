@@ -16,6 +16,9 @@ class TrajectoryStaticFeatures:
   valid_atom_mask: np.ndarray
   nitrogen_mask: np.ndarray
   num_residues: int
+  residue_names: list[str] | None = None
+  insertion_codes: list[str] | None = None
+  chain_ids: list[str] | None = None
 
 
 @dataclass
