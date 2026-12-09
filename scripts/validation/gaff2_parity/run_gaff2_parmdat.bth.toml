@@ -1,5 +1,5 @@
 [metadata]
-title = "Track C1 bathos 1.0.0 execution: proxide-gaff2-parmdat-v3 (gaff-2.2.20.dat vs sealed ParmEd dump)"
+title = "Track C1 bathos 1.0.0 execution: proxide-gaff2-parmdat-v4 (gaff-2.2.20.dat vs sealed ParmEd dump)"
 created = "261209"
 schema_version = "0.3"
 
@@ -17,7 +17,7 @@ unit = "table"
 waive = "Per-table bitwise equality, byte differences, and shapes are recorded individually in cell_evidence.v1 manifests across all 6 gaff-2.2.20.dat tables."
 
 [parity]
-record = "proxide-gaff2-parmdat-v3"
+record = "proxide-gaff2-parmdat-v4"
 declaration = "gaff2_parm_dat.parity.bth.toml"
 
 [outcomes.pass]

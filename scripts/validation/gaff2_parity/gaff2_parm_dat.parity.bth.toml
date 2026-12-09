@@ -1,6 +1,6 @@
 [parity]
 schema_version = "1.0.0"
-record_id = "proxide-gaff2-parmdat-v3"
+record_id = "proxide-gaff2-parmdat-v4"
 prong = "reimplementation"
 layer_under_test = "module"
 instrumentation = "instrumented"
@@ -9,6 +9,7 @@ strictness = "inconclusive_blocks"
 prior_runs = [
   "261001_proxide-debt-sweep-2:gaff2_dat_parmed_parity:v2",
   "proxide-gaff2-parmdat-v2@0175d93cc276",
+  "proxide-gaff2-parmdat-v3@fc409800c973",
 ]
 control = false
 badge_min_tier = "production_shape"
@@ -23,15 +24,15 @@ third_party = false
 id = "parmed-amber-parameterset"
 role = "comparator"
 kind = "sealed_dump"
-identity = { dump_sha256 = "b7dafb691ba6310cfe465cfd60f77562f3ab85dbea9237d05dd29d9f3ab33a92", producer_run_id = "9a8f4b10-dd38-4b9c-b840-68b899fb893f", upstream_commit = "d3140213260b269ad4a2aa077f9606db60ab1f8c" }
+identity = { dump_sha256 = "ae5ce51c0087d03d4dd5c43a3d9e3da8636938d0f6c450c82371d1b7f039ca35", producer_run_id = "d6f17cb0-fd2f-4120-a1eb-6f967e8b9f55", upstream_commit = "d3140213260b269ad4a2aa077f9606db60ab1f8c" }
 licence = "LGPL-2.1-or-later"
 
 [reference_set]
 authoritative = "parmed-amber-parameterset"
-authority_judgement = "jdg_531d42ff66f5cb77"
+authority_judgement = "jdg_7b6f5b453b4c309c"
 
 [registry]
-registry_id = "59400aff45bf682dffba10a90c541eb797fde72a2ba084ed05183f25134b50c6"
+registry_id = "8c7d8c7e947e3559851318edc3cdaa7b9556080afedb21194012abaa7f4490ed"
 drift_status_max_age_days = 30
 
 [[shared_stage]]
@@ -63,7 +64,7 @@ quantity = "Per-table force-field parameters (mass, vdw, bond, angle, torsion, i
 parity_kind = "bitwise"
 metric = { id = "bitwise_equal", impl = "bathos.parity.metrics:compare_bitwise@builtin" }
 negative_control = { kind = "mutant", impl = "scripts/validation/gaff2_parity/mutants.py::tamper_bond_k", expect = "fail" }
-judgement_id = "jdg_9c9460e2c8081ea6"
+judgement_id = "jdg_00061d56f975a00b"
 
 [environment]
 pool_critical = [

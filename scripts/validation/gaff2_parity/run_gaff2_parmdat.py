@@ -1,4 +1,4 @@
-"""Track C1 execution harness: ``proxide-gaff2-parmdat-v3`` on ``bathos 0.20.0``.
+"""Track C1 execution harness: ``proxide-gaff2-parmdat-v4`` on ``bathos 0.20.0``.
 
 Compares ``proxide.chem._gaff2_parmdat_validation.extract_dat_table_arrays``
 bitwise against the sealed ``ParmEd`` ``AmberParameterSet`` dump across all six
@@ -48,7 +48,7 @@ from mutants import (  # noqa: E402
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_DAT = _REPO_ROOT / "src" / "proxide" / "assets" / "gaff" / "dat" / "gaff-2.2.20.dat"
 _DECL_PATH = _THIS_DIR / "gaff2_parm_dat.parity.bth.toml"
-_RECORD_ID = "proxide-gaff2-parmdat-v3"
+_RECORD_ID = "proxide-gaff2-parmdat-v4"
 _USE_ID = "gaff2-parmdat-tables"
 _COMPONENT_ID = "load_gaff2_parameters"
 _KNOB_SETTING = {"gaff_version": "gaff-2.2.20"}
