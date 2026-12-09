@@ -358,6 +358,8 @@ pub fn parse_pqr_reader<R: BufRead>(reader: R) -> Result<RawAtomData, Box<dyn st
     // (`record_type == "HETATM"`), so `is_hetatm` comes from the file.
     raw_data.hetero_from_records = true;
     let mut seen_model = false;
+    let mut pending_ter = false;
+    let mut seen_atom = false;
     let mut residue_trackers: HashMap<(usize, String), ResidueTracker> = HashMap::new();
     let current_model: usize = 1; // PQR doesn't support models, but track for consistency
 
@@ -365,7 +367,7 @@ pub fn parse_pqr_reader<R: BufRead>(reader: R) -> Result<RawAtomData, Box<dyn st
         let line = line?;
         let line_no = idx + 1;
 
-        // Check for MODEL/ENDMDL records
+        // Check for MODEL/ENDMDL/TER records
         let tokens: Vec<&str> = line.split_whitespace().collect();
         if !tokens.is_empty() {
             let record_type = tokens[0];
@@ -380,6 +382,11 @@ pub fn parse_pqr_reader<R: BufRead>(reader: R) -> Result<RawAtomData, Box<dyn st
                 continue; // Skip MODEL record, don't parse as atom
             } else if record_type == "ENDMDL" {
                 continue; // Skip ENDMDL record
+            } else if record_type == "TER" {
+                if seen_atom {
+                    pending_ter = true;
+                }
+                continue;
             }
         }
 
@@ -399,7 +406,9 @@ pub fn parse_pqr_reader<R: BufRead>(reader: R) -> Result<RawAtomData, Box<dyn st
                 }));
             }
 
-            raw_data.add_atom(atom);
+            raw_data.add_atom_with_ter(atom, pending_ter);
+            pending_ter = false;
+            seen_atom = true;
         }
     }
 
@@ -731,5 +740,25 @@ HETATM   10  D2  DOD W   1      19.760   0.927   0.000   0.4170  0.0000
             raw.elements,
             vec!["C", "D", "Ca", "Ca", "Na", "Mg", "Zn", "O", "D", "D"]
         );
+    }
+
+    #[test]
+    fn ter_records_populate_per_atom_ter_before_and_sever_connectivity() {
+        let pqr = "\
+TER\n\
+ATOM      1  N   ALA A   1       0.000   0.000   0.000  -0.4157  1.8240\n\
+ATOM      2  CA  ALA A   1       1.458   0.000   0.000  -0.1234  1.7000\n\
+TER\n\
+ATOM      3  N   ALA A   2       2.000   1.000   0.000  -0.4157  1.8240\n\
+ATOM      4  CA  ALA A   2       3.458   1.000   0.000  -0.1234  1.7000\n\
+TER       5      ALA A   2\n\
+ATOM      6  N   ALA A   3       4.000   2.000   0.000  -0.4157  1.8240\n\
+TER\n";
+        let raw = parse_from_string(pqr).unwrap();
+        assert_eq!(raw.ter_before, vec![false, false, true, false, true]);
+
+        let processed = proxide_core::processing::ProcessedStructure::from_raw(raw).unwrap();
+        assert_eq!(processed.num_residues, 3);
+        assert_eq!(processed.ter_positions, vec![1, 2]);
     }
 }

@@ -255,7 +255,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: vec![false, false],
         };
 
         let topology = Topology::from_raw_atom_data(&data);
@@ -290,7 +290,7 @@ mod tests {
             num_atoms: 3,
             is_hetatm: vec![false, false, false],
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: vec![false, false, false],
         };
 
         let topology = Topology::from_raw_atom_data(&data);
@@ -321,7 +321,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: vec![false, false],
         };
 
         let topology = Topology::from_raw_atom_data(&data);
@@ -355,7 +355,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: vec![false, false],
         };
 
         let topology = Topology::from_raw_atom_data(&data);
@@ -396,7 +396,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: vec![false, false],
         };
 
         let topology = Topology::from_raw_atom_data(&data);
@@ -431,7 +431,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: vec![false, false],
         };
 
         let topology = Topology::from_raw_atom_data(&data);

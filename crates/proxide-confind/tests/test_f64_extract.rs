@@ -472,3 +472,208 @@ END
         }
     }
 }
+
+fn assert_phi_psi_omega_masks_match(
+    a: &proxide_confind::ProteinBackbone,
+    b: &proxide_confind::ProteinBackbone,
+    context: &str,
+) {
+    assert_eq!(a.bb.len(), b.bb.len(), "{context}: residue count mismatch");
+    for i in 0..a.bb.len() {
+        assert_eq!(
+            a.bb[i].res_name, b.bb[i].res_name,
+            "{context}: res_name[{i}]"
+        );
+        assert_eq!(
+            a.bb[i].phi.is_some(),
+            b.bb[i].phi.is_some(),
+            "{context}: phi mask[{i}]"
+        );
+        assert_eq!(
+            a.bb[i].psi.is_some(),
+            b.bb[i].psi.is_some(),
+            "{context}: psi mask[{i}]"
+        );
+        assert_eq!(
+            a.bb[i].omega.is_some(),
+            b.bb[i].omega.is_some(),
+            "{context}: omega mask[{i}]"
+        );
+        assert_eq!(
+            a.bb[i].is_cis_peptide, b.bb[i].is_cis_peptide,
+            "{context}: is_cis_peptide[{i}]"
+        );
+    }
+}
+
+#[test]
+fn mid_residue_ter_agreement_between_load_pdb_f64_and_processed_structure() {
+    // 4 close residues (CA-CA <= 2.3 Å) with an internal TER inside residue 2 (between CA and C),
+    // and a second case with TER inside residue 1 (index 0).
+    let pdb_mid_res2 = "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1      -1.000   0.000   0.000  1.00  0.00           O
+ATOM      5  N   ALA A   2       1.000   0.000   0.000  1.00  0.00           N
+ATOM      6  CA  ALA A   2       1.000   0.000   1.000  1.00  0.00           C
+TER       7      ALA A   2
+ATOM      8  C   ALA A   2       1.000   1.000   1.000  1.00  0.00           C
+ATOM      9  O   ALA A   2       2.000   1.000   1.000  1.00  0.00           O
+ATOM     10  N   ALA A   3       0.000   1.000   1.000  1.00  0.00           N
+ATOM     11  CA  ALA A   3       0.000   0.000   1.000  1.00  0.00           C
+ATOM     12  C   ALA A   3       0.000   0.000   0.000  1.00  0.00           C
+ATOM     13  O   ALA A   3       0.000  -1.000   0.000  1.00  0.00           O
+ATOM     14  N   ALA A   4       1.000   0.000   0.000  1.00  0.00           N
+ATOM     15  CA  ALA A   4       1.000   0.000  -1.000  1.00  0.00           C
+ATOM     16  C   ALA A   4       1.000   1.000  -1.000  1.00  0.00           C
+ATOM     17  O   ALA A   4       2.000   1.000  -1.000  1.00  0.00           O
+END
+";
+    let mut f = NamedTempFile::new().unwrap();
+    f.write_all(pdb_mid_res2.as_bytes()).unwrap();
+    let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(f.path()).unwrap();
+    let processed = ProcessedStructure::from_raw(raw).unwrap();
+    assert_eq!(processed.ter_positions, vec![1, 2]);
+
+    let via_processed = extract_f64_backbone(&processed).unwrap();
+    let via_direct = load_pdb_f64(f.path()).unwrap();
+    assert_phi_psi_omega_masks_match(&via_processed, &via_direct, "mid-residue TER in res 2");
+    assert_eq!(via_processed.bb[0].psi, None);
+    assert_eq!(via_processed.bb[1].phi, None);
+    assert_eq!(via_processed.bb[1].omega, None);
+    assert_eq!(via_processed.bb[1].psi, None);
+    assert_eq!(via_processed.bb[2].phi, None);
+    assert_eq!(via_processed.bb[2].omega, None);
+    // Boundary between res 3 and res 4 remains intact
+    assert!(via_processed.bb[2].psi.is_some());
+    assert!(via_processed.bb[3].phi.is_some());
+    assert!(via_processed.bb[3].omega.is_some());
+
+    // Mid-residue TER in residue 1 (index 0) must still sever boundary 0 <-> 1
+    let pdb_mid_res1 = "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00  0.00           C
+TER       3      ALA A   1
+ATOM      4  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      5  O   ALA A   1      -1.000   0.000   0.000  1.00  0.00           O
+ATOM      6  N   ALA A   2       1.000   0.000   0.000  1.00  0.00           N
+ATOM      7  CA  ALA A   2       1.000   0.000   1.000  1.00  0.00           C
+ATOM      8  C   ALA A   2       1.000   1.000   1.000  1.00  0.00           C
+ATOM      9  O   ALA A   2       2.000   1.000   1.000  1.00  0.00           O
+END
+";
+    let mut f1 = NamedTempFile::new().unwrap();
+    f1.write_all(pdb_mid_res1.as_bytes()).unwrap();
+    let (raw1, _) = proxide_io::formats::pdb::parse_pdb_file(f1.path()).unwrap();
+    let processed1 = ProcessedStructure::from_raw(raw1).unwrap();
+    assert_eq!(processed1.ter_positions, vec![1]);
+
+    let via_processed1 = extract_f64_backbone(&processed1).unwrap();
+    let via_direct1 = load_pdb_f64(f1.path()).unwrap();
+    assert_phi_psi_omega_masks_match(&via_processed1, &via_direct1, "mid-residue TER in res 1");
+    assert_eq!(via_processed1.bb[0].psi, None);
+    assert_eq!(via_processed1.bb[1].phi, None);
+    assert_eq!(via_processed1.bb[1].omega, None);
+}
+
+#[test]
+fn intervening_hetatm_and_water_agreement_between_load_pdb_f64_and_processed_structure() {
+    for (label, het_lines) in [
+        (
+            "intervening water",
+            "HETATM    5  O   HOH A 200      10.000   0.000   0.000  1.00  0.00           O\n",
+        ),
+        (
+            "intervening ion",
+            "HETATM    5  ZN  ZN  A 200      10.000   0.000   0.000  1.00  0.00          ZN\n",
+        ),
+        (
+            "intervening ligand",
+            "HETATM    5  C1  LIG A 200      10.000   0.000   0.000  1.00  0.00           C\n\
+             HETATM    6  C2  LIG A 200      11.500   0.000   0.000  1.00  0.00           C\n",
+        ),
+    ] {
+        let pdb_content = format!(
+            "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1      -1.000   0.000   0.000  1.00  0.00           O
+{het_lines}\
+ATOM     10  N   ALA A   2       1.000   0.000   0.000  1.00  0.00           N
+ATOM     11  CA  ALA A   2       1.000   0.000   1.000  1.00  0.00           C
+ATOM     12  C   ALA A   2       1.000   1.000   1.000  1.00  0.00           C
+ATOM     13  O   ALA A   2       2.000   1.000   1.000  1.00  0.00           O
+END
+"
+        );
+        let mut f = NamedTempFile::new().unwrap();
+        f.write_all(pdb_content.as_bytes()).unwrap();
+        let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(f.path()).unwrap();
+        let processed = ProcessedStructure::from_raw(raw).unwrap();
+        let via_processed = extract_f64_backbone(&processed).unwrap();
+        let via_direct = load_pdb_f64(f.path()).unwrap();
+
+        assert_eq!(via_processed.bb.len(), 2, "{label}: processed bb len");
+        assert_phi_psi_omega_masks_match(&via_processed, &via_direct, label);
+        assert_eq!(via_processed.bb[0].psi, None, "{label}: psi[0] severed");
+        assert_eq!(via_processed.bb[1].phi, None, "{label}: phi[1] severed");
+        assert_eq!(via_processed.bb[1].omega, None, "{label}: omega[1] severed");
+    }
+
+    // Positive control: rescued protein HETATM (MSE) remains in backbone and stays connected.
+    let pdb_mse = "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000  1.00  0.00           C
+ATOM      3  C   ALA A   1       0.000   0.000   0.000  1.00  0.00           C
+ATOM      4  O   ALA A   1      -1.000   0.000   0.000  1.00  0.00           O
+HETATM    5  N   MSE A   2       1.000   0.000   0.000  1.00  0.00           N
+HETATM    6  CA  MSE A   2       1.000   0.000   1.000  1.00  0.00           C
+HETATM    7  C   MSE A   2       1.000   1.000   1.000  1.00  0.00           C
+HETATM    8  O   MSE A   2       2.000   1.000   1.000  1.00  0.00           O
+ATOM      9  N   ALA A   3       0.000   1.000   1.000  1.00  0.00           N
+ATOM     10  CA  ALA A   3       0.000   0.000   1.000  1.00  0.00           C
+ATOM     11  C   ALA A   3       0.000   0.000   0.000  1.00  0.00           C
+ATOM     12  O   ALA A   3       0.000  -1.000   0.000  1.00  0.00           O
+END
+";
+    let mut f_mse = NamedTempFile::new().unwrap();
+    f_mse.write_all(pdb_mse.as_bytes()).unwrap();
+    let (raw_mse, _) = proxide_io::formats::pdb::parse_pdb_file(f_mse.path()).unwrap();
+    let processed_mse = ProcessedStructure::from_raw(raw_mse).unwrap();
+    let via_processed_mse = extract_f64_backbone(&processed_mse).unwrap();
+    let via_direct_mse = load_pdb_f64(f_mse.path()).unwrap();
+    assert_eq!(via_processed_mse.bb.len(), 3);
+    assert_phi_psi_omega_masks_match(&via_processed_mse, &via_direct_mse, "protein HETATM MSE");
+    assert!(via_processed_mse.bb[0].psi.is_some());
+    assert!(via_processed_mse.bb[1].phi.is_some());
+    assert!(via_processed_mse.bb[1].psi.is_some());
+    assert!(via_processed_mse.bb[1].omega.is_some());
+    assert!(via_processed_mse.bb[2].phi.is_some());
+    assert!(via_processed_mse.bb[2].omega.is_some());
+}
+
+#[test]
+fn pqr_ter_severs_dihedrals_in_extract_f64_backbone() {
+    let pqr_content = "\
+ATOM      1  N   ALA A   1       0.000   1.000  -1.000  -0.40  1.80
+ATOM      2  CA  ALA A   1       0.000   1.000   0.000   0.10  1.70
+ATOM      3  C   ALA A   1       0.000   0.000   0.000   0.50  1.70
+ATOM      4  O   ALA A   1      -1.000   0.000   0.000  -0.50  1.50
+TER
+ATOM      5  N   ALA A   2       1.000   0.000   0.000  -0.40  1.80
+ATOM      6  CA  ALA A   2       1.000   0.000   1.000   0.10  1.70
+ATOM      7  C   ALA A   2       1.000   1.000   1.000   0.50  1.70
+ATOM      8  O   ALA A   2       2.000   1.000   1.000  -0.50  1.50
+END
+";
+    let raw =
+        proxide_io::formats::pqr::parse_pqr_reader(std::io::Cursor::new(pqr_content)).unwrap();
+    let processed = ProcessedStructure::from_raw(raw).unwrap();
+    assert_eq!(processed.ter_positions, vec![1]);
+    let backbone = extract_f64_backbone(&processed).unwrap();
+    assert_eq!(backbone.bb[0].psi, None);
+    assert_eq!(backbone.bb[1].phi, None);
+    assert_eq!(backbone.bb[1].omega, None);
+}

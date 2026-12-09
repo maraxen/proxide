@@ -43,28 +43,29 @@ pub fn parse_pdb_from_reader<R: BufRead>(
     let mut model_ids: Vec<usize> = Vec::with_capacity(records.len());
 
     for rec in records {
-        if rec.ter_before && raw_data.num_atoms > 0 {
-            raw_data.ter_atom_indices.push(raw_data.num_atoms);
-        }
+        let ter_before = rec.ter_before && raw_data.num_atoms > 0;
         model_ids.push(rec.model);
-        raw_data.add_atom(AtomRecord {
-            serial: rec.serial,
-            atom_name: rec.atom_name,
-            alt_loc: rec.alt_loc,
-            res_name: rec.res_name,
-            chain_id: rec.chain_id,
-            res_seq: rec.res_seq,
-            i_code: rec.i_code,
-            x: rec.x,
-            y: rec.y,
-            z: rec.z,
-            occupancy: rec.occupancy,
-            temp_factor: rec.temp_factor,
-            element: rec.element,
-            charge: rec.charge,
-            radius: rec.radius,
-            is_hetatm: rec.is_hetatm,
-        });
+        raw_data.add_atom_with_ter(
+            AtomRecord {
+                serial: rec.serial,
+                atom_name: rec.atom_name,
+                alt_loc: rec.alt_loc,
+                res_name: rec.res_name,
+                chain_id: rec.chain_id,
+                res_seq: rec.res_seq,
+                i_code: rec.i_code,
+                x: rec.x,
+                y: rec.y,
+                z: rec.z,
+                occupancy: rec.occupancy,
+                temp_factor: rec.temp_factor,
+                element: rec.element,
+                charge: rec.charge,
+                radius: rec.radius,
+                is_hetatm: rec.is_hetatm,
+            },
+            ter_before,
+        );
     }
 
     if raw_data.num_atoms == 0 {
@@ -288,7 +289,7 @@ ATOM      3  N   ALA B   1      10.000   0.000   0.000  1.00  0.00           N";
         assert_eq!(raw_data.chain_ids[1], "B");
         assert_eq!(raw_data.res_ids[0], 1);
         assert_eq!(raw_data.res_ids[1], 1);
-        assert_eq!(raw_data.ter_atom_indices, vec![1]);
+        assert_eq!(raw_data.ter_before, vec![false, true]);
 
         let processed = proxide_core::processing::ProcessedStructure::from_raw(raw_data).unwrap();
         assert_eq!(processed.ter_positions, vec![1]);
@@ -307,7 +308,10 @@ ATOM      7  CA  ALA A   3       5.458   2.000   0.000  1.00  0.00           C
 END
 ";
         let (raw_data, _) = parse_pdb_from_reader(pdb_content.as_bytes()).unwrap();
-        assert_eq!(raw_data.ter_atom_indices, vec![4]);
+        assert_eq!(
+            raw_data.ter_before,
+            vec![false, false, false, false, true, false]
+        );
         let processed = proxide_core::processing::ProcessedStructure::from_raw(raw_data).unwrap();
         assert_eq!(processed.num_residues, 3);
         assert_eq!(processed.ter_positions, vec![2]);

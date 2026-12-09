@@ -220,6 +220,12 @@ pub struct PdbAtomRecord {
     /// True when an explicit `TER` record occurred between the preceding atom
     /// and this atom, including across a `MODEL`/`ENDMDL` boundary (debt #3215).
     /// A `TER` before the file's first atom marks nothing.
+    ///
+    /// Contract (debt #3228 item 6): `ter_before` tracks explicit `TER` records
+    /// only. `MODEL`/`ENDMDL` boundaries without an explicit `TER` leave
+    /// `ter_before == false` (pinned by `model_boundary_without_ter_marks_nothing`);
+    /// model separation is tracked separately via `PdbAtomRecord::model` /
+    /// `model_ids`.
     pub ter_before: bool,
 }
 
@@ -627,6 +633,8 @@ pub fn parse_pdb_records<R: BufRead>(mut reader: R) -> Result<Vec<PdbAtomRecord>
                 records.push(rec);
             }
             "MODEL" => {
+                // Model boundaries without an explicit TER intentionally do not set
+                // `pending_ter`; model identity is carried on `rec.model` / `model_ids`.
                 current_model = parse_model_number(line_bytes, line_no)?;
             }
             "TER" => {
@@ -636,6 +644,9 @@ pub fn parse_pdb_records<R: BufRead>(mut reader: R) -> Result<Vec<PdbAtomRecord>
             }
             "ENDMDL" | "ANISOU" => {
                 // Explicitly ignored, matching pdb.rs's existing behaviour.
+                // Note: `pending_ter` is preserved across `ENDMDL` so a trailing
+                // `TER` before `ENDMDL` still marks the next model's first atom
+                // when models are concatenated (see `ter_before_endmdl_marks_first_atom_of_next_model`).
             }
             _ => {
                 // Any other record (REMARK, HEADER, CRYST1, AUTHOR, ...):

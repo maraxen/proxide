@@ -73,11 +73,13 @@ pub struct RawAtomData {
     /// for every other producer, including parm7, whose flag is a heuristic.
     pub hetero_from_records: bool,
 
-    /// Atom indices (0-based into `atom_names` / `res_ids`) immediately
-    /// preceded by an explicit PDB `TER` record (debt #3215). Empty for mmCIF
-    /// and HDF5, which have no `TER` records, and for PQR, whose parser skips
-    /// them, so a `TER` in a PQR file does not sever dihedrals.
-    pub ter_atom_indices: Vec<usize>,
+    /// Per-atom flag (`ter_before.len() == num_atoms`) that is `true` when an
+    /// explicit `TER` record preceded this atom in the source file (including
+    /// across a `MODEL`/`ENDMDL` boundary when `TER` preceded `ENDMDL`, debt
+    /// #3215 / #3228). `MODEL`/`ENDMDL` boundaries without an explicit `TER`
+    /// leave `ter_before == false` (model separation is tracked by `model_ids`).
+    /// Populated by PDB and PQR parsers; `false` for mmCIF, parm7, and HDF5.
+    pub ter_before: Vec<bool>,
 }
 
 impl RawAtomData {
@@ -102,7 +104,7 @@ impl RawAtomData {
             num_atoms: 0,
             is_hetatm: Vec::new(),
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: Vec::new(),
         }
     }
 
@@ -127,12 +129,17 @@ impl RawAtomData {
             num_atoms: 0,
             is_hetatm: Vec::with_capacity(capacity),
             hetero_from_records: false,
-            ter_atom_indices: Vec::new(),
+            ter_before: Vec::with_capacity(capacity),
         }
     }
 
-    /// Add an atom to the structure
+    /// Add an atom to the structure with `ter_before = false`.
     pub fn add_atom(&mut self, atom: AtomRecord) {
+        self.add_atom_with_ter(atom, false);
+    }
+
+    /// Add an atom to the structure with an explicit `ter_before` flag.
+    pub fn add_atom_with_ter(&mut self, atom: AtomRecord, ter_before: bool) {
         self.coords.push(atom.x);
         self.coords.push(atom.y);
         self.coords.push(atom.z);
@@ -147,6 +154,7 @@ impl RawAtomData {
         self.b_factors.push(atom.temp_factor);
         self.occupancy.push(atom.occupancy);
         self.is_hetatm.push(atom.is_hetatm);
+        self.ter_before.push(ter_before);
 
         // Handle optional fields
         if let Some(charge) = atom.charge {
@@ -162,6 +170,86 @@ impl RawAtomData {
         }
 
         self.num_atoms += 1;
+    }
+
+    /// Copy atom `src_idx` from `src` into `self` with an explicit `ter_before` flag.
+    ///
+    /// Copies all per-atom fields and any non-empty optional physics vectors,
+    /// zero-padding when an optional vector is shorter than `src.num_atoms`.
+    pub fn push_atom_from(&mut self, src: &RawAtomData, src_idx: usize, ter_before: bool) {
+        let cap_hint = self.coords.capacity() / 3;
+        self.coords
+            .extend_from_slice(&src.coords[src_idx * 3..src_idx * 3 + 3]);
+        self.atom_names.push(src.atom_names[src_idx].clone());
+        self.elements.push(src.elements[src_idx].clone());
+        self.serial_numbers.push(src.serial_numbers[src_idx]);
+        self.alt_locs.push(src.alt_locs[src_idx]);
+        self.res_names.push(src.res_names[src_idx].clone());
+        self.res_ids.push(src.res_ids[src_idx]);
+        self.insertion_codes.push(src.insertion_codes[src_idx]);
+        self.chain_ids.push(src.chain_ids[src_idx].clone());
+        self.b_factors.push(src.b_factors[src_idx]);
+        self.occupancy.push(src.occupancy[src_idx]);
+        self.is_hetatm.push(src.is_hetatm[src_idx]);
+        self.ter_before.push(ter_before);
+
+        if let Some(ref c) = src.charges {
+            if !c.is_empty() {
+                self.charges
+                    .get_or_insert_with(|| Vec::with_capacity(cap_hint))
+                    .push(c.get(src_idx).copied().unwrap_or(0.0));
+            }
+        }
+        if let Some(ref r) = src.radii {
+            if !r.is_empty() {
+                self.radii
+                    .get_or_insert_with(|| Vec::with_capacity(cap_hint))
+                    .push(r.get(src_idx).copied().unwrap_or(0.0));
+            }
+        }
+        if let Some(ref s) = src.sigmas {
+            if !s.is_empty() {
+                self.sigmas
+                    .get_or_insert_with(|| Vec::with_capacity(cap_hint))
+                    .push(s.get(src_idx).copied().unwrap_or(0.0));
+            }
+        }
+        if let Some(ref e) = src.epsilons {
+            if !e.is_empty() {
+                self.epsilons
+                    .get_or_insert_with(|| Vec::with_capacity(cap_hint))
+                    .push(e.get(src_idx).copied().unwrap_or(0.0));
+            }
+        }
+
+        self.num_atoms += 1;
+    }
+
+    /// Return a filtered copy keeping only atoms where `predicate(atom_idx)` is `true`,
+    /// preserving `hetero_from_records` and propagating `ter_before` across dropped atoms.
+    pub fn filter_atoms<F>(&self, predicate: F) -> RawAtomData
+    where
+        F: FnMut(usize) -> bool,
+    {
+        let keep_mask: Vec<bool> = (0..self.num_atoms).map(predicate).collect();
+        let kept_count = keep_mask.iter().filter(|&&k| k).count();
+        let mut filtered = RawAtomData::with_capacity(kept_count);
+        filtered.hetero_from_records = self.hetero_from_records;
+
+        let mut pending_ter = false;
+        for (i, &keep) in keep_mask.iter().enumerate() {
+            if self.ter_before.get(i).copied().unwrap_or(false) {
+                pending_ter = true;
+            }
+            if !keep {
+                continue;
+            }
+            let ter = pending_ter && filtered.num_atoms > 0;
+            pending_ter = false;
+            filtered.push_atom_from(self, i, ter);
+        }
+
+        filtered
     }
 }
 

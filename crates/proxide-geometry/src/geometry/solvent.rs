@@ -36,107 +36,15 @@ pub fn is_ion(res_name: &str) -> bool {
 /// Remove solvent atoms from RawAtomData
 /// Returns a new RawAtomData with solvent atoms removed.
 pub fn remove_solvent(raw: &RawAtomData) -> RawAtomData {
-    let mut filtered = RawAtomData::new();
-    filtered.hetero_from_records = raw.hetero_from_records;
-    let mut pending_ter = false;
-
-    for i in 0..raw.num_atoms {
-        if raw.ter_atom_indices.contains(&i) {
-            pending_ter = true;
-        }
-        if !is_solvent(&raw.res_names[i]) {
-            if pending_ter && filtered.num_atoms > 0 {
-                filtered.ter_atom_indices.push(filtered.num_atoms);
-            }
-            pending_ter = false;
-            // Copy atom data
-            filtered.coords.push(raw.coords[i * 3]);
-            filtered.coords.push(raw.coords[i * 3 + 1]);
-            filtered.coords.push(raw.coords[i * 3 + 2]);
-            filtered.atom_names.push(raw.atom_names[i].clone());
-            filtered.elements.push(raw.elements[i].clone());
-            filtered.serial_numbers.push(raw.serial_numbers[i]);
-            filtered.alt_locs.push(raw.alt_locs[i]);
-            filtered.res_names.push(raw.res_names[i].clone());
-            filtered.res_ids.push(raw.res_ids[i]);
-            filtered.insertion_codes.push(raw.insertion_codes[i]);
-            filtered.chain_ids.push(raw.chain_ids[i].clone());
-            filtered.b_factors.push(raw.b_factors[i]);
-            filtered.occupancy.push(raw.occupancy[i]);
-            filtered.is_hetatm.push(raw.is_hetatm[i]);
-
-            // Copy optional fields if present
-            if let Some(ref charges) = raw.charges {
-                if i < charges.len() {
-                    filtered
-                        .charges
-                        .get_or_insert_with(Vec::new)
-                        .push(charges[i]);
-                }
-            }
-            if let Some(ref radii) = raw.radii {
-                if i < radii.len() {
-                    filtered.radii.get_or_insert_with(Vec::new).push(radii[i]);
-                }
-            }
-            if let Some(ref sigmas) = raw.sigmas {
-                if i < sigmas.len() {
-                    filtered.sigmas.get_or_insert_with(Vec::new).push(sigmas[i]);
-                }
-            }
-            if let Some(ref epsilons) = raw.epsilons {
-                if i < epsilons.len() {
-                    filtered
-                        .epsilons
-                        .get_or_insert_with(Vec::new)
-                        .push(epsilons[i]);
-                }
-            }
-
-            filtered.num_atoms += 1;
-        }
-    }
-
-    filtered
+    raw.filter_atoms(|i| !is_solvent(&raw.res_names[i]))
 }
 
 /// Remove both solvent and ion atoms from RawAtomData
 pub fn remove_solvent_and_ions(raw: &RawAtomData) -> RawAtomData {
-    let mut filtered = RawAtomData::new();
-    filtered.hetero_from_records = raw.hetero_from_records;
-    let mut pending_ter = false;
-
-    for i in 0..raw.num_atoms {
-        if raw.ter_atom_indices.contains(&i) {
-            pending_ter = true;
-        }
+    raw.filter_atoms(|i| {
         let res_name = &raw.res_names[i];
-        if !is_solvent(res_name) && !is_ion(res_name) {
-            if pending_ter && filtered.num_atoms > 0 {
-                filtered.ter_atom_indices.push(filtered.num_atoms);
-            }
-            pending_ter = false;
-            // Copy atom data (same as above)
-            filtered.coords.push(raw.coords[i * 3]);
-            filtered.coords.push(raw.coords[i * 3 + 1]);
-            filtered.coords.push(raw.coords[i * 3 + 2]);
-            filtered.atom_names.push(raw.atom_names[i].clone());
-            filtered.elements.push(raw.elements[i].clone());
-            filtered.serial_numbers.push(raw.serial_numbers[i]);
-            filtered.alt_locs.push(raw.alt_locs[i]);
-            filtered.res_names.push(raw.res_names[i].clone());
-            filtered.res_ids.push(raw.res_ids[i]);
-            filtered.insertion_codes.push(raw.insertion_codes[i]);
-            filtered.chain_ids.push(raw.chain_ids[i].clone());
-            filtered.b_factors.push(raw.b_factors[i]);
-            filtered.occupancy.push(raw.occupancy[i]);
-            filtered.is_hetatm.push(raw.is_hetatm[i]);
-
-            filtered.num_atoms += 1;
-        }
-    }
-
-    filtered
+        !is_solvent(res_name) && !is_ion(res_name)
+    })
 }
 
 /// Get solvent atom indices from a ProcessedStructure
@@ -221,5 +129,43 @@ mod tests {
 
         assert_eq!(filtered.num_atoms, 1);
         assert_eq!(filtered.res_names[0], "ALA");
+        assert_eq!(filtered.ter_before, vec![false]);
+    }
+
+    #[test]
+    fn test_solvent_and_ion_filters_propagate_ter_before() {
+        let mut raw = RawAtomData::new();
+        let mk = |serial: i32, name: &str, res_name: &str, res_seq: i32, het: bool| AtomRecord {
+            serial,
+            atom_name: name.to_string(),
+            alt_loc: ' ',
+            res_name: res_name.to_string(),
+            chain_id: "A".to_string(),
+            res_seq,
+            i_code: ' ',
+            x: serial as f32,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: name.chars().next().unwrap().to_string(),
+            charge: Some(0.1 * serial as f32),
+            radius: None,
+            is_hetatm: het,
+        };
+        raw.add_atom(mk(1, "CA", "ALA", 1, false));
+        raw.add_atom_with_ter(mk(2, "O", "HOH", 100, true), true);
+        raw.add_atom(mk(3, "NA", "NA", 101, true));
+        raw.add_atom(mk(4, "CA", "GLY", 2, false));
+
+        let no_solv = remove_solvent(&raw);
+        assert_eq!(no_solv.res_names, vec!["ALA", "NA", "GLY"]);
+        assert_eq!(no_solv.ter_before, vec![false, true, false]);
+        assert_eq!(no_solv.charges.as_deref(), Some(&[0.1, 0.3, 0.4][..]));
+
+        let no_solv_ions = remove_solvent_and_ions(&raw);
+        assert_eq!(no_solv_ions.res_names, vec!["ALA", "GLY"]);
+        assert_eq!(no_solv_ions.ter_before, vec![false, true]);
+        assert_eq!(no_solv_ions.charges.as_deref(), Some(&[0.1, 0.4][..]));
     }
 }

@@ -201,7 +201,7 @@ pub fn mdcath_to_raw_atom_data(metadata: &MdcathDomain, frame: &MdcathFrame) -> 
         num_atoms,
         is_hetatm: vec![false; num_atoms],
         hetero_from_records: false,
-        ter_atom_indices: Vec::new(),
+        ter_before: vec![false; num_atoms],
     }
 }
 

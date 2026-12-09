@@ -22,61 +22,7 @@ pub fn split_by_model(raw: &RawAtomData, model_ids: &[usize]) -> Vec<RawAtomData
     // Create a RawAtomData for each model
     unique_models
         .iter()
-        .map(|&target_model| {
-            let mut model_data = RawAtomData::new();
-            // Splitting keeps every atom's record type, so the flag's provenance carries over.
-            model_data.hetero_from_records = raw.hetero_from_records;
-
-            for i in 0..raw.num_atoms {
-                if model_ids[i] == target_model {
-                    if raw.ter_atom_indices.contains(&i) && model_data.num_atoms > 0 {
-                        model_data.ter_atom_indices.push(model_data.num_atoms);
-                    }
-                    // Copy atom data
-                    model_data.coords.push(raw.coords[i * 3]);
-                    model_data.coords.push(raw.coords[i * 3 + 1]);
-                    model_data.coords.push(raw.coords[i * 3 + 2]);
-                    model_data.atom_names.push(raw.atom_names[i].clone());
-                    model_data.elements.push(raw.elements[i].clone());
-                    model_data.serial_numbers.push(raw.serial_numbers[i]);
-                    model_data.alt_locs.push(raw.alt_locs[i]);
-                    model_data.res_names.push(raw.res_names[i].clone());
-                    model_data.res_ids.push(raw.res_ids[i]);
-                    model_data.insertion_codes.push(raw.insertion_codes[i]);
-                    model_data.chain_ids.push(raw.chain_ids[i].clone());
-                    model_data.b_factors.push(raw.b_factors[i]);
-                    model_data.occupancy.push(raw.occupancy[i]);
-                    model_data.is_hetatm.push(raw.is_hetatm[i]);
-
-                    // Copy optional fields if present
-                    if let Some(ref charges) = raw.charges {
-                        model_data
-                            .charges
-                            .get_or_insert_with(Vec::new)
-                            .push(charges[i]);
-                    }
-                    if let Some(ref radii) = raw.radii {
-                        model_data.radii.get_or_insert_with(Vec::new).push(radii[i]);
-                    }
-                    if let Some(ref sigmas) = raw.sigmas {
-                        model_data
-                            .sigmas
-                            .get_or_insert_with(Vec::new)
-                            .push(sigmas[i]);
-                    }
-                    if let Some(ref epsilons) = raw.epsilons {
-                        model_data
-                            .epsilons
-                            .get_or_insert_with(Vec::new)
-                            .push(epsilons[i]);
-                    }
-
-                    model_data.num_atoms += 1;
-                }
-            }
-
-            model_data
-        })
+        .map(|&target_model| raw.filter_atoms(|i| model_ids[i] == target_model))
         .collect()
 }
 
@@ -87,55 +33,7 @@ pub fn filter_models(raw: &RawAtomData, model_ids: &[usize], keep_models: &[usiz
         return raw.clone();
     }
 
-    let mut filtered = RawAtomData::new();
-    filtered.hetero_from_records = raw.hetero_from_records;
-
-    for i in 0..raw.num_atoms {
-        if keep_models.contains(&model_ids[i]) {
-            if raw.ter_atom_indices.contains(&i) && filtered.num_atoms > 0 {
-                filtered.ter_atom_indices.push(filtered.num_atoms);
-            }
-            // Copy atom data
-            filtered.coords.push(raw.coords[i * 3]);
-            filtered.coords.push(raw.coords[i * 3 + 1]);
-            filtered.coords.push(raw.coords[i * 3 + 2]);
-            filtered.atom_names.push(raw.atom_names[i].clone());
-            filtered.elements.push(raw.elements[i].clone());
-            filtered.serial_numbers.push(raw.serial_numbers[i]);
-            filtered.alt_locs.push(raw.alt_locs[i]);
-            filtered.res_names.push(raw.res_names[i].clone());
-            filtered.res_ids.push(raw.res_ids[i]);
-            filtered.insertion_codes.push(raw.insertion_codes[i]);
-            filtered.chain_ids.push(raw.chain_ids[i].clone());
-            filtered.b_factors.push(raw.b_factors[i]);
-            filtered.occupancy.push(raw.occupancy[i]);
-            filtered.is_hetatm.push(raw.is_hetatm[i]);
-
-            // Copy optional fields if present
-            if let Some(ref charges) = raw.charges {
-                filtered
-                    .charges
-                    .get_or_insert_with(Vec::new)
-                    .push(charges[i]);
-            }
-            if let Some(ref radii) = raw.radii {
-                filtered.radii.get_or_insert_with(Vec::new).push(radii[i]);
-            }
-            if let Some(ref sigmas) = raw.sigmas {
-                filtered.sigmas.get_or_insert_with(Vec::new).push(sigmas[i]);
-            }
-            if let Some(ref epsilons) = raw.epsilons {
-                filtered
-                    .epsilons
-                    .get_or_insert_with(Vec::new)
-                    .push(epsilons[i]);
-            }
-
-            filtered.num_atoms += 1;
-        }
-    }
-
-    filtered
+    raw.filter_atoms(|i| keep_models.contains(&model_ids[i]))
 }
 
 #[cfg(test)]
@@ -214,5 +112,26 @@ mod tests {
 
         // Should only keep atoms from models 1 and 3
         assert_eq!(filtered.num_atoms, 3);
+    }
+
+    #[test]
+    fn test_split_and_filter_models_preserve_and_propagate_ter_before() {
+        let mut raw = RawAtomData::new();
+        raw.add_atom(create_atom(1, 1));
+        raw.add_atom_with_ter(create_atom(2, 1), true);
+        // Trailing TER at end of model 1 marks atom 3 (first of model 2)
+        raw.add_atom_with_ter(create_atom(3, 2), true);
+        raw.add_atom(create_atom(4, 3));
+
+        let model_ids = vec![1, 1, 2, 3];
+        let models = split_by_model(&raw, &model_ids);
+        assert_eq!(models[0].ter_before, vec![false, true]);
+        // Model 2 alone has no preceding atom, so its first atom has ter_before = false
+        assert_eq!(models[1].ter_before, vec![false]);
+        assert_eq!(models[2].ter_before, vec![false]);
+
+        // Filtering out model 2 propagates the TER between model 1 and model 3
+        let filtered = filter_models(&raw, &model_ids, &[1, 3]);
+        assert_eq!(filtered.ter_before, vec![false, true, true]);
     }
 }
