@@ -1271,8 +1271,10 @@ mod tests {
         assert_eq!(rebuilt.residue_info.len(), 3);
         for res in &rebuilt.residue_info {
             assert_eq!(res.num_atoms, 2);
-            for idx in res.start_atom..(res.start_atom + res.num_atoms) {
-                assert_eq!(rebuilt.raw_atoms.insertion_codes[idx], res.insertion_code);
+            for &icode in
+                &rebuilt.raw_atoms.insertion_codes[res.start_atom..(res.start_atom + res.num_atoms)]
+            {
+                assert_eq!(icode, res.insertion_code);
             }
         }
         assert_eq!(rebuilt_bonds, vec![[0, 1], [2, 3], [4, 5]]);
