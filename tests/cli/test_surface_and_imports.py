@@ -30,10 +30,6 @@ CLI_EXPERIMENTAL_COMMANDS = frozenset({"parameterize", "charges", "version"})
 )
 def test_import_does_not_load_cisternal_fastmcp_or_jax(module_name: str) -> None:
   env = dict(os.environ)
-  src_path = str(REPO_ROOT / "src")
-  env["PYTHONPATH"] = (
-    f"{src_path}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
-  )
   code = (
     f"import importlib, sys; importlib.import_module({module_name!r}); "
     "bad = [m for m in ('cisternal', 'fastmcp', 'jax') if m in sys.modules]; "
@@ -129,3 +125,15 @@ def test_mcp_fails_loudly_without_python_313_or_cisternal(monkeypatch: pytest.Mo
   finally:
     sys.modules.pop("proxide.mcp", None)
     proxide.__dict__.pop("mcp", None)
+
+
+def test_python_m_cli_main_version_has_no_runtime_warning() -> None:
+  proc = subprocess.run(
+    [sys.executable, "-m", "proxide.cli.main", "version"],
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  assert proc.returncode == 0, proc.stderr or proc.stdout
+  assert "RuntimeWarning" not in proc.stderr
+  assert "Proxide" in proc.stdout

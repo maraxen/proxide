@@ -50,7 +50,7 @@ def _exit_with_error(exc: Exception, *, operation: str, json_output: bool, label
     sys.stderr.write(json.dumps({"error": io_err.to_dict()}) + "\n")
     sys.stderr.flush()
   else:
-    console.print(f"[red]{label}: {io_err}[/red]")
+    console.print(f"{label}: {io_err}", style="red", markup=False)
   raise typer.Exit(1) from exc
 
 

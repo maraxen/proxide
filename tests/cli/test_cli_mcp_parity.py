@@ -210,10 +210,6 @@ def test_real_mcp_stdio_json_parity(
   from fastmcp.client.transports import StdioTransport
 
   env = dict(os.environ)
-  src_path = str(REPO_ROOT / "src")
-  env["PYTHONPATH"] = (
-    f"{src_path}{os.pathsep}{env['PYTHONPATH']}" if env.get("PYTHONPATH") else src_path
-  )
   env["PROXIDE_RCSB_BASE_URL"] = local_rcsb_server
 
   transport = StdioTransport(

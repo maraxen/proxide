@@ -233,7 +233,8 @@ def classify_io_error(
 
   message = str(exc) or type(exc).__name__
   full_text = _full_error_text(exc)
-  lower = full_text.lower()
+  heuristic_text = full_text.replace(path, "") if path else full_text
+  lower = heuristic_text.lower()
 
   if CODE_MALFORMED_RECORD in full_text:
     return MalformedRecordError(message, details=details)

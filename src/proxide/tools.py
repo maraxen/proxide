@@ -235,6 +235,31 @@ def fetch(
   return result
 
 
+def _validate_output_path(output_path: str, *, operation: str) -> Path:
+  if not isinstance(output_path, str) or not output_path.strip():
+    raise InvalidIOArgumentError(
+      "output_path must be a non-empty file path.",
+      details={"operation": operation, "output_path": output_path},
+    )
+  if output_path.endswith(("/", "\\")):
+    raise InvalidIOArgumentError(
+      f"output_path must be a file path, not a directory path: {output_path}",
+      details={"operation": operation, "output_path": output_path},
+    )
+  out_path = Path(output_path)
+  if not out_path.name or out_path.name in (".", ".."):
+    raise InvalidIOArgumentError(
+      f"output_path must name a target file: {output_path}",
+      details={"operation": operation, "output_path": output_path},
+    )
+  if out_path.exists() and out_path.is_dir():
+    raise InvalidIOArgumentError(
+      f"output_path exists and is a directory: {output_path}",
+      details={"operation": operation, "output_path": output_path},
+    )
+  return out_path
+
+
 def convert(
   input_path: str,
   output_path: str,
@@ -245,10 +270,21 @@ def convert(
 ) -> dict[str, Any]:
   """Convert a structure or stream a trajectory between supported formats."""
   in_path = _validate_existing_file(input_path, operation="convert")
-  out_path = Path(output_path)
+  out_path = _validate_output_path(output_path, operation="convert")
 
   is_traj_in = in_path.suffix.lower() in _TRAJECTORY_EXTENSIONS
   is_traj_out = out_path.suffix.lower() in _TRAJECTORY_EXTENSIONS
+
+  if is_traj_in != is_traj_out:
+    raise UnsupportedFormatError(
+      f"Cannot convert between trajectory ({in_path.suffix or '(none)'}) "
+      f"and structure ({out_path.suffix or '(none)'}) formats.",
+      details={
+        "operation": "convert",
+        "input_path": str(in_path),
+        "output_path": str(out_path),
+      },
+    )
 
   if is_traj_in and is_traj_out:
     if out_path.suffix.lower() != ".dcd":
