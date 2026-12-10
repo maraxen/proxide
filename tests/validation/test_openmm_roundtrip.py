@@ -13,24 +13,20 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-# Check if OpenMM is available
-try:
-    import openmm
-    from openmm import LangevinMiddleIntegrator
-    from openmm import unit as u
-    from openmm.app import Simulation
-
-    OPENMM_AVAILABLE = True
-except ImportError:
-    OPENMM_AVAILABLE = False
+from tests._optional import requires_optional
 
 
-@pytest.mark.skipif(not OPENMM_AVAILABLE, reason="OpenMM not installed")
+@requires_optional("openmm", extra="openmm")
 class TestOpenMMRoundTrip:
     """End-to-end tests for OpenMM export and simulation."""
 
     def test_small_system_energy_minimization(self) -> None:
         """Test creating an OpenMM system from a small molecule and running minimization."""
+        import openmm
+        from openmm import LangevinMiddleIntegrator
+        from openmm import unit as u
+        from openmm.app import Simulation
+
         from proxide.core.atomic_system import AtomicSystem
 
         # Create a simple 3-atom water-like system
@@ -122,6 +118,9 @@ class TestOpenMMRoundTrip:
 
     def test_with_torsions(self) -> None:
         """Test system with proper dihedrals (torsions)."""
+        import openmm
+        from openmm import unit as u
+
         from proxide.core.atomic_system import AtomicSystem
 
         # Create a simple 4-atom chain: C-C-C-C (butane-like)
@@ -195,6 +194,9 @@ class TestOpenMMRoundTrip:
 
     def test_multi_term_torsions(self) -> None:
         """Test system with multi-term torsions."""
+        import openmm
+        from openmm import unit as u
+
         from proxide.core.atomic_system import AtomicSystem
 
         # Create a simple 4-atom chain: C-C-C-C

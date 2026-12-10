@@ -4,18 +4,13 @@ import numpy as np
 import pytest
 
 from proxide.core.atomic_system import AtomicSystem
-
-try:
-    from openmm import NonbondedForce
-    from openmm import unit as u
-    OPENMM_AVAILABLE = True
-except ImportError:
-    OPENMM_AVAILABLE = False
+from tests._optional import requires_optional
 
 
-@pytest.mark.skipif(not OPENMM_AVAILABLE, reason="OpenMM not installed")
+@requires_optional("openmm", extra="openmm")
 def test_openmm_exclusions_and_scaling():
     """Test verification of 1-3 and 1-4 exclusions/scaling in OpenMM export."""
+    from openmm import NonbondedForce
     
     # 4 atoms: 0-1-2-3
     n_atoms = 4
@@ -125,11 +120,12 @@ def test_openmm_projector_registry_points_at_project_to_openmm_system():
     assert projector._PROJECTORS["openmm"] is projector.project_to_openmm_system
 
 
-@pytest.mark.skipif(not OPENMM_AVAILABLE, reason="OpenMM not installed")
+@requires_optional("openmm", extra="openmm")
 def test_protein_openmm_masses_follow_its_elements_not_carbon():
     """Review #8: Protein.to_openmm_system built an EMPTY topology, so the
     projector gave every atom carbon's 12.011 amu. Masses must follow the
     Protein's own elements; a system without elements must raise."""
+    from openmm import unit as u
     from openmm.app import Element
 
     from proxide import CoordFormat, OutputSpec, parse_structure

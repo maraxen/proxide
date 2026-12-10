@@ -5,14 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from proxide.errors import ProxideError
+
 if TYPE_CHECKING:
   from proxide.core.containers import ProteinStream
 
 # --- Exception Hierarchy ---
-
-
-class ProxideError(Exception):
-  """Base class for all Proxide exceptions."""
 
 
 class ParsingError(ProxideError):

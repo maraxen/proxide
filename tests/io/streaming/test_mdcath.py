@@ -1,9 +1,10 @@
 import pathlib
 
 import numpy as np
-import pytest
 
-h5py = pytest.importorskip("h5py")
+from tests._optional import require_optional
+
+h5py = require_optional("h5py", extra="trajectories")
 
 from proxide.io.parsing.mappings import residue_names_to_aatype
 from proxide.io.parsing.structures import ProcessedStructure

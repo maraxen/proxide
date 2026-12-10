@@ -9,17 +9,9 @@ import numpy as np
 import pytest
 
 from proxide import _proxider
-
-try:
-    import openmm
-    from openmm import app, unit
-    OPENMM_AVAILABLE = True
-except ImportError:
-    OPENMM_AVAILABLE = False
-
 from proxide._proxider import CoordFormat, ErrorMode
-
 from proxide.io.parsing.backend import OutputSpec, parse_structure
+from tests._optional import requires_optional
 
 TEST_DATA_DIR = Path("tests/data")
 
@@ -34,6 +26,9 @@ def get_forcefield_path(name):
 
 def relax_structure(protein, tolerance_kjmol=100.0):
     """Helper to run OpenMM minimization and check energy decrease."""
+    import openmm
+    from openmm import app, unit
+
     if protein.num_protein_atoms == 0:
         return False, "No protein atoms"
         
@@ -96,7 +91,7 @@ def relax_structure(protein, tolerance_kjmol=100.0):
          
     return True, None
 
-@pytest.mark.skipif(not OPENMM_AVAILABLE, reason="OpenMM not installed")
+@requires_optional("openmm", extra="openmm")
 @pytest.mark.parametrize("pdb_file", [
     # "1crn.pdb", 
     "5awl.pdb",

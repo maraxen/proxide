@@ -80,7 +80,7 @@ jobs:
         # what already exists at build time.
         run: python scripts/fetch_amber_assets.py
       - name: Install locked dependencies and proxide wheel
-        run: uv sync --locked --no-dev --no-editable --extra dev --extra openmm --python '${{ matrix.python-version }}'
+        run: uv sync --locked --no-dev --no-editable --extra dev --extra openmm --extra molecules --extra trajectories --python '${{ matrix.python-version }}'
       - name: Verify GAFF2 rules load from the installed package
         # Fail-loud smoke gate for debt #1896: confirms a DEF fetched into the
         # tree round-trips through a non-editable build and loads via the same
@@ -88,9 +88,13 @@ jobs:
         # wheels do not carry this GPL file; publish.yml's smoke jobs assert that.
         run: uv run --no-sync python -c "from proxide.chem.gaff2 import load_gaff2_rules; r, _ = load_gaff2_rules(); assert r, 'no GAFF2 rules loaded'"
       - name: Run Smoke Tests
+        env:
+          PROXIDE_STRICT_OPTIONAL_DEPS: '1'
         run: uv run --no-sync pytest -rs -m smoke
       - name: Run All Tests
         if: ${{ !cancelled() }}
+        env:
+          PROXIDE_STRICT_OPTIONAL_DEPS: '1'
         run: uv run --no-sync pytest -rs
 
   tests-unlocked:
@@ -127,17 +131,21 @@ jobs:
       - name: Install latest unlocked dependencies
         run: |
           source .venv/bin/activate
-          uv pip install .[dev,openmm]
+          uv pip install .[dev,openmm,molecules,trajectories]
       - name: Verify GAFF2 rules load from the installed package
         run: |
           source .venv/bin/activate
           python -c "from proxide.chem.gaff2 import load_gaff2_rules; r, _ = load_gaff2_rules(); assert r, 'no GAFF2 rules loaded'"
       - name: Run Smoke Tests
+        env:
+          PROXIDE_STRICT_OPTIONAL_DEPS: '1'
         run: |
           source .venv/bin/activate
           pytest -rs -m smoke
       - name: Run All Tests
         if: ${{ !cancelled() }}
+        env:
+          PROXIDE_STRICT_OPTIONAL_DEPS: '1'
         run: |
           source .venv/bin/activate
           pytest -rs

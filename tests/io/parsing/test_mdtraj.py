@@ -2,9 +2,10 @@
 import pathlib
 
 import numpy as np
-import pytest
 
-md = pytest.importorskip("mdtraj")
+from tests._optional import require_optional
+
+md = require_optional("mdtraj", extra="trajectories")
 
 from proxide.chem import residues as rc
 from proxide.io.parsing import mdtraj

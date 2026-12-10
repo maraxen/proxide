@@ -1,10 +1,10 @@
 """Equivalence test: Compare Rust FoldComp reader vs original PDB file."""
 from pathlib import Path
 
-import importlib.util
-
 import numpy as np
 import pytest
+
+from tests._optional import requires_optional
 
 # Test data paths
 # NOTE: These files are currently missing in the monorepo structure.
@@ -96,7 +96,7 @@ def test_foldcomp_database_get():
         print(f"Retrieved d1asha_ with {len(system.coordinates)//3} atoms")
 
 
-@pytest.mark.skipif(importlib.util.find_spec("pytest_benchmark") is None, reason="pytest-benchmark not installed (not in dev extras)")
+@requires_optional("pytest_benchmark", ci_expected=False)
 def test_benchmark_rust_foldcomp(rust_system, benchmark):
     """Benchmark Rust FoldComp parsing speed."""
     import proxide._proxider as _proxider

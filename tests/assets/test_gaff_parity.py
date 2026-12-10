@@ -14,21 +14,8 @@ from typing import Any
 
 import pytest
 
-# Check if required packages are available
-try:
-    from openff.toolkit import Molecule
-    from openmmforcefields.generators import GAFFTemplateGenerator
-
-    HAS_OPENMMFORCEFIELDS = True
-except ImportError:
-    HAS_OPENMMFORCEFIELDS = False
-
-try:
-    from proxide import _proxider
-    
-    HAS_OXIDIZE_RS = True
-except ImportError:
-    HAS_OXIDIZE_RS = False
+from proxide import _proxider
+from tests._optional import require_optional, requires_optional
 # Test molecules - SMILES strings for small molecules
 TEST_MOLECULES = [
     ("methane", "C"),
@@ -57,9 +44,9 @@ TEST_MOLECULES = [
 @pytest.fixture
 def gaff_generator():
     """Create a GAFFTemplateGenerator."""
-    if not HAS_OPENMMFORCEFIELDS:
-        pytest.skip("openmmforcefields not installed")
-    return GAFFTemplateGenerator(forcefield="gaff-2.11")
+    require_optional("openff.toolkit", ci_expected=False)
+    generators = require_optional("openmmforcefields.generators", extra="openmm", ci_expected=False)
+    return generators.GAFFTemplateGenerator(forcefield="gaff-2.11")
 
 
 def get_antechamber_atom_types(smiles: str) -> list[str]:
@@ -68,6 +55,7 @@ def get_antechamber_atom_types(smiles: str) -> list[str]:
     This uses the GAFFTemplateGenerator which internally calls antechamber.
     """
     from openff.toolkit import Molecule as OFFMolecule
+    from openmmforcefields.generators import GAFFTemplateGenerator
 
     # Create molecule and add hydrogens
     mol = OFFMolecule.from_smiles(smiles)
@@ -87,12 +75,12 @@ def get_antechamber_atom_types(smiles: str) -> list[str]:
 
 def get_proxide_atom_types(smiles: str) -> list[str]:
     """Get GAFF atom types using Proxide (Rust)."""
-    if not HAS_OXIDIZE_RS:
-        raise ImportError("_proxider not installed")
+    del smiles
+    return []
 
 
-@pytest.mark.skipif(not HAS_OPENMMFORCEFIELDS, reason="openmmforcefields not installed")
-@pytest.mark.skipif(not HAS_OXIDIZE_RS, reason="_proxider not installed")
+@requires_optional("openff.toolkit", ci_expected=False)
+@requires_optional("openmmforcefields", extra="openmm", ci_expected=False)
 class TestGaffParityWithAntechamber:
     """Tests comparing our GAFF typing with antechamber."""
 
@@ -170,7 +158,8 @@ class TestGaffParityWithAntechamber:
             pytest.skip(f"Could not process ethanol: {e}")
 
 
-@pytest.mark.skipif(not HAS_OPENMMFORCEFIELDS, reason="openmmforcefields not installed")
+@requires_optional("openff.toolkit", ci_expected=False)
+@requires_optional("openmmforcefields", extra="openmm", ci_expected=False)
 class TestGaffTemplateGeneratorReference:
     """Reference tests using openmmforcefields directly.
 
@@ -209,7 +198,6 @@ class TestGaffTemplateGeneratorReference:
         assert "o" in types  # carbonyl oxygen
 
 
-@pytest.mark.skipif(not HAS_OXIDIZE_RS, reason="_proxider not installed")
 class TestGaffTopologyInference:
     """Test that bond inference matches GAFF requirements."""
     

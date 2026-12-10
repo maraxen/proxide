@@ -14,25 +14,19 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-    from proxide.io.parsing.backend import (
-        ForceFieldData,
-        RawAtomData,
-        get_rust_capabilities,
-        is_rust_parser_available,
-        load_forcefield_rust,
-        parse_mmcif_rust,
-        parse_pdb_raw_rust,
-        parse_pdb_to_protein,
-    )
-    from proxide.io.parsing.backend import (
-        parse_pdb_to_protein as parse_pdb_rust,
-    )
-    RUST_AVAILABLE = is_rust_parser_available()
-except ImportError:
-    RUST_AVAILABLE = False
-
-pytestmark = pytest.mark.skipif(not RUST_AVAILABLE, reason="Rust extension not available")
+from proxide.io.parsing.backend import (
+    ForceFieldData,
+    RawAtomData,
+    get_rust_capabilities,
+    is_rust_parser_available,
+    load_forcefield_rust,
+    parse_mmcif_rust,
+    parse_pdb_raw_rust,
+    parse_pdb_to_protein,
+)
+from proxide.io.parsing.backend import (
+    parse_pdb_to_protein as parse_pdb_rust,
+)
 
 
 # =============================================================================
@@ -44,7 +38,7 @@ class TestRustCapabilities:
     
     def test_rust_available(self):
         """Verify Rust parser is available."""
-        assert RUST_AVAILABLE
+        assert is_rust_parser_available()
         
     def test_capabilities_function(self):
         """Test get_rust_capabilities returns expected functions."""

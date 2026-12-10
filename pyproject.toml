@@ -44,6 +44,7 @@ dependencies = [
 
 [project.scripts]
 proxide = "proxide.cli:app"
+proxide-mcp = "proxide.mcp:mcp_server"
 
 [project.urls]
 Homepage = "https://github.com/maraxen/proxide"
@@ -84,6 +85,10 @@ foldcomp = [
 openmm = [
     "openmm",
     # "openmmforcefields", # TODO: Fix resolution
+]
+mcp = [
+    "cisternal>=0.1.5; python_version >= '3.13'",
+    "fastmcp>=4; python_version >= '3.13'",
 ]
 # `ty` is exact-pinned (kept in sync with [dependency-groups].dev below) because
 # CI's `uv pip install .[dev]` ignores uv.lock and always resolves the latest
@@ -132,6 +137,7 @@ include = [
 ]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 markers = [
     "smoke: marks tests as smoke tests (fast and critical)",
     "espaloma: needs expaloma (JAX) + rdkit; run with pytest -m espaloma",
@@ -286,6 +292,28 @@ include = [
 unresolved-import = "ignore"
 invalid-assignment = "ignore"
 unresolved-attribute = "ignore"
+
+# mdtraj and h5py are optional dependencies (the "trajectories" extra) so CI's
+# minimal `quality-checks` env lacks them, while full test envs install them.
+# A file-level override avoids unused-ignore warnings when they ARE installed.
+[[tool.ty.overrides]]
+include = [
+  "src/proxide/io/parsing/mdtraj.py",
+  "src/proxide/io/streaming/mdcath.py",
+]
+
+[tool.ty.overrides.rules]
+unresolved-import = "ignore"
+
+# cisternal and fastmcp are optional dependencies (the "mcp" extra, Python >= 3.13)
+# so CI's Python 3.11 quality-checks env does not have them installed, and cisternal
+# exposes `wire` dynamically via __getattr__ (object-typed).
+[[tool.ty.overrides]]
+include = ["src/proxide/mcp.py"]
+
+[tool.ty.overrides.rules]
+unresolved-import = "ignore"
+call-non-callable = "ignore"
 
 [dependency-groups]
 dev = [

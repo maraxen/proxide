@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-proxide = pytest.importorskip("proxide")
-_proxider = pytest.importorskip("proxide._proxider")
+import proxide
+from proxide import _proxider
+
 if not hasattr(_proxider, "parse_amber_trajectory"):
   pytest.skip("proxide built without parse_amber_trajectory", allow_module_level=True)
 

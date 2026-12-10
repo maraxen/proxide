@@ -39,6 +39,7 @@ from proxide.chem.partial_charges import (
     CHARGE_SOURCE_ESPALOMA_AM1BCC,
     CHARGE_SOURCE_GASTEIGER,
 )
+from tests._optional import require_optional
 
 # Reference Gasteiger charges for explicit-H methanol (C, O, H, H, H, H atom
 # order from Chem.AddHs(Chem.MolFromSmiles("CO"))), regenerated with this
@@ -220,8 +221,8 @@ def _methanol_explicit_h():
 
 @pytest.mark.espaloma
 def test_espaloma_charges_methanol_finite_nonzero_conserved():
-    pytest.importorskip("expaloma")
-    pytest.importorskip("rdkit")
+    require_optional("expaloma", extra="espaloma", ci_expected=False)
+    require_optional("rdkit", extra="molecules")
 
     mol = _methanol_explicit_h()
     charges = _assign_gaff2_charges(mol, "espaloma")
@@ -239,7 +240,7 @@ def test_gasteiger_charges_methanol_match_rdkit_reference():
     matches the sprint-22 plan's stated reference values within 1e-3 -- no
     contradiction to report, so the plan's expected values are used verbatim.
     """
-    pytest.importorskip("rdkit")
+    require_optional("rdkit", extra="molecules")
 
     mol = _methanol_explicit_h()
     charges = _assign_gaff2_charges(mol, "gasteiger")
@@ -253,7 +254,7 @@ def test_gasteiger_charges_methanol_match_rdkit_reference():
 def test_gasteiger_organometallic_raises():
     """CC[Zn]C: RDKit has no Gasteiger/PEOE parameters for Zn, so this must
     raise rather than silently substituting a zero or clipped charge."""
-    pytest.importorskip("rdkit")
+    require_optional("rdkit", extra="molecules")
     from rdkit import Chem
     from rdkit.Chem import AllChem
 
@@ -271,7 +272,7 @@ def test_gasteiger_implicit_hydrogens_raise():
     this (measured drift ~0.37e for methanol, far above
     _CHARGE_TOTAL_CONSERVATION_TOL) rather than silently returning charges for
     only the heavy atoms."""
-    pytest.importorskip("rdkit")
+    require_optional("rdkit", extra="molecules")
     from rdkit import Chem
 
     mol = Chem.MolFromSmiles("CO")  # implicit hydrogens: no AddHs call

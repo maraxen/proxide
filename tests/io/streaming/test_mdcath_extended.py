@@ -5,10 +5,11 @@ import unittest
 from unittest import mock
 
 import numpy as np
-import pytest
-from biotite.structure import AtomArray
 
-h5py = pytest.importorskip("h5py")
+from tests._optional import require_optional
+
+AtomArray = require_optional("biotite.structure", extra="trajectories").AtomArray
+h5py = require_optional("h5py", extra="trajectories")
 
 from proxide.io.parsing.types import TrajectoryStaticFeatures
 from proxide.io.streaming import mdcath

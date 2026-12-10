@@ -62,15 +62,19 @@ def rust_params(smiles: str) -> dict:
 
 def _find_gaff2_xml() -> Path:
     """Locate gaff-2.11.xml in the installed openmmforcefields package."""
-    try:
-        import openmmforcefields
-        pkg_root = Path(openmmforcefields.__file__).parent
-        candidate = pkg_root / "ffxml/amber/gaff/ffxml/gaff-2.11.xml"
-        if candidate.exists():
-            return candidate
-    except ImportError:
-        pass
-    pytest.skip("openmmforcefields not installed — cannot locate gaff-2.11.xml")
+    from tests._optional import require_optional
+
+    openmmforcefields = require_optional(
+        "openmmforcefields",
+        extra="openmm",
+        reason="openmmforcefields not installed — cannot locate gaff-2.11.xml",
+        ci_expected=False,
+    )
+    pkg_root = Path(openmmforcefields.__file__).parent
+    candidate = pkg_root / "ffxml/amber/gaff/ffxml/gaff-2.11.xml"
+    if candidate.exists():
+        return candidate
+    pytest.skip("gaff-2.11.xml not found in openmmforcefields")
 
 
 @functools.lru_cache(maxsize=1)

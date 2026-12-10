@@ -22,11 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-    import mdtraj
-    MDTRAJ_AVAILABLE = True
-except ImportError:
-    MDTRAJ_AVAILABLE = False
+from tests._optional import require_optional, requires_optional
 
 
 # =============================================================================
@@ -49,9 +45,10 @@ HDF5_FILE = TRAJ_DATA_DIR / "test.h5"
 # =============================================================================
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_xtc_frame_coordinates_vs_mdtraj():
     """Compare XTC frame coordinates against MDTraj using pure-Rust molly parser."""
+    mdtraj = require_optional("mdtraj", extra="trajectories")
     from proxide import _proxider
 
     # Try multiple common paths for test files
@@ -93,7 +90,7 @@ def test_xtc_frame_coordinates_vs_mdtraj():
     assert max_diff < 0.01, f"XTC coordinates differ by {max_diff} Å"
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_xtc_import_available():
     """Check if XTC parser is importable (now using pure-Rust molly)."""
     from proxide import parse_xtc
@@ -105,9 +102,10 @@ def test_xtc_import_available():
 # DCD Parity Tests
 # =============================================================================
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_dcd_frame_coordinates_vs_mdtraj():
     """Compare DCD frame coordinates against MDTraj."""
+    mdtraj = require_optional("mdtraj", extra="trajectories")
     from proxide import _proxider
     
     dcd_file = TRAJ_DATA_DIR / "frame0.dcd"
@@ -152,7 +150,7 @@ def test_dcd_frame_coordinates_vs_mdtraj():
         print("DCD Unit cell parity OK")
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_dcd_import_available():
     """Check if DCD parser is importable."""
     from proxide import parse_dcd
@@ -163,9 +161,10 @@ def test_dcd_import_available():
 # TRR Parity Tests
 # =============================================================================
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_trr_frame_coordinates_vs_mdtraj():
     """Compare TRR frame coordinates against MDTraj."""
+    mdtraj = require_optional("mdtraj", extra="trajectories")
     from proxide import _proxider
     
     trr_file = TRAJ_DATA_DIR / "frame0.trr"
@@ -208,7 +207,7 @@ def test_trr_frame_coordinates_vs_mdtraj():
         print("TRR Box vector parity OK")
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_trr_import_available():
     """Check if TRR parser is importable."""
     from proxide import parse_trr
@@ -219,9 +218,10 @@ def test_trr_import_available():
 # HDF5 Parity Tests
 # =============================================================================
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_hdf5_parsing_parity(tmp_path):
     """Verify HDF5 parsing matches MDTraj."""
+    mdtraj = require_optional("mdtraj", extra="trajectories")
     h5_file = HDF5_FILE
     if not h5_file.exists():
         trr_file = TRAJ_DATA_DIR / "frame0.trr"

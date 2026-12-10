@@ -125,7 +125,9 @@ def _reproduction_with_result(monkeypatch, result: dict) -> bool:
 
 def test_debt_1905_reproduction_false_when_c3_c_c3_is_restored(monkeypatch):
     """A different missing c3 angle is not the c3-c-c3 zero fill."""
-    pytest.importorskip("rdkit.Chem")  # the 1d4c925 verifier imports rdkit
+    from tests._optional import require_optional
+
+    require_optional("rdkit.Chem", extra="molecules")  # the 1d4c925 verifier imports rdkit
     result = {
         "missing_params": [
             {"term": "angle", "types": ["c3", "c", "o"]},
@@ -140,7 +142,9 @@ def test_debt_1905_reproduction_false_when_c3_c_c3_is_restored(monkeypatch):
 
 def test_debt_1905_reproduction_false_when_c3_c_c3_fill_is_nonzero(monkeypatch):
     """Listing c3-c-c3 as missing is not the defect when the angle constants are not 0.0."""
-    pytest.importorskip("rdkit.Chem")  # the 1d4c925 verifier imports rdkit
+    from tests._optional import require_optional
+
+    require_optional("rdkit.Chem", extra="molecules")  # the 1d4c925 verifier imports rdkit
     result = {
         "missing_params": [
             {"term": "angle", "types": ["c3", "c", "c3"]},

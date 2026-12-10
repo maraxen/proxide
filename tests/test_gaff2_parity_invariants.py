@@ -32,10 +32,31 @@ atom type in the current h_ew benchmark set (Phase 3 Attacker #1's core finding,
 still true after the fix since cs/c are actually disambiguated by f9, not f8).
 """
 
+import os
+from pathlib import Path
+
 import pytest
 
-Chem = pytest.importorskip("rdkit.Chem")
+from tests._optional import require_optional
+
+Chem = require_optional("rdkit.Chem", extra="molecules")
 from rdkit.Chem import AllChem
+
+from proxide.chem import gaff2 as gaff2_mod
+
+
+def _has_gaff2_def() -> bool:
+    """Return True if ATOMTYPE_GFF2.DEF exists locally without fetching or stubbing."""
+    override = os.environ.get("PROXIDE_GAFF2_DEF")
+    if override:
+        return Path(override).is_file()
+    return gaff2_mod._default_def_path().is_file()
+
+
+_SKIP_NO_DEF = pytest.mark.skipif(
+    not _has_gaff2_def(),
+    reason="ATOMTYPE_GFF2.DEF absent locally (OD2 policy)",
+)
 
 
 def _types(smiles: str) -> list[tuple[str, str]]:
@@ -54,6 +75,7 @@ def _types(smiles: str) -> list[tuple[str, str]]:
     ]
 
 
+@_SKIP_NO_DEF
 def test_assign_gaff2_atom_types_kekulizes_before_matching(monkeypatch) -> None:
     """Regression guard for the fix itself, not just its output.
 
@@ -117,6 +139,7 @@ def test_bond_category_facts_sb_db_include_aromatic_kekule_identity() -> None:
     assert facts.bond_counts["db"] == 1, facts.bond_counts
 
 
+@_SKIP_NO_DEF
 def test_f8_bond_count_disambiguation_no_regression_on_h_ew_benchmark_molecules() -> None:
     """Locks in Phase 3 Attacker #1's finding: despite the sb/db defect above,
     the f8 bond-count disambiguation between carbonyl-type rules (`c` vs `cs`)
@@ -137,6 +160,7 @@ def test_f8_bond_count_disambiguation_no_regression_on_h_ew_benchmark_molecules(
         )
 
 
+@_SKIP_NO_DEF
 def test_h_type_by_heavy_amide_n_h_types_as_hn() -> None:
     """Exercises the real, fixed end-to-end path (build_gaff2_ffxml), not just
     the lookup table in isolation -- confirms the _H_TYPE_ELEMENT_DEFAULT
@@ -178,6 +202,7 @@ def test_h_type_by_heavy_amide_n_h_types_as_hn() -> None:
         )
 
 
+@_SKIP_NO_DEF
 def test_ffxml_torsion_without_parameters_raises_or_warns() -> None:
     """Debt #2368: a torsion with no GAFF2 parameters is never dropped silently.
 
