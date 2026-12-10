@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::topology::Topology;
 use std::collections::HashMap;
 
@@ -315,6 +316,9 @@ impl GaffParameters {
         num_neighbors: usize,
         is_aromatic: bool,
     ) -> Option<String> {
+        if is_hydrogen(element) {
+            return Some("hc".to_string());
+        }
         let elem_upper = element.to_uppercase();
 
         match elem_upper.as_str() {
@@ -381,7 +385,7 @@ pub fn assign_gaff_types(
     for (i, element) in elements.iter().enumerate() {
         let elem_upper = element.to_uppercase();
 
-        if elem_upper == "H" {
+        if is_hydrogen(&elem_upper) {
             if let Some(neighbors) = topology.adjacency.get(&i) {
                 if let Some(&neighbor_idx) = neighbors.first() {
                     if let Some(Some(neighbor_type)) = initial_types.get(neighbor_idx) {
@@ -456,5 +460,19 @@ mod tests {
         // Sp3 nitrogen
         let t = gaff.assign_atom_type("N", 3, false);
         assert_eq!(t, Some("n3".to_string()));
+
+        // Deuterium and tritium map to hydrogen GAFF types
+        assert_eq!(gaff.assign_atom_type("D", 1, false), Some("hc".to_string()));
+        assert_eq!(gaff.assign_atom_type("T", 1, false), Some("hc".to_string()));
+    }
+
+    #[test]
+    fn test_assign_gaff_types_deuterium_refinement() {
+        let gaff = GaffParameters::new();
+        let elements = vec!["O".to_string(), "D".to_string()];
+        let bonds = vec![proxide_core::forcefield::topology::Bond::new(0, 1)];
+        let topo = Topology::new(bonds, &elements);
+        let types = assign_gaff_types(&elements, &topo, &gaff);
+        assert_eq!(types[1].as_deref(), Some("ho"));
     }
 }

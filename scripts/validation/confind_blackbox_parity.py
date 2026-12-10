@@ -274,6 +274,13 @@ def _stamp_path(output_path: Path) -> Path:
   return output_path.with_name(output_path.name + ".stamp.json")
 
 
+def _write_json_atomic(path: Path, payload: dict) -> None:
+  tmp_path = path.with_name(path.name + ".tmp")
+  with open(tmp_path, "w", encoding="utf-8") as f:
+    json.dump(payload, f, indent=2)
+  tmp_path.replace(path)
+
+
 def _write_completion_stamp(
   output_path: Path, pdb_path: Path, binary: Path, rotlib: Path, extra_flags=None
 ) -> dict:
@@ -285,11 +292,7 @@ def _write_completion_stamp(
     "rotlib_sha256": _file_sha256(rotlib),
     "extra_flags": list(extra_flags) if extra_flags else [],
   }
-  stamp_file = _stamp_path(output_path)
-  tmp_stamp = stamp_file.with_name(stamp_file.name + ".tmp")
-  with open(tmp_stamp, "w", encoding="utf-8") as f:
-    json.dump(stamp, f, indent=2)
-  tmp_stamp.replace(stamp_file)
+  _write_json_atomic(_stamp_path(output_path), stamp)
   return stamp
 
 
@@ -521,7 +524,8 @@ def run_benchmark(pdb_path: Path, tag: str, extra_flags=None):
   up_c, up_cr, up_fr, up_dih = parse_confind_output(up_out, is_upstream=True)
   cl_c, cl_cr, cl_fr, _ = parse_confind_output(clean_out, is_upstream=False)
 
-  # Persist per-structure completion record in scratch for preemption inspection
+  # Persist per-structure completion record in scratch for external preemption
+  # inspection (not read back by the harness itself; cache reuse checks *.stamp.json).
   struct_record_path = scratch / f"{tag}{suffix}_structure_result.json"
   struct_record = {
     "completed": True,
@@ -536,8 +540,7 @@ def run_benchmark(pdb_path: Path, tag: str, extra_flags=None):
     "n_upstream_residues": len(up_cr),
     "n_clean_residues": len(cl_cr),
   }
-  with open(struct_record_path, "w", encoding="utf-8") as f:
-    json.dump(struct_record, f, indent=2)
+  _write_json_atomic(struct_record_path, struct_record)
 
   return up_c, up_cr, up_fr, up_dih, cl_c, cl_cr, cl_fr
 
@@ -971,18 +974,31 @@ def _parser():
 
 
 def _is_disallowed_tmp_out(path: Path) -> bool:
-  """Reject ephemeral /tmp or /var/tmp output paths, while allowing pytest tmp_path fixtures."""
+  """Reject ephemeral /tmp, /var/tmp, /private/tmp, or /private/var/tmp output paths."""
   try:
     resolved = path.resolve()
   except OSError:
     resolved = path
-  parts = resolved.parts
-  if any(part.startswith("pytest-") for part in parts):
-    return False
-  if len(parts) >= 2 and parts[0] == "/" and parts[1] == "tmp":
-    return True
-  if len(parts) >= 3 and parts[0] == "/" and parts[1] == "var" and parts[2] == "tmp":
-    return True
+  for candidate in (path, resolved):
+    parts = candidate.parts
+    is_tmp = (
+      (len(parts) >= 2 and parts[0] == "/" and parts[1] == "tmp")
+      or (len(parts) >= 3 and parts[0] == "/" and parts[1] == "var" and parts[2] == "tmp")
+      or (len(parts) >= 3 and parts[0] == "/" and parts[1] == "private" and parts[2] == "tmp")
+      or (
+        len(parts) >= 4
+        and parts[0] == "/"
+        and parts[1] == "private"
+        and parts[2] == "var"
+        and parts[3] == "tmp"
+      )
+    )
+    if is_tmp:
+      if os.environ.get("PYTEST_CURRENT_TEST") and any(
+        part.startswith("pytest-") for part in parts
+      ):
+        continue
+      return True
   return False
 
 
@@ -1038,6 +1054,46 @@ def exit_code_for_outcome(outcome):
   return 1
 
 
+def _compute_arm_delta_fields(
+  suffix: str,
+  up_c: dict,
+  up_cr: dict,
+  up_fr: dict,
+  cl_c: dict,
+  cl_cr: dict,
+  cl_fr: dict,
+  *,
+  include_mean: bool = False,
+  include_pct: bool = False,
+  include_pair_counts: bool = False,
+) -> dict:
+  med_cd, mean_cd, max_cd, pct_1e4, pct_005, n_pairs, com_pairs = compute_contact_deltas(up_c, cl_c)
+  p95_cd = compute_contact_p95_delta(up_c, cl_c)
+  med_cr, _, max_cr = compute_metric_deltas(up_cr, cl_cr)
+  p95_cr = compute_metric_p95_delta(up_cr, cl_cr)
+  med_fr, _, max_fr = compute_metric_deltas(up_fr, cl_fr)
+  p95_fr = compute_metric_p95_delta(up_fr, cl_fr)
+  fields: dict = {}
+  if include_pair_counts:
+    fields[f"{suffix}_contacts_count"] = int(n_pairs)
+    fields[f"{suffix}_common_pairs"] = int(com_pairs)
+  fields[f"median_contact_delta_{suffix}"] = round(float(med_cd), 6)
+  if include_mean:
+    fields[f"mean_contact_delta_{suffix}"] = round(float(mean_cd), 6)
+  fields[f"p95_contact_delta_{suffix}"] = round(float(p95_cd), 6)
+  fields[f"max_contact_delta_{suffix}"] = round(float(max_cd), 6)
+  if include_pct:
+    fields[f"pct_within_1e4_{suffix}"] = round(float(pct_1e4), 4)
+    fields[f"pct_within_005_{suffix}"] = round(float(pct_005), 4)
+  fields[f"median_crowdedness_delta_{suffix}"] = round(float(med_cr), 6)
+  fields[f"p95_crowdedness_delta_{suffix}"] = round(float(p95_cr), 6)
+  fields[f"max_crowdedness_delta_{suffix}"] = round(float(max_cr), 6)
+  fields[f"median_freedom_delta_{suffix}"] = round(float(med_fr), 6)
+  fields[f"p95_freedom_delta_{suffix}"] = round(float(p95_fr), 6)
+  fields[f"max_freedom_delta_{suffix}"] = round(float(max_fr), 6)
+  return fields
+
+
 def main():
   global SCRATCH, UPSTREAM_BIN, UPSTREAM_RLIB, CLEAN_BIN, CLEAN_RLIB
   global CRN_PDB, UBQ_PDB, MULTICHAIN_PDB, BREAK_PDB
@@ -1066,58 +1122,61 @@ def main():
   up_c_crn, up_cr_crn, up_fr_crn, up_dih_crn, cl_c_crn, cl_cr_crn, cl_fr_crn = run_benchmark(
     CRN_PDB, "1crn", parity_flags
   )
-  med_cd_crn, mean_cd_crn, max_cd_crn, pct_1e4_crn, pct_005_crn, _, _ = compute_contact_deltas(
-    up_c_crn, cl_c_crn
+  delta_fields_crn = _compute_arm_delta_fields(
+    "1crn",
+    up_c_crn,
+    up_cr_crn,
+    up_fr_crn,
+    cl_c_crn,
+    cl_cr_crn,
+    cl_fr_crn,
+    include_mean=True,
+    include_pct=True,
   )
-  p95_cd_crn = compute_contact_p95_delta(up_c_crn, cl_c_crn)
-  med_cr_crn, _, max_cr_crn = compute_metric_deltas(up_cr_crn, cl_cr_crn)
-  p95_cr_crn = compute_metric_p95_delta(up_cr_crn, cl_cr_crn)
-  med_fr_crn, _, max_fr_crn = compute_metric_deltas(up_fr_crn, cl_fr_crn)
-  p95_fr_crn = compute_metric_p95_delta(up_fr_crn, cl_fr_crn)
 
   print("Running Benchmark 1b (default arm: all-residues + probability-weighted): 1CRN...")
   _, _, _, _, cl_c_crn_def, cl_cr_crn_def, cl_fr_crn_def = run_benchmark(CRN_PDB, "1crn", None)
-  med_cd_crn_def, _, max_cd_crn_def, _, _, _, _ = compute_contact_deltas(up_c_crn, cl_c_crn_def)
-  p95_cd_crn_def = compute_contact_p95_delta(up_c_crn, cl_c_crn_def)
-  med_cr_crn_def, _, max_cr_crn_def = compute_metric_deltas(up_cr_crn, cl_cr_crn_def)
-  p95_cr_crn_def = compute_metric_p95_delta(up_cr_crn, cl_cr_crn_def)
-  med_fr_crn_def, _, max_fr_crn_def = compute_metric_deltas(up_fr_crn, cl_fr_crn_def)
-  p95_fr_crn_def = compute_metric_p95_delta(up_fr_crn, cl_fr_crn_def)
+  delta_fields_crn_def = _compute_arm_delta_fields(
+    "1crn_default", up_c_crn, up_cr_crn, up_fr_crn, cl_c_crn_def, cl_cr_crn_def, cl_fr_crn_def
+  )
 
   print("Running Benchmark 2 (parity arm: ala-only + pruned-count-fraction): 1UBQ...")
   up_c_ubq, up_cr_ubq, up_fr_ubq, _up_dih_ubq, cl_c_ubq, cl_cr_ubq, cl_fr_ubq = run_benchmark(
     UBQ_PDB, "1ubq", parity_flags
   )
-  med_cd_ubq, mean_cd_ubq, max_cd_ubq, pct_1e4_ubq, pct_005_ubq, _, _ = compute_contact_deltas(
-    up_c_ubq, cl_c_ubq
+  delta_fields_ubq = _compute_arm_delta_fields(
+    "1ubq",
+    up_c_ubq,
+    up_cr_ubq,
+    up_fr_ubq,
+    cl_c_ubq,
+    cl_cr_ubq,
+    cl_fr_ubq,
+    include_mean=True,
+    include_pct=True,
   )
-  p95_cd_ubq = compute_contact_p95_delta(up_c_ubq, cl_c_ubq)
-  med_cr_ubq, _, max_cr_ubq = compute_metric_deltas(up_cr_ubq, cl_cr_ubq)
-  p95_cr_ubq = compute_metric_p95_delta(up_cr_ubq, cl_cr_ubq)
-  med_fr_ubq, _, max_fr_ubq = compute_metric_deltas(up_fr_ubq, cl_fr_ubq)
-  p95_fr_ubq = compute_metric_p95_delta(up_fr_ubq, cl_fr_ubq)
 
   print("Running Benchmark 2b (default arm: all-residues + probability-weighted): 1UBQ...")
   _, _, _, _, cl_c_ubq_def, cl_cr_ubq_def, cl_fr_ubq_def = run_benchmark(UBQ_PDB, "1ubq", None)
-  med_cd_ubq_def, _, max_cd_ubq_def, _, _, _, _ = compute_contact_deltas(up_c_ubq, cl_c_ubq_def)
-  p95_cd_ubq_def = compute_contact_p95_delta(up_c_ubq, cl_c_ubq_def)
-  med_cr_ubq_def, _, max_cr_ubq_def = compute_metric_deltas(up_cr_ubq, cl_cr_ubq_def)
-  p95_cr_ubq_def = compute_metric_p95_delta(up_cr_ubq, cl_cr_ubq_def)
-  med_fr_ubq_def, _, max_fr_ubq_def = compute_metric_deltas(up_fr_ubq, cl_fr_ubq_def)
-  p95_fr_ubq_def = compute_metric_p95_delta(up_fr_ubq, cl_fr_ubq_def)
+  delta_fields_ubq_def = _compute_arm_delta_fields(
+    "1ubq_default", up_c_ubq, up_cr_ubq, up_fr_ubq, cl_c_ubq_def, cl_cr_ubq_def, cl_fr_ubq_def
+  )
 
   print("Running Benchmark 3 (parity arm): Multi-chain complex (f2c006r13.pdb)...")
   up_c_mc, up_cr_mc, up_fr_mc, _, cl_c_mc, cl_cr_mc, cl_fr_mc = run_benchmark(
     MULTICHAIN_PDB, "multichain", parity_flags
   )
-  med_cd_mc, _mean_cd_mc, max_cd_mc, pct_1e4_mc, pct_005_mc, n_pairs_mc, com_pairs_mc = (
-    compute_contact_deltas(up_c_mc, cl_c_mc)
+  delta_fields_mc = _compute_arm_delta_fields(
+    "multichain",
+    up_c_mc,
+    up_cr_mc,
+    up_fr_mc,
+    cl_c_mc,
+    cl_cr_mc,
+    cl_fr_mc,
+    include_pct=True,
+    include_pair_counts=True,
   )
-  p95_cd_mc = compute_contact_p95_delta(up_c_mc, cl_c_mc)
-  med_cr_mc, _, max_cr_mc = compute_metric_deltas(up_cr_mc, cl_cr_mc)
-  p95_cr_mc = compute_metric_p95_delta(up_cr_mc, cl_cr_mc)
-  med_fr_mc, _, max_fr_mc = compute_metric_deltas(up_fr_mc, cl_fr_mc)
-  p95_fr_mc = compute_metric_p95_delta(up_fr_mc, cl_fr_mc)
 
   print("Assessing Debt #1903 (reference omega vs harness IUPAC omega; not proxide, #3224)...")
   same_sign, opp_sign, max_omg_delta = assess_omega_sign(CRN_PDB, up_dih_crn)
@@ -1187,62 +1246,12 @@ def main():
     **one_sided_fields,
     **invariant_fields,
     "parity_arm_label": PARITY_ARM_LABEL,
-    "median_contact_delta_1crn": round(float(med_cd_crn), 6),
-    "mean_contact_delta_1crn": round(float(mean_cd_crn), 6),
-    "p95_contact_delta_1crn": round(float(p95_cd_crn), 6),
-    "max_contact_delta_1crn": round(float(max_cd_crn), 6),
-    "pct_within_1e4_1crn": round(float(pct_1e4_crn), 4),
-    "pct_within_005_1crn": round(float(pct_005_crn), 4),
-    "median_crowdedness_delta_1crn": round(float(med_cr_crn), 6),
-    "p95_crowdedness_delta_1crn": round(float(p95_cr_crn), 6),
-    "max_crowdedness_delta_1crn": round(float(max_cr_crn), 6),
-    "median_freedom_delta_1crn": round(float(med_fr_crn), 6),
-    "p95_freedom_delta_1crn": round(float(p95_fr_crn), 6),
-    "max_freedom_delta_1crn": round(float(max_fr_crn), 6),
-    "median_contact_delta_1ubq": round(float(med_cd_ubq), 6),
-    "mean_contact_delta_1ubq": round(float(mean_cd_ubq), 6),
-    "p95_contact_delta_1ubq": round(float(p95_cd_ubq), 6),
-    "max_contact_delta_1ubq": round(float(max_cd_ubq), 6),
-    "pct_within_1e4_1ubq": round(float(pct_1e4_ubq), 4),
-    "pct_within_005_1ubq": round(float(pct_005_ubq), 4),
-    "median_crowdedness_delta_1ubq": round(float(med_cr_ubq), 6),
-    "p95_crowdedness_delta_1ubq": round(float(p95_cr_ubq), 6),
-    "max_crowdedness_delta_1ubq": round(float(max_cr_ubq), 6),
-    "median_freedom_delta_1ubq": round(float(med_fr_ubq), 6),
-    "p95_freedom_delta_1ubq": round(float(p95_fr_ubq), 6),
-    "max_freedom_delta_1ubq": round(float(max_fr_ubq), 6),
-    "multichain_contacts_count": int(n_pairs_mc),
-    "multichain_common_pairs": int(com_pairs_mc),
-    "median_contact_delta_multichain": round(float(med_cd_mc), 6),
-    "p95_contact_delta_multichain": round(float(p95_cd_mc), 6),
-    "max_contact_delta_multichain": round(float(max_cd_mc), 6),
-    "pct_within_1e4_multichain": round(float(pct_1e4_mc), 4),
-    "pct_within_005_multichain": round(float(pct_005_mc), 4),
-    "median_crowdedness_delta_multichain": round(float(med_cr_mc), 6),
-    "p95_crowdedness_delta_multichain": round(float(p95_cr_mc), 6),
-    "max_crowdedness_delta_multichain": round(float(max_cr_mc), 6),
-    "median_freedom_delta_multichain": round(float(med_fr_mc), 6),
-    "p95_freedom_delta_multichain": round(float(p95_fr_mc), 6),
-    "max_freedom_delta_multichain": round(float(max_fr_mc), 6),
+    **delta_fields_crn,
+    **delta_fields_ubq,
+    **delta_fields_mc,
     "default_arm_label": DEFAULT_ARM_LABEL,
-    "median_contact_delta_1crn_default": round(float(med_cd_crn_def), 6),
-    "p95_contact_delta_1crn_default": round(float(p95_cd_crn_def), 6),
-    "max_contact_delta_1crn_default": round(float(max_cd_crn_def), 6),
-    "median_crowdedness_delta_1crn_default": round(float(med_cr_crn_def), 6),
-    "p95_crowdedness_delta_1crn_default": round(float(p95_cr_crn_def), 6),
-    "max_crowdedness_delta_1crn_default": round(float(max_cr_crn_def), 6),
-    "median_freedom_delta_1crn_default": round(float(med_fr_crn_def), 6),
-    "p95_freedom_delta_1crn_default": round(float(p95_fr_crn_def), 6),
-    "max_freedom_delta_1crn_default": round(float(max_fr_crn_def), 6),
-    "median_contact_delta_1ubq_default": round(float(med_cd_ubq_def), 6),
-    "p95_contact_delta_1ubq_default": round(float(p95_cd_ubq_def), 6),
-    "max_contact_delta_1ubq_default": round(float(max_cd_ubq_def), 6),
-    "median_crowdedness_delta_1ubq_default": round(float(med_cr_ubq_def), 6),
-    "p95_crowdedness_delta_1ubq_default": round(float(p95_cr_ubq_def), 6),
-    "max_crowdedness_delta_1ubq_default": round(float(max_cr_ubq_def), 6),
-    "median_freedom_delta_1ubq_default": round(float(med_fr_ubq_def), 6),
-    "p95_freedom_delta_1ubq_default": round(float(p95_fr_ubq_def), 6),
-    "max_freedom_delta_1ubq_default": round(float(max_fr_ubq_def), 6),
+    **delta_fields_crn_def,
+    **delta_fields_ubq_def,
     "reference_omega_same_sign_count": int(same_sign),
     "reference_omega_opposite_sign_count": int(opp_sign),
     "max_reference_omega_delta_deg": round(float(max_omg_delta), 6),

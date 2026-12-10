@@ -1,5 +1,10 @@
 use crate::error::ConFindError;
 use crate::precondition::chain_breaks;
+use proxide_core::chem::masses::is_hydrogen;
+use proxide_core::chem::{
+    chem_comp_type, is_peptide_linking_type, resolve_variant_alias, AliasMatchConfig,
+    ResidueNamingConvention,
+};
 use proxide_core::processing::residues::{ProcessedStructure, ResidueId};
 use proxide_geometry::geometry::angles::{
     compute_backbone_dihedrals_iupac_f64, dihedral_angle_iupac_f64,
@@ -128,6 +133,18 @@ pub fn extract_f64_backbone_with_options(
     s: &ProcessedStructure,
     opts: &BackboneOptions,
 ) -> Result<ProteinBackbone, ConFindError> {
+    // Prefix count of non-protein atoms in `s.raw_atoms` so intervening
+    // HETATMs/waters dropped from `s.residue_info` still set `skipped_before`
+    // identically to `load_pdb_f64` (debt #3228).
+    let mut non_prot = 0usize;
+    let mut non_prot_prefix = Vec::with_capacity(s.raw_atoms.num_atoms);
+    for &mt in &s.molecule_type {
+        if mt != 0 {
+            non_prot += 1;
+        }
+        non_prot_prefix.push(non_prot);
+    }
+
     let mut bb: Vec<ResidueBackbone> = Vec::new();
     let mut ids: Vec<ResidueId> = Vec::new();
     let mut chain_map: Vec<usize> = Vec::new();
@@ -135,6 +152,7 @@ pub fn extract_f64_backbone_with_options(
     let mut skipped_before: Vec<bool> = Vec::new();
     let mut pending_ter = false;
     let mut pending_skip = false;
+    let mut prev_non_prot: Option<usize> = None;
 
     for (res_idx, resinfo) in s.residue_info.iter().enumerate() {
         let has_ter = s.ter_positions.contains(&res_idx);
@@ -143,6 +161,16 @@ pub fn extract_f64_backbone_with_options(
             pending_ter |= has_ter;
             continue;
         }
+        let curr_non_prot = non_prot_prefix
+            .get(resinfo.start_atom)
+            .copied()
+            .unwrap_or(0);
+        if let Some(prev_np) = prev_non_prot {
+            if curr_non_prot != prev_np {
+                pending_skip = true;
+            }
+        }
+        prev_non_prot = Some(curr_non_prot);
         let mut n_pos = None;
         let mut ca_pos = None;
         let mut c_pos = None;
@@ -229,10 +257,33 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
         c: Option<[f64; 3]>,
         o: Option<[f64; 3]>,
         ter_before: bool,
-        is_protein: bool,
+        ter_inside: bool,
+        is_hetatm: bool,
+        heavy_atoms: HashSet<String>,
     }
 
-    let is_solvent = |name: &str| matches!(name, "HOH" | "WAT" | "TIP3" | "SOL" | "DOD");
+    let is_solvent =
+        |name: &str| matches!(name, "HOH" | "WAT" | "TIP3" | "SOL" | "DOD" | "D2O" | "HDO");
+    let is_protein_residue = |b: &ResidueBuilder| -> bool {
+        if is_solvent(&b.res_name) {
+            return false;
+        }
+        if !b.is_hetatm {
+            return true;
+        }
+        let heavy_refs: HashSet<&str> = b.heavy_atoms.iter().map(String::as_str).collect();
+        let alias_resolved = resolve_variant_alias(
+            &b.res_name,
+            &heavy_refs,
+            ResidueNamingConvention::Standard,
+            &AliasMatchConfig::default(),
+        )
+        .is_some();
+        let ccd_is_protein = chem_comp_type(&b.res_name)
+            .map(is_peptide_linking_type)
+            .unwrap_or(false);
+        alias_resolved || ccd_is_protein
+    };
 
     let mut residues: Vec<ResidueBuilder> = Vec::new();
     let mut current_builder: Option<ResidueBuilder> = None;
@@ -252,7 +303,6 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
             if let Some(b) = current_builder.take() {
                 residues.push(b);
             }
-            let is_prot = !is_solvent(&rec.res_name);
             current_builder = Some(ResidueBuilder {
                 id: res_id,
                 res_name: rec.res_name.clone(),
@@ -261,12 +311,20 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
                 c: None,
                 o: None,
                 ter_before: rec.ter_before,
-                is_protein: is_prot,
+                ter_inside: false,
+                is_hetatm: rec.is_hetatm,
+                heavy_atoms: HashSet::new(),
             });
+        } else if rec.ter_before {
+            if let Some(b) = current_builder.as_mut() {
+                b.ter_inside = true;
+            }
         }
 
         let builder = current_builder.as_mut().unwrap();
-        builder.ter_before |= rec.ter_before;
+        if !is_hydrogen(&rec.element) {
+            builder.heavy_atoms.insert(rec.atom_name.clone());
+        }
         let xyz = [rec.x64, rec.y64, rec.z64];
         match rec.atom_name.as_str() {
             "N" => {
@@ -299,9 +357,9 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
     let mut chain_indices: HashMap<String, usize> = HashMap::new();
 
     for r in residues {
-        if !r.is_protein {
+        if !is_protein_residue(&r) {
             pending_skip = true;
-            pending_ter |= r.ter_before;
+            pending_ter |= r.ter_before || r.ter_inside;
             continue;
         }
 
@@ -310,7 +368,9 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
             .entry(r.id.chain_id.clone())
             .or_insert(next_chain_idx);
 
-        let had_ter = !bb.is_empty() && (r.ter_before || pending_ter);
+        // A mid-residue TER splits both boundaries around that residue so no
+        // backbone dihedral spans the break (aligned with ProcessedStructure::from_raw).
+        let had_ter = !bb.is_empty() && (r.ter_before || r.ter_inside || pending_ter);
 
         bb.push(ResidueBackbone {
             res_name: r.res_name,
@@ -327,7 +387,7 @@ pub(crate) fn load_pdb_f64_with_options<P: AsRef<Path>>(
         chain_map.push(chain_idx);
         ter_before.push(had_ter);
         skipped_before.push(pending_skip);
-        pending_ter = false;
+        pending_ter = r.ter_inside;
         pending_skip = false;
     }
 
@@ -355,7 +415,9 @@ fn fill_dihedrals(
     }
 
     match opts.missing_atoms {
-        MissingAtomPolicy::LegacyCompact => fill_dihedrals_legacy_compact(bb, chain_map),
+        MissingAtomPolicy::LegacyCompact => {
+            fill_dihedrals_legacy_compact(bb, chain_map, ter_before);
+        }
         MissingAtomPolicy::PerDihedral => fill_dihedrals_per_dihedral(
             bb,
             chain_map,
@@ -369,7 +431,11 @@ fn fill_dihedrals(
 }
 
 /// `MissingAtomPolicy::LegacyCompact`: dense-array bridging algorithm.
-fn fill_dihedrals_legacy_compact(bb: &mut [ResidueBackbone], chain_map: &[usize]) {
+fn fill_dihedrals_legacy_compact(
+    bb: &mut [ResidueBackbone],
+    chain_map: &[usize],
+    ter_before: &[bool],
+) {
     let n = bb.len();
     if n == 0 {
         return;
@@ -377,7 +443,7 @@ fn fill_dihedrals_legacy_compact(bb: &mut [ResidueBackbone], chain_map: &[usize]
 
     let mut starts: Vec<usize> = vec![0];
     for i in 1..n {
-        if chain_map[i] != chain_map[i - 1] {
+        if chain_map[i] != chain_map[i - 1] || ter_before.get(i).copied().unwrap_or(false) {
             starts.push(i);
         }
     }
@@ -717,5 +783,33 @@ ATOM      2  CA  MET A   1      21.154  29.699   5.276  1.00 49.05           C
         let msg = err.to_string();
         assert!(msg.contains("line 1"), "expected line 1 in msg: {msg}");
         assert!(msg.contains("'x'"), "expected 'x' in msg: {msg}");
+    }
+
+    #[test]
+    fn legacy_compact_splits_segments_on_ter_before() {
+        let n0 = [0.0, 0.0, 0.0];
+        let ca0 = [1.46, 0.0, 0.0];
+        let c0 = [2.0, 1.4, 0.0];
+        let n1 = [3.3, 1.6, 0.3];
+        let ca1 = [4.0, 2.9, 0.5];
+        let c1 = [4.8, 4.1, 0.6];
+
+        let mut bb = vec![
+            mk_rb("ALA", Some(n0), Some(ca0), Some(c0)),
+            mk_rb("GLY", Some(n1), Some(ca1), Some(c1)),
+        ];
+        let chain_map = vec![0usize, 0];
+        let ter_before = vec![false, true];
+        let skipped_before = vec![false, false];
+        let opts = BackboneOptions::default()
+            .with_chain_breaks(ChainBreakPolicy::Bridge)
+            .with_missing_atoms(MissingAtomPolicy::LegacyCompact);
+
+        fill_dihedrals(&mut bb, &chain_map, &ter_before, &skipped_before, &opts)
+            .expect("LegacyCompact + Bridge should succeed");
+
+        assert_eq!(bb[0].psi, None);
+        assert_eq!(bb[1].phi, None);
+        assert_eq!(bb[1].omega, None);
     }
 }

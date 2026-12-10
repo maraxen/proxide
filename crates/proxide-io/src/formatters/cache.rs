@@ -107,6 +107,9 @@ pub struct CachedStructure {
     /// The chain vocabulary `chain_index` indexes, so a cache hit returns the
     /// same `unique_chain_ids` as the first call.
     pub unique_chain_ids: Option<Vec<String>>,
+    /// `(residue_index, res_name)` for UNK-typed residues in Atom37, so cache hits
+    /// return the same diagnostic field and warning as the first call.
+    pub unk_residues: Option<Vec<(usize, String)>>,
 }
 
 /// Per-atom arrays the Full format carries (see `FormattedFull`).
@@ -137,6 +140,7 @@ pub struct CachedStructureArgs {
     pub occupancies: Option<Vec<f32>>,
     pub residue_names: Option<Vec<String>>,
     pub insertion_codes: Option<Vec<String>>,
+    pub unk_residues: Option<Vec<(usize, String)>>,
 }
 
 impl CachedStructure {
@@ -156,6 +160,7 @@ impl CachedStructure {
             occupancies: args.occupancies,
             residue_names: args.residue_names,
             insertion_codes: args.insertion_codes,
+            unk_residues: args.unk_residues,
         }
     }
 }
@@ -315,6 +320,7 @@ mod tests {
             occupancies: None,
             residue_names: None,
             insertion_codes: None,
+            unk_residues: None,
         })
     }
 
@@ -515,5 +521,21 @@ mod tests {
         };
         assert_ne!(options_key(&base), options_key(&no_hetatm));
         assert_eq!(options_key(&no_hetatm), options_key(&rm_hetatm));
+
+        let altloc_keys: Vec<String> = ["occupancy", "first", "A", "B", "all"]
+            .into_iter()
+            .map(|mode| {
+                options_key(&OutputSpec {
+                    altloc: mode.to_string(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let unique_keys: std::collections::HashSet<&String> = altloc_keys.iter().collect();
+        assert_eq!(
+            unique_keys.len(),
+            altloc_keys.len(),
+            "distinct altloc modes must produce distinct cache keys"
+        );
     }
 }

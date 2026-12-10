@@ -295,6 +295,17 @@ class TestMissingAtomsFromAtomMask:
     result = measure_chi(positions, "LEU")
     assert result["chi2"] is None
 
+  @pytest.mark.parametrize("bad_val", [np.inf, -np.inf])
+  def test_non_finite_placed_atom_returns_none(self, bad_val: float):
+    frame = self._parsed_leu()
+    positions = np.array(frame.coordinates[0], dtype=np.float64)
+    mask = np.asarray(frame.atom_mask[0]).astype(bool)
+    cb = atom_order["CB"]
+    assert mask[cb]
+    positions[cb] = bad_val
+    result = measure_chi(positions, "LEU", atom_mask=mask)
+    assert result["chi1"] is None
+
 
 class TestMeasureChiAliasesAndNegativeControls:
   """CHARMM/AMBER protonated/disulfide aliases and UNK negative controls."""

@@ -39,7 +39,15 @@ impl ToPyDict for RawAtomData {
         dict.set_item("occupancies", self.occupancy.clone())?;
         dict.set_item("is_hetatm", self.is_hetatm.clone())?;
         dict.set_item("hetero", self.is_hetatm.clone())?;
+        dict.set_item("ter_before", self.ter_before.clone())?;
         dict.set_item("serial_numbers", self.serial_numbers.clone())?;
+        dict.set_item(
+            "alt_locs",
+            self.alt_locs
+                .iter()
+                .map(|c| c.to_string())
+                .collect::<Vec<String>>(),
+        )?;
         dict.set_item(
             "insertion_codes",
             self.insertion_codes
@@ -98,6 +106,9 @@ impl ToPyDict for CachedStructure {
         if let Some(ref occ) = self.occupancies {
             dict.set_item("occupancies", PyArray1::from_slice_bound(py, occ))?;
         }
+        if let Some(ref unk) = self.unk_residues {
+            dict.set_item("unk_residues", unk.clone())?;
+        }
         if let Some(ref per_atom) = self.full_per_atom {
             dict.set_item("atom_residue_ids", per_atom.atom_residue_ids.clone())?;
             dict.set_item("elements", per_atom.elements.clone())?;
@@ -135,6 +146,7 @@ impl ToPyDict for FormattedAtom37 {
             "occupancies",
             PyArray1::from_slice_bound(py, &self.occupancies),
         )?;
+        dict.set_item("unk_residues", &self.unk_residues)?;
         Ok(dict)
     }
 }

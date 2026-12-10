@@ -168,7 +168,7 @@ pub fn mdtraj_to_raw_atom_data(metadata: &MdtrajH5Result, frame: &MdtrajFrame) -
         num_atoms: metadata.num_atoms,
         is_hetatm: vec![false; metadata.num_atoms],
         hetero_from_records: false,
-        ter_atom_indices: Vec::new(),
+        ter_before: vec![false; metadata.num_atoms],
     }
 }
 

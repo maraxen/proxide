@@ -24,6 +24,7 @@
 
 #![allow(dead_code)]
 
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_physics::physics::constants::COULOMB_CONSTANT;
 use proxide_physics::physics::vdw::{combine_lj_parameters, compute_lj_energy};
 use std::f32::consts::PI;
@@ -31,9 +32,11 @@ use std::f32::consts::PI;
 /// UFF nonbonded parameters: (van der Waals radius Å, well depth kcal/mol)
 /// From Rappé et al. JACS 1992
 pub fn get_uff_params(element: &str) -> Option<(f32, f32)> {
+    if is_hydrogen(element) {
+        return Some((2.886, 0.044));
+    }
     let element_upper = element.to_uppercase();
     match element_upper.as_str() {
-        "H" => Some((2.886, 0.044)),
         "HE" => Some((2.362, 0.056)),
         "LI" => Some((2.451, 0.025)),
         "BE" => Some((2.745, 0.085)),
@@ -382,7 +385,7 @@ pub fn find_rotatable_groups(elements: &[String], bonds: &[[usize; 2]]) -> Vec<R
         }
     }
 
-    let is_hydrogen: Vec<bool> = elements.iter().map(|e| e.to_uppercase() == "H").collect();
+    let is_hydrogen: Vec<bool> = elements.iter().map(|e| is_hydrogen(e)).collect();
     let _is_nitrogen: Vec<bool> = elements.iter().map(|e| e.to_uppercase() == "N").collect();
 
     let mut groups = Vec::new();
@@ -756,6 +759,30 @@ mod tests {
         assert!(
             dist_to_h2 > 1.5,
             "Hydrogens should have moved away from each other"
+        );
+    }
+
+    #[test]
+    fn test_deuterium_uff_params_and_rotatable_groups() {
+        assert_eq!(get_uff_params("D"), get_uff_params("H"));
+        assert_eq!(get_uff_params("T"), get_uff_params("H"));
+
+        let elements: Vec<String> = vec![
+            "C".to_string(),
+            "C".to_string(),
+            "D".to_string(),
+            "D".to_string(),
+            "D".to_string(),
+            "D".to_string(),
+            "D".to_string(),
+            "D".to_string(),
+        ];
+        let bonds: Vec<[usize; 2]> = vec![[0, 1], [0, 2], [0, 3], [0, 4], [1, 5], [1, 6], [1, 7]];
+        let groups = find_rotatable_groups(&elements, &bonds);
+        assert_eq!(
+            groups.len(),
+            2,
+            "Perdeuterated ethane must expose 2 rotatable CD3 groups"
         );
     }
 }

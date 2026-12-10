@@ -13,10 +13,16 @@ how well that donor agreed at the positions both structures share.
         observed,                 # (n_res,) bool
         donors,                   # (n_donors, n_res, 3), fully observed
         ImputeConfig(method="nearest_frame", metric="rmsd"),
+        donor_observed=donor_obs, # optional (n_donors, n_res) bool from atom_mask
     )
     result.coordinates            # (n_res, 3), complete
     result.imputed_mask           # which positions were grafted
     result.provenance             # serialisable record of how
+
+When constructing ``donors`` (and optional ``donor_observed``) from ``Atom37``
+structures, always filter through ``atom_mask`` rather than using an all-zero
+coordinate heuristic: unplaced Atom37 slots are zero-filled, while a valid
+placed atom at the origin ``(0, 0, 0)`` has ``atom_mask == 1``.
 
 The default method is ``reject``. Completing a structure changes what everything
 downstream measures, so it has to be asked for explicitly -- a coverage gate that a

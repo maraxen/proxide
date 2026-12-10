@@ -34,8 +34,10 @@ def _is_frame_valid(frame: Protein) -> tuple[bool, str]:
   placed = None if frame.atom_mask is None else np.asarray(frame.atom_mask).astype(bool)
   if placed is not None and placed.shape == coords.shape[:-1]:
     coords = coords[placed]
-  if np.any(np.isnan(coords)):
-    return False, "NaN values in coordinates"
+  if np.any(~np.isfinite(coords)):
+    if np.any(np.isnan(coords)):
+      return False, "NaN values in coordinates"
+    return False, "Non-finite values in coordinates"
   return True, ""
 
 

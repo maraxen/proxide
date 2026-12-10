@@ -533,3 +533,43 @@ def test_tighter_epsilon_reports_fewer_ties():
   )
   assert loose.selection.n_within_epsilon == 10
   assert tight.selection.n_within_epsilon < loose.selection.n_within_epsilon
+
+
+def test_donor_observed_accepts_origin_when_true():
+  """A donor coordinate at (0, 0, 0) is valid when donor_observed is True."""
+  truth = helix(80)
+  truth[25] = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+  obs = gapped(80, [(24, 27)])
+  acceptor = truth.copy()
+  acceptor[~obs] = np.nan
+  donors = truth[None, :, :]
+  donor_obs = np.ones((1, 80), dtype=bool)
+
+  result = impute_frame(
+    acceptor, obs, donors, ImputeConfig(method="nearest_frame"), donor_observed=donor_obs
+  )
+  assert np.allclose(result.coordinates[25], [0.0, 0.0, 0.0], atol=1e-3)
+
+
+def test_donor_observed_rejects_false_entries_and_bad_shape():
+  truth = helix(40)
+  obs = gapped(40, [(15, 20)])
+  acceptor = truth.copy()
+  acceptor[~obs] = np.nan
+  donors = truth[None, :, :]
+
+  donor_obs = np.ones((1, 40), dtype=bool)
+  donor_obs[0, 17] = False
+  with pytest.raises(ValueError, match="donor_observed has False entries"):
+    impute_frame(
+      acceptor, obs, donors, ImputeConfig(method="nearest_frame"), donor_observed=donor_obs
+    )
+
+  with pytest.raises(ValueError, match="donor_observed must be"):
+    impute_frame(
+      acceptor,
+      obs,
+      donors,
+      ImputeConfig(method="nearest_frame"),
+      donor_observed=np.ones((2, 40), dtype=bool),
+    )

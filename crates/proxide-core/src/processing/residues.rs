@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+use crate::chem::masses::is_hydrogen;
 use crate::chem::{
     build_resname_to_idx, chem_comp_type, is_peptide_linking_type, resolve_variant_alias,
     AliasMatchConfig, ResidueNamingConvention, UNK_RESTYPE_INDEX,
@@ -167,6 +168,25 @@ impl ProcessedStructure {
             residue_atoms.entry(res_id).or_default().push(i);
         }
 
+        // Precompute cumulative TER-segment index per atom in source order so
+        // `ter_positions` detects explicit `TER` boundaries even across dropped
+        // HETATMs/waters, mid-residue `TER` records, or out-of-order residue
+        // numbering (e.g. `51-100, TER, 1-50`, debt #3228).
+        let has_any_ter = raw_atoms.ter_before.iter().any(|&b| b);
+        let atom_seg: Vec<usize> = if has_any_ter {
+            let mut seg = 0usize;
+            let mut segs = Vec::with_capacity(raw_atoms.num_atoms);
+            for i in 0..raw_atoms.num_atoms {
+                if raw_atoms.ter_before.get(i).copied().unwrap_or(false) {
+                    seg += 1;
+                }
+                segs.push(seg);
+            }
+            segs
+        } else {
+            Vec::new()
+        };
+
         // Sort residues by chain and residue number
         let mut residue_ids: Vec<_> = residue_atoms.keys().cloned().collect();
         residue_ids.sort_by(|a, b| {
@@ -178,6 +198,11 @@ impl ProcessedStructure {
 
         // Initialize classification containers
         let mut residue_info = Vec::with_capacity(residue_ids.len());
+        let mut residue_segs: Vec<(usize, usize)> = if has_any_ter {
+            Vec::with_capacity(residue_ids.len())
+        } else {
+            Vec::new()
+        };
         let mut ligand_groups = Vec::new();
         let mut solvent_atoms = Vec::new();
         let mut ion_atoms = Vec::new();
@@ -185,7 +210,7 @@ impl ProcessedStructure {
 
         let resname_to_idx = build_resname_to_idx();
         // Common solvent residue names
-        let solvent_names = ["HOH", "WAT", "TIP3", "SOL", "DOD"];
+        let solvent_names = ["HOH", "WAT", "TIP3", "SOL", "DOD", "D2O", "HDO"];
 
         for res_id in &residue_ids {
             let atom_indices = &residue_atoms[res_id];
@@ -193,14 +218,14 @@ impl ProcessedStructure {
             let res_name = &raw_atoms.res_names[start_atom];
             let is_hetatm = raw_atoms.is_hetatm[start_atom];
 
-            // Observed heavy atom names (element != "H") for this residue
+            // Observed heavy atom names (!is_hydrogen) for this residue
             // instance, used by the CHARMM/AMBER alias-resolution
             // atom-composition check below. Computed regardless of is_hetatm,
             // since a variant name (e.g. HSD) can in principle arrive under
             // either record type.
             let observed_heavy_atoms: HashSet<&str> = atom_indices
                 .iter()
-                .filter(|&&idx| raw_atoms.elements[idx] != "H")
+                .filter(|&&idx| !is_hydrogen(&raw_atoms.elements[idx]))
                 .map(|&idx| raw_atoms.atom_names[idx].as_str())
                 .collect();
 
@@ -266,6 +291,13 @@ impl ProcessedStructure {
                     start_atom,
                     num_atoms: atom_indices.len(),
                 });
+                if has_any_ter {
+                    let (lo, hi) = atom_indices
+                        .iter()
+                        .map(|&idx| atom_seg[idx])
+                        .fold((usize::MAX, 0usize), |(lo, hi), s| (lo.min(s), hi.max(s)));
+                    residue_segs.push((lo, hi));
+                }
             } else {
                 // HETATM Processing
                 let is_solvent = solvent_names.contains(&res_name.as_str());
@@ -315,20 +347,16 @@ impl ProcessedStructure {
         let num_residues = residue_info.len();
         let num_chains = chain_indices.len();
 
-        // Map atom-level TER indices onto residue-boundary indices (1..num_residues).
+        // Map atom-level TER segments onto residue-boundary indices (1..num_residues).
+        // Comparing [lo, hi] segment intervals handles normal TER, intervening
+        // HETATMs/waters, mid-residue TER (both adjacent boundaries severed),
+        // and out-of-order chains such as `51-100, TER, 1-50` (debt #3228).
         let mut ter_positions = Vec::new();
-        if !raw_atoms.ter_atom_indices.is_empty() && num_residues > 1 {
+        if has_any_ter && num_residues > 1 {
             for r in 1..num_residues {
-                let prev = &residue_info[r - 1];
-                let curr = &residue_info[r];
-                let prev_last = prev.start_atom + prev.num_atoms.saturating_sub(1);
-                let curr_first = curr.start_atom;
-                if prev_last < curr_first
-                    && raw_atoms
-                        .ter_atom_indices
-                        .iter()
-                        .any(|&t| prev_last < t && t <= curr_first)
-                {
+                let (prev_lo, prev_hi) = residue_segs[r - 1];
+                let (curr_lo, curr_hi) = residue_segs[r];
+                if prev_lo != curr_hi || prev_hi != curr_lo {
                     ter_positions.push(r);
                 }
             }
@@ -548,74 +576,7 @@ impl ProcessedStructure {
             return Ok(self);
         }
 
-        let old_raw = self.raw_atoms;
-        let mut filtered = RawAtomData::with_capacity(kept_count);
-        filtered.hetero_from_records = old_raw.hetero_from_records;
-
-        let mut pending_ter = false;
-        for (i, &keep) in keep_mask.iter().enumerate() {
-            if old_raw.ter_atom_indices.contains(&i) {
-                pending_ter = true;
-            }
-            if !keep {
-                continue;
-            }
-            if pending_ter && filtered.num_atoms > 0 {
-                filtered.ter_atom_indices.push(filtered.num_atoms);
-            }
-            pending_ter = false;
-
-            filtered
-                .coords
-                .extend_from_slice(&old_raw.coords[i * 3..i * 3 + 3]);
-            filtered.atom_names.push(old_raw.atom_names[i].clone());
-            filtered.elements.push(old_raw.elements[i].clone());
-            filtered.serial_numbers.push(old_raw.serial_numbers[i]);
-            filtered.alt_locs.push(old_raw.alt_locs[i]);
-            filtered.res_names.push(old_raw.res_names[i].clone());
-            filtered.res_ids.push(old_raw.res_ids[i]);
-            filtered.insertion_codes.push(old_raw.insertion_codes[i]);
-            filtered.chain_ids.push(old_raw.chain_ids[i].clone());
-            filtered.b_factors.push(old_raw.b_factors[i]);
-            filtered.occupancy.push(old_raw.occupancy[i]);
-            filtered.is_hetatm.push(old_raw.is_hetatm[i]);
-
-            if let Some(ref c) = old_raw.charges {
-                if !c.is_empty() {
-                    filtered
-                        .charges
-                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(c.get(i).copied().unwrap_or(0.0));
-                }
-            }
-            if let Some(ref r) = old_raw.radii {
-                if !r.is_empty() {
-                    filtered
-                        .radii
-                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(r.get(i).copied().unwrap_or(0.0));
-                }
-            }
-            if let Some(ref s) = old_raw.sigmas {
-                if !s.is_empty() {
-                    filtered
-                        .sigmas
-                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(s.get(i).copied().unwrap_or(0.0));
-                }
-            }
-            if let Some(ref e) = old_raw.epsilons {
-                if !e.is_empty() {
-                    filtered
-                        .epsilons
-                        .get_or_insert_with(|| Vec::with_capacity(kept_count))
-                        .push(e.get(i).copied().unwrap_or(0.0));
-                }
-            }
-
-            filtered.num_atoms += 1;
-        }
-
+        let filtered = self.raw_atoms.filter_atoms(|i| keep_mask[i]);
         Self::from_raw_with_config(filtered, config)
     }
 }
@@ -661,91 +622,31 @@ pub fn rebuild_topology(
         old_to_new[old_idx] = new_idx;
     }
 
-    // 3. Permute RawAtomData
+    // 3. Permute RawAtomData while preserving TER boundaries in sorted residue order
+    let ter_res_set: HashSet<usize> = structure.ter_positions.iter().copied().collect();
+    let first_atom_to_res: HashMap<usize, usize> = structure
+        .residue_info
+        .iter()
+        .enumerate()
+        .map(|(r, info)| (info.start_atom, r))
+        .collect();
+    let old_molecule_type = structure.molecule_type;
     let old_raw = structure.raw_atoms;
-    let mut new_raw = RawAtomData::new();
-    new_raw.num_atoms = n;
+    let mut new_raw = RawAtomData::with_capacity(n);
     // A permutation keeps every atom, so the flag's provenance carries over.
     new_raw.hetero_from_records = old_raw.hetero_from_records;
 
-    // Pre-allocate vectors
-    // new_raw.ids removed - not a field
-    // RawAtomData fields are: coords, atom_names, elements, serial_numbers, ...
-    // Wait, check definition in mod.rs: "pub serial_numbers: Vec<i32>".
-    // "pub res_ids: Vec<i32>".
-    // I need to match fields exactly.
-
-    new_raw.coords = Vec::with_capacity(n * 3);
-    new_raw.atom_names = Vec::with_capacity(n);
-    new_raw.elements = Vec::with_capacity(n);
-    new_raw.serial_numbers = Vec::with_capacity(n);
-    new_raw.alt_locs = Vec::with_capacity(n);
-    new_raw.res_names = Vec::with_capacity(n);
-    new_raw.res_ids = Vec::with_capacity(n);
-    new_raw.insertion_codes = Vec::with_capacity(n);
-    new_raw.chain_ids = Vec::with_capacity(n);
-    new_raw.b_factors = Vec::with_capacity(n);
-    new_raw.occupancy = Vec::with_capacity(n);
-    new_raw.is_hetatm = Vec::with_capacity(n);
-
-    // Manual loop over sorted indices
-    for &idx in &indices {
-        new_raw
-            .coords
-            .extend_from_slice(&old_raw.coords[idx * 3..idx * 3 + 3]);
-        new_raw.atom_names.push(old_raw.atom_names[idx].clone());
-        new_raw.elements.push(old_raw.elements[idx].clone());
-        new_raw.serial_numbers.push(old_raw.serial_numbers[idx]);
-        new_raw.alt_locs.push(old_raw.alt_locs[idx]);
-        new_raw.res_names.push(old_raw.res_names[idx].clone());
-        new_raw.res_ids.push(old_raw.res_ids[idx]);
-        new_raw.insertion_codes.push(old_raw.insertion_codes[idx]);
-        new_raw.chain_ids.push(old_raw.chain_ids[idx].clone());
-        new_raw.b_factors.push(old_raw.b_factors[idx]);
-        new_raw.occupancy.push(old_raw.occupancy[idx]);
-        new_raw.is_hetatm.push(old_raw.is_hetatm[idx]);
-
-        if let Some(ref c) = old_raw.charges {
-            if !c.is_empty() {
-                new_raw
-                    .charges
-                    .get_or_insert_with(|| Vec::with_capacity(n))
-                    .push(c.get(idx).copied().unwrap_or(0.0));
+    for (new_idx, &old_idx) in indices.iter().enumerate() {
+        let ter = match first_atom_to_res.get(&old_idx) {
+            Some(&r) => r > 0 && ter_res_set.contains(&r),
+            None => {
+                new_idx > 0
+                    && old_molecule_type[old_idx] != 0
+                    && old_raw.ter_before.get(old_idx).copied().unwrap_or(false)
             }
-        }
-        if let Some(ref r) = old_raw.radii {
-            if !r.is_empty() {
-                new_raw
-                    .radii
-                    .get_or_insert_with(|| Vec::with_capacity(n))
-                    .push(r.get(idx).copied().unwrap_or(0.0));
-            }
-        }
-        if let Some(ref s) = old_raw.sigmas {
-            if !s.is_empty() {
-                new_raw
-                    .sigmas
-                    .get_or_insert_with(|| Vec::with_capacity(n))
-                    .push(s.get(idx).copied().unwrap_or(0.0));
-            }
-        }
-        if let Some(ref e) = old_raw.epsilons {
-            if !e.is_empty() {
-                new_raw
-                    .epsilons
-                    .get_or_insert_with(|| Vec::with_capacity(n))
-                    .push(e.get(idx).copied().unwrap_or(0.0));
-            }
-        }
+        };
+        new_raw.push_atom_from(&old_raw, old_idx, ter);
     }
-
-    new_raw.ter_atom_indices = old_raw
-        .ter_atom_indices
-        .iter()
-        .copied()
-        .filter(|&t| t < n)
-        .map(|t| old_to_new[t])
-        .collect();
 
     // 4. Remap Bonds
     let mut new_bonds = Vec::with_capacity(bonds.len());
@@ -1594,5 +1495,95 @@ mod tests {
             rebuilt.raw_atoms.epsilons.as_deref(),
             Some(&[0.1, 0.0, 0.2][..])
         );
+    }
+
+    fn mk_backbone_atom(
+        serial: i32,
+        atom_name: &str,
+        res_name: &str,
+        chain_id: &str,
+        res_seq: i32,
+        is_hetatm: bool,
+    ) -> AtomRecord {
+        AtomRecord {
+            serial,
+            atom_name: atom_name.to_string(),
+            alt_loc: ' ',
+            res_name: res_name.to_string(),
+            chain_id: chain_id.to_string(),
+            res_seq,
+            i_code: ' ',
+            x: serial as f32,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: atom_name.chars().next().unwrap_or('C').to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm,
+        }
+    }
+
+    #[test]
+    fn test_out_of_order_chain_ter_preserved_and_survives_rebuild_topology() {
+        // Out-of-order residue numbering in a single chain: 51-52, TER, 1-2.
+        let mut raw = RawAtomData::new();
+        raw.add_atom(mk_backbone_atom(1, "CA", "ALA", "A", 51, false));
+        raw.add_atom(mk_backbone_atom(2, "CA", "ALA", "A", 52, false));
+        raw.add_atom_with_ter(mk_backbone_atom(3, "CA", "ALA", "A", 1, false), true);
+        raw.add_atom(mk_backbone_atom(4, "CA", "ALA", "A", 2, false));
+
+        let cfg = ResidueClassificationConfig::default();
+        let processed = ProcessedStructure::from_raw_with_config(raw, cfg).unwrap();
+        let res_ids: Vec<i32> = processed.residue_info.iter().map(|r| r.res_id).collect();
+        assert_eq!(res_ids, vec![1, 2, 51, 52]);
+        // Boundary r=2 separates res 2 (post-TER segment) from res 51 (pre-TER segment).
+        assert_eq!(processed.ter_positions, vec![2]);
+
+        // Appending a hydrogen atom and rebuilding topology must keep the TER boundary at r=2
+        // and must NOT leave a stray ter_before[0] = true on res 1.
+        let mut with_h = processed;
+        with_h
+            .raw_atoms
+            .add_atom(mk_backbone_atom(5, "HA", "ALA", "A", 1, false));
+        with_h.molecule_type.push(0);
+        let (rebuilt, _) = rebuild_topology(with_h, vec![[2, 4]], cfg).unwrap();
+        assert_eq!(rebuilt.ter_positions, vec![2]);
+        assert!(!rebuilt.raw_atoms.ter_before[0]);
+        assert_eq!(
+            rebuilt.raw_atoms.ter_before.iter().filter(|&&b| b).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_filter_by_output_spec_propagates_ter_across_dropped_solvent_and_hetatm() {
+        let mut raw = RawAtomData::new();
+        // Leading water with TER before first protein residue (dropped -> ter_before[0] stays false)
+        raw.add_atom(mk_backbone_atom(1, "O", "HOH", "A", 900, true));
+        raw.add_atom_with_ter(mk_backbone_atom(2, "CA", "ALA", "A", 1, false), true);
+        // TER followed by dropped water before next protein residue -> TER propagates to res 2
+        raw.add_atom_with_ter(mk_backbone_atom(3, "O", "HOH", "A", 901, true), true);
+        raw.add_atom(mk_backbone_atom(4, "CA", "GLY", "A", 2, false));
+        // Dropped ligand followed by TER before res 3 -> TER propagates to res 3
+        raw.add_atom(mk_backbone_atom(5, "C1", "LIG", "A", 902, true));
+        raw.add_atom(mk_backbone_atom(6, "C2", "LIG", "A", 902, true));
+        raw.add_atom_with_ter(mk_backbone_atom(7, "CA", "SER", "A", 3, false), true);
+
+        let cfg = ResidueClassificationConfig::default();
+        let spec = crate::spec::OutputSpec {
+            remove_solvent: true,
+            remove_hetatm: true,
+            ..Default::default()
+        };
+        let filtered = ProcessedStructure::from_raw_with_config(raw, cfg)
+            .unwrap()
+            .filter_by_output_spec(&spec, cfg)
+            .unwrap();
+
+        assert_eq!(filtered.raw_atoms.num_atoms, 3);
+        assert_eq!(filtered.raw_atoms.ter_before, vec![false, true, true]);
+        assert_eq!(filtered.ter_positions, vec![1, 2]);
     }
 }

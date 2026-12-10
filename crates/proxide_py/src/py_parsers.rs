@@ -50,7 +50,10 @@ fn scale_all(flat: &mut [f32], factor: f32) {
 /// Parse a PDB file and return raw atom data (low-level)
 /// Returns first model only for backward compatibility.
 #[pyfunction]
-pub fn parse_pdb(py: Python<'_>, path: String) -> PyResult<PyObject> {
+#[pyo3(signature = (path, altloc="all"))]
+pub fn parse_pdb(py: Python<'_>, path: String, altloc: &str) -> PyResult<PyObject> {
+    let altloc_mode =
+        processing::AltlocMode::parse(altloc).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let (raw_data, model_ids) = py
         .allow_threads(|| formats::pdb::parse_pdb_file(&path).map_err(|e| e.to_string()))
         .map_err(|e| {
@@ -60,8 +63,9 @@ pub fn parse_pdb(py: Python<'_>, path: String) -> PyResult<PyObject> {
     // Filter to first model only (legacy behavior)
     let first_model = model_ids.first().copied().unwrap_or(1);
     let filtered = processing::filter_models(&raw_data, &model_ids, &[first_model]);
+    let resolved = processing::resolve_altlocs(&filtered, altloc_mode);
 
-    filtered.to_py_dict(py).map(|dict| dict.into_py(py))
+    resolved.to_py_dict(py).map(|dict| dict.into_py(py))
 }
 
 /// Parse a numbering option (`"auth"` | `"label"`) or raise `ValueError`.
@@ -70,15 +74,46 @@ fn parse_numbering(numbering: &str) -> PyResult<formats::mmcif::MmcifNumbering> 
         .map_err(pyo3::exceptions::PyValueError::new_err)
 }
 
+fn detect_mmcif(path: &str, bytes: Option<&[u8]>) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".cif") || lower.ends_with(".mmcif") {
+        return true;
+    }
+    if lower.ends_with(".pdb") || lower.ends_with(".ent") || lower.ends_with(".brk") {
+        return false;
+    }
+    if let Some(buf) = bytes {
+        let head = &buf[..buf.len().min(4096)];
+        let s = String::from_utf8_lossy(head);
+        return s.contains("data_") || s.contains("_atom_site.");
+    }
+    if let Ok(mut f) = std::fs::File::open(path) {
+        use std::io::Read;
+        let mut buf = [0u8; 4096];
+        if let Ok(n) = f.read(&mut buf) {
+            let s = String::from_utf8_lossy(&buf[..n]);
+            return s.contains("data_") || s.contains("_atom_site.");
+        }
+    }
+    false
+}
+
 /// Parse an mmCIF file and return raw atom data (low-level).
 ///
 /// `numbering="auth"` (default) reads `auth_asym_id` / `auth_seq_id`; `"label"`
 /// reads `label_asym_id` / `label_seq_id`. Each falls back to the other when its
 /// column is absent.
 #[pyfunction]
-#[pyo3(signature = (path, numbering="auth"))]
-pub fn parse_mmcif(py: Python<'_>, path: String, numbering: &str) -> PyResult<PyObject> {
+#[pyo3(signature = (path, numbering="auth", altloc="all"))]
+pub fn parse_mmcif(
+    py: Python<'_>,
+    path: String,
+    numbering: &str,
+    altloc: &str,
+) -> PyResult<PyObject> {
     let numbering = parse_numbering(numbering)?;
+    let altloc_mode =
+        processing::AltlocMode::parse(altloc).map_err(pyo3::exceptions::PyValueError::new_err)?;
     let (raw_data, model_ids) = py
         .allow_threads(|| {
             formats::mmcif::parse_mmcif_file_with(&path, numbering).map_err(|e| e.to_string())
@@ -87,11 +122,69 @@ pub fn parse_mmcif(py: Python<'_>, path: String, numbering: &str) -> PyResult<Py
             pyo3::exceptions::PyValueError::new_err(format!("mmCIF parsing failed: {}", e))
         })?;
 
+    let (resolved, resolved_models) =
+        processing::resolve_altlocs_with_models(&raw_data, &model_ids, altloc_mode);
+
     // One model id per atom (pdbx_PDB_model_num), so altloc resolution can keep
     // models apart.
-    let dict = raw_data.to_py_dict(py)?;
-    dict.set_item("model_ids", model_ids)?;
+    let dict = resolved.to_py_dict(py)?;
+    dict.set_item("model_ids", resolved_models)?;
     Ok(dict.into_py(py))
+}
+
+/// Compute a boolean keep mask for altloc resolution in Rust.
+/// Returns `None` when no atoms are dropped (no-op).
+#[pyfunction]
+#[pyo3(signature = (atom_names, res_ids, chain_ids, occupancies, b_factors, alt_locs=None, insertion_codes=None, model_ids=None, mode="occupancy"))]
+pub fn _resolve_altlocs(
+    atom_names: Vec<String>,
+    res_ids: Vec<i32>,
+    chain_ids: Vec<String>,
+    occupancies: Vec<f32>,
+    b_factors: Vec<f32>,
+    alt_locs: Option<Vec<String>>,
+    insertion_codes: Option<Vec<String>>,
+    model_ids: Option<Vec<usize>>,
+    mode: &str,
+) -> PyResult<Option<Vec<bool>>> {
+    let altloc_mode =
+        processing::AltlocMode::parse(mode).map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let n = atom_names.len();
+    if res_ids.len() != n
+        || chain_ids.len() != n
+        || occupancies.len() != n
+        || b_factors.len() != n
+        || alt_locs.as_ref().is_some_and(|v| v.len() != n)
+        || insertion_codes.as_ref().is_some_and(|v| v.len() != n)
+        || model_ids.as_ref().is_some_and(|v| v.len() != n)
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "All per-atom arrays must have the same length",
+        ));
+    }
+    let alt_chars: Vec<char> = alt_locs
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.chars().next().unwrap_or(' '))
+        .collect();
+    let icode_chars: Vec<char> = insertion_codes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| s.chars().next().unwrap_or(' '))
+        .collect();
+    let models = model_ids.unwrap_or_default();
+    Ok(processing::resolve_altlocs_keep_mask(
+        n,
+        &models,
+        &chain_ids,
+        &res_ids,
+        &icode_chars,
+        &atom_names,
+        &alt_chars,
+        &occupancies,
+        &b_factors,
+        altloc_mode,
+    ))
 }
 
 /// Parse a batch of mmCIF files concurrently via Rust rayon (#2642).
@@ -459,6 +552,24 @@ pub fn _hetatm_residues() -> Vec<&'static str> {
     formatters::residue_policy::HETATM_RESIDUES.to_vec()
 }
 
+/// Emit a silenceable `UserWarning` when Atom37 formats UNK-typed residues.
+fn warn_unk_atom37(py: Python, unk_residues: &[(usize, String)]) -> PyResult<()> {
+    if unk_residues.is_empty() {
+        return Ok(());
+    }
+    let (count, summary) = formatters::format_residue_summary(unk_residues);
+    let msg = format!(
+        "{} residues typed as UNK in Atom37 (atoms still placed by name): {}",
+        count, summary
+    );
+    PyErr::warn_bound(
+        py,
+        &py.get_type_bound::<pyo3::exceptions::PyUserWarning>(),
+        &msg,
+        1,
+    )
+}
+
 /// Format-cache counters (hits, misses, entries) for tests. Private: not in `__all__`.
 #[pyfunction]
 pub fn _format_cache_stats() -> (u64, u64, usize) {
@@ -479,6 +590,8 @@ pub fn parse_structure(
 ) -> PyResult<PyObject> {
     let spec = spec.map(|s| s.borrow().inner.clone()).unwrap_or_default();
     let numbering = parse_numbering(numbering)?;
+    let _ = processing::AltlocMode::parse(&spec.altloc)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
 
     // Check cache (only if features are simple). The cache key has no model
     // selection in it, so a parse that selects models is never cached or
@@ -496,7 +609,15 @@ pub fn parse_structure(
     // With caching on, read the file once: the cache key and the parse both use these
     // bytes, so the stored entry always describes what was parsed even if the file
     // changes on disk. With caching off the parser streams the file as before.
-    let is_cif = path.ends_with(".cif") || path.ends_with(".mmcif");
+    let bytes: Option<Vec<u8>> = if should_cache {
+        Some(py.allow_threads(|| std::fs::read(&path)).map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("Structure parsing failed: {}", e))
+        })?)
+    } else {
+        None
+    };
+
+    let is_cif = detect_mmcif(&path, bytes.as_deref());
     // The numbering changes what an mmCIF parse returns, so it is part of the
     // cache key for mmCIF input (PDB parses do not depend on it and share entries).
     let options = if is_cif {
@@ -507,13 +628,6 @@ pub fn parse_structure(
         )
     } else {
         formatters::cache::options_key(&spec)
-    };
-    let bytes: Option<Vec<u8>> = if should_cache {
-        Some(py.allow_threads(|| std::fs::read(&path)).map_err(|e| {
-            pyo3::exceptions::PyValueError::new_err(format!("Structure parsing failed: {}", e))
-        })?)
-    } else {
-        None
     };
 
     let cache_key = match &bytes {
@@ -529,6 +643,9 @@ pub fn parse_structure(
     if let Some(key) = &cache_key {
         if let Some(cached) = formatters::get_cached(key) {
             log::debug!("Cache hit for {}", path);
+            if let Some(ref unk) = cached.unk_residues {
+                warn_unk_atom37(py, unk)?;
+            }
             return cached.to_py_dict(py).map(|d| d.into_py(py));
         }
     }
@@ -600,11 +717,23 @@ fn process_models(
         && !spec.infer_bonds
         && !spec.add_hydrogens;
 
-    // 2. Identify and Filter Models
-    let split_data = processing::models::split_by_model(raw_data_all, model_ids);
+    // 2. Resolve Altlocs, then Identify and Filter Models
+    let altloc_mode = processing::AltlocMode::parse(&spec.altloc)
+        .map_err(pyo3::exceptions::PyValueError::new_err)?;
+    let resolved_pair;
+    let (raw_data_resolved, model_ids_resolved): (&RawAtomData, &[usize]) =
+        if altloc_mode == processing::AltlocMode::All {
+            (raw_data_all, model_ids)
+        } else {
+            resolved_pair =
+                processing::resolve_altlocs_with_models(raw_data_all, model_ids, altloc_mode);
+            (&resolved_pair.0, &resolved_pair.1)
+        };
+
+    let split_data = processing::models::split_by_model(raw_data_resolved, model_ids_resolved);
 
     let mut unique_models = Vec::new();
-    for &m in model_ids.iter() {
+    for &m in model_ids_resolved.iter() {
         if !unique_models.contains(&m) {
             unique_models.push(m);
         }
@@ -779,6 +908,8 @@ fn process_models(
                     pyo3::exceptions::PyValueError::new_err(format!("Formatting failed: {}", e))
                 })?;
 
+            warn_unk_atom37(py, &ref_formatted.unk_residues)?;
+
             let dict = ref_formatted.to_py_dict(py)?;
 
             // --- Multi-Model Stacking for Atom37 ---
@@ -942,6 +1073,7 @@ fn process_models(
                     coord_shape: None,
                     full_per_atom: None,
                     unique_chain_ids: None,
+                    unk_residues: Some(ref_formatted.unk_residues.clone()),
                 })
             } else {
                 None
@@ -956,23 +1088,11 @@ fn process_models(
 
             // Emit UserWarning if there are unplaced residues
             if !formatted.unplaced_residues.is_empty() {
-                let count = formatted.unplaced_residues.len();
-                let names: Vec<String> = formatted
-                    .unplaced_residues
-                    .iter()
-                    .take(10)
-                    .map(|(idx, name)| format!("RES#{}{}", idx, name))
-                    .collect();
-                let suffix = if count > 10 {
-                    format!(" (+{} more)", count - 10)
-                } else {
-                    String::new()
-                };
+                let (count, summary) =
+                    formatters::format_residue_summary(&formatted.unplaced_residues);
                 let msg = format!(
-                    "{} residues with atoms but no atom14 layout: {}{}",
-                    count,
-                    names.join(", "),
-                    suffix
+                    "{} residues with atoms but no atom14 layout: {}",
+                    count, summary
                 );
 
                 PyErr::warn_bound(
@@ -1020,6 +1140,7 @@ fn process_models(
                     // of the same file returned less than the first
                     // (backlog #5684 / debt #2353).
                     unique_chain_ids: None,
+                    unk_residues: None,
                     full_per_atom: Some(formatters::FullPerAtom {
                         atom_residue_ids: formatted.atom_residue_ids.clone(),
                         elements: formatted.elements.clone(),

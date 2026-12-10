@@ -35,7 +35,7 @@
 
 use crate::formats::field_parse::{self, TokenFieldErrorKind};
 use proxide_core::chem::elements::canonical_element_symbol;
-use proxide_core::chem::masses::infer_element;
+use proxide_core::chem::masses::infer_element_with_context;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::BufRead;
@@ -220,6 +220,12 @@ pub struct PdbAtomRecord {
     /// True when an explicit `TER` record occurred between the preceding atom
     /// and this atom, including across a `MODEL`/`ENDMDL` boundary (debt #3215).
     /// A `TER` before the file's first atom marks nothing.
+    ///
+    /// Contract (debt #3228 item 6): `ter_before` tracks explicit `TER` records
+    /// only. `MODEL`/`ENDMDL` boundaries without an explicit `TER` leave
+    /// `ter_before == false` (pinned by `model_boundary_without_ter_marks_nothing`);
+    /// model separation is tracked separately via `PdbAtomRecord::model` /
+    /// `model_ids`.
     pub ter_before: bool,
 }
 
@@ -454,9 +460,11 @@ fn check_residue_reappearance(
 /// `None` for an empty or unknown symbol; the caller turns that into a loud
 /// error.
 ///
-/// Deuterium: a filled `D` column gives `D`. A blank column whose atom name
-/// starts with `D` raises, because `infer_element` does not determine an element
-/// from it (debt #2918 tracks residue-aware inference).
+/// Deuterium: a filled `D` column gives `D`. A blank column uses residue- and
+/// `HETATM`-aware [`infer_element_with_context`] (#2918), so heavy water
+/// (`DOD`/`D2O`) and neutron-diffraction protein `D*` names resolve to `D`,
+/// `HETATM` single-atom ions (`CA`/`NA`/etc.) resolve to their ion element, and
+/// ambiguous `HETATM` `D*` names (e.g. `D1` in `ION`) still raise.
 pub(crate) fn normalize_element_symbol(raw: &str) -> Option<String> {
     canonical_element_symbol(raw).map(str::to_string)
 }
@@ -507,9 +515,10 @@ fn parse_atom_record(
     // a line that ends mid-way through this field still yields whatever
     // characters are actually there, and blank is decided on THAT slice, not
     // on the line's overall length.
+    let is_hetatm = record == "HETATM";
     let element_field = partial_str(s, 76, 78).trim();
     let element = if element_field.is_empty() {
-        infer_element(atom_name.trim())
+        infer_element_with_context(atom_name.trim(), res_name.trim(), is_hetatm)
             .map(str::to_string)
             .ok_or_else(|| {
                 PdbFieldError::new(
@@ -624,6 +633,8 @@ pub fn parse_pdb_records<R: BufRead>(mut reader: R) -> Result<Vec<PdbAtomRecord>
                 records.push(rec);
             }
             "MODEL" => {
+                // Model boundaries without an explicit TER intentionally do not set
+                // `pending_ter`; model identity is carried on `rec.model` / `model_ids`.
                 current_model = parse_model_number(line_bytes, line_no)?;
             }
             "TER" => {
@@ -633,6 +644,9 @@ pub fn parse_pdb_records<R: BufRead>(mut reader: R) -> Result<Vec<PdbAtomRecord>
             }
             "ENDMDL" | "ANISOU" => {
                 // Explicitly ignored, matching pdb.rs's existing behaviour.
+                // Note: `pending_ter` is preserved across `ENDMDL` so a trailing
+                // `TER` before `ENDMDL` still marks the next model's first atom
+                // when models are concatenated (see `ter_before_endmdl_marks_first_atom_of_next_model`).
             }
             _ => {
                 // Any other record (REMARK, HEADER, CRYST1, AUTHOR, ...):
@@ -964,11 +978,24 @@ ATOM      3  N   ALA A   2      2.000   0.000   0.000  1.00  0.00           N
     }
 
     #[test]
-    fn deuterium_filled_column_gives_d_and_blank_d_prefixed_name_raises() {
-        // A filled D column is the deuterium symbol. A blank column with a
-        // D-prefixed name is not carbon; it raises until debt #2918 lands.
+    fn deuterium_filled_column_and_context_aware_blank_d_names() {
+        // A filled D column is the deuterium symbol. Under protein ATOM context
+        // (BASE_LINE uses ALA), blank-column neutron D* names resolve to D,
+        // while non-protein/non-heavy-water HETATM D1 (e.g. ION) still raises.
         assert_eq!(parsed_element("D", " D").unwrap(), "D");
-        let err = parsed_element("D1", "  ").unwrap_err();
+        assert_eq!(parsed_element("D1", "  ").unwrap(), "D");
+        assert_eq!(parsed_element("DA", "  ").unwrap(), "D");
+        assert_eq!(parsed_element("1DB2", "  ").unwrap(), "D");
+        // Carbon-delta names remain carbon.
+        assert_eq!(parsed_element("CD", "  ").unwrap(), "C");
+        assert_eq!(parsed_element("CD1", "  ").unwrap(), "C");
+
+        let mut het_ion = BASE_LINE.as_bytes().to_vec();
+        set_field(&mut het_ion, 0, 6, "HETATM");
+        set_field(&mut het_ion, 12, 16, " D1 ");
+        set_field(&mut het_ion, 17, 20, "ION");
+        set_field(&mut het_ion, 76, 78, "  ");
+        let err = parse_pdb_records(&het_ion[..]).unwrap_err();
         assert_eq!(err.kind, PdbFieldErrorKind::UnknownElement);
     }
 

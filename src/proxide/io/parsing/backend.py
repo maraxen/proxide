@@ -90,6 +90,17 @@ def _slice_if_len(arr: Any | None, mask: np.ndarray, expected_len: int) -> Any |
   return arr
 
 
+def _remap_residue_pairs(
+  pairs: tuple[tuple[int, str], ...] | None,
+  res_mask: np.ndarray | None,
+) -> tuple[tuple[int, str], ...] | None:
+  """Filter and re-index ``(res_idx, res_name)`` diagnostic pairs under ``res_mask``."""
+  if pairs is None or res_mask is None:
+    return pairs
+  old_to_new = {int(old): new for new, old in enumerate(np.flatnonzero(res_mask))}
+  return tuple((old_to_new[idx], name) for idx, name in pairs if idx in old_to_new)
+
+
 def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protein:  # noqa: C901, PLR0912, PLR0915
   """Filter a Protein (Atom37/Atom14 or Full) to the requested chain ID(s)."""
   target_chains = {chain_id} if isinstance(chain_id, str) else set(chain_id)
@@ -296,6 +307,8 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     numbering=obj.numbering,
     coulomb14scale=getattr(obj, "coulomb14scale", None),
     lj14scale=getattr(obj, "lj14scale", None),
+    unk_residues=_remap_residue_pairs(getattr(obj, "unk_residues", None), res_mask),
+    unplaced_residues=_remap_residue_pairs(getattr(obj, "unplaced_residues", None), res_mask),
   )
 
 
@@ -363,6 +376,7 @@ def load_rust(
     "include_hetatm": kwargs.get("include_hetatm", True),
     "remove_hetatm": kwargs.get("remove_hetatm", False),
     "modified_residue_typing": modified_residue_typing,
+    "altloc": kwargs.get("altloc", "occupancy"),
   }
   if coord_format is not None:
     spec_kwargs["coord_format"] = coord_format
@@ -444,6 +458,8 @@ class RawAtomData:
   model_ids: list[int] | None = None
   serial_numbers: list[int] | None = None
   is_hetatm: list[bool] | None = None
+  alt_locs: list[str] | None = None
+  ter_before: list[bool] | None = None
 
 
 def _raw_atom_data_from_dict(d: dict) -> "RawAtomData":
@@ -462,163 +478,82 @@ def _raw_atom_data_from_dict(d: dict) -> "RawAtomData":
     model_ids=d.get("model_ids"),
     serial_numbers=d.get("serial_numbers"),
     is_hetatm=d.get("is_hetatm"),
+    alt_locs=d.get("alt_locs"),
+    ter_before=d.get("ter_before"),
   )
 
 
-def _pick(seq, idx: list[int]):
-  """Subset a per-atom list or array by atom index (``None`` passes through)."""
+def _pick(seq, mask: np.ndarray):
+  """Subset a per-atom list or array by boolean mask (``None`` passes through)."""
   if seq is None:
     return None
   if isinstance(seq, np.ndarray):
-    return seq[np.asarray(idx, dtype=np.intp)]
-  return [seq[i] for i in idx]
+    return seq[mask]
+  return [item for item, keep in zip(seq, mask, strict=True) if keep]
+
+
+def _filter_ter_before(ter_before: list[bool] | None, mask: np.ndarray) -> list[bool] | None:
+  """Propagate ``ter_before`` across dropped atoms to match Rust ``RawAtomData::filter_atoms``."""
+  if ter_before is None:
+    return None
+  filtered: list[bool] = []
+  pending_ter = False
+  for ter, keep in zip(ter_before, mask, strict=True):
+    if ter:
+      pending_ter = True
+    if not keep:
+      continue
+    filtered.append(pending_ter and len(filtered) > 0)
+    pending_ter = False
+  return filtered
 
 
 def _resolve_altlocs(raw: "RawAtomData", mode: str = "occupancy") -> "RawAtomData":
-  """Resolve alternate-location (altloc) atoms in raw atom data.
+  """Resolve alternate-location (altloc) atoms via the Rust ``resolve_altlocs`` core.
 
-  Atoms in PDB/mmCIF files may appear multiple times with different coordinates
-  when they have alternate conformations (altlocs). This function deduplicates
-  them deterministically.
-
-  The key is ``(model, chain_id, res_id, insertion_code, atom_name)``. Insertion
-  codes and model ids are part of the key when the parser supplies them, so
-  residues such as 17 and 17A, or the same residue in two models, are never
-  merged. Residue names are not part of the key, so microheterogeneous altloc
-  conformers (e.g. SER/CYS at one position) still collapse to one.
-
-  Args:
-      raw: Input RawAtomData (possibly containing altloc duplicates).
-      mode: Deduplication strategy.
-          - ``"occupancy"`` (default): Keep the atom with the highest occupancy.
-            Tiebreak: lower B-factor wins; further tiebreak: lower index wins.
-          - ``"all"``: Return ``raw`` unchanged (back-compat; preserves duplicates).
-
-  Returns:
-      A new RawAtomData with duplicate keys removed according to ``mode``, in
-      order of each key's first appearance. When ``mode="all"`` or nothing is
-      duplicated the same object is returned.
-
+  Delegates selection to ``_proxider._resolve_altlocs`` so Python and Rust
+  share identical grouping, tie-breaking, mode validation, and ``ter_before``
+  propagation semantics.
   """
-  if mode == "all":
-    return raw
+  occ = np.asarray(raw.occupancies, dtype=np.float32)
+  bfac = np.asarray(raw.b_factors, dtype=np.float32)
+  res_ids = [int(r) for r in raw.res_ids]
+  icodes = [str(c) for c in raw.insertion_codes] if raw.insertion_codes is not None else None
+  alt_locs = [str(c) for c in raw.alt_locs] if raw.alt_locs is not None else None
+  models = [int(m) for m in raw.model_ids] if raw.model_ids is not None else None
 
-  from collections import defaultdict
-
-  n = raw.num_atoms
-  models = raw.model_ids if raw.model_ids is not None else [0] * n
-  icodes = raw.insertion_codes if raw.insertion_codes is not None else [" "] * n
-  groups: dict = defaultdict(list)
-  for i in range(n):
-    key = (int(models[i]), raw.chain_ids[i], int(raw.res_ids[i]), icodes[i], raw.atom_names[i])
-    groups[key].append(i)
-
-  if all(len(idxs) == 1 for idxs in groups.values()):
-    return raw
-
-  occ = np.asarray(raw.occupancies)
-  bfac = np.asarray(raw.b_factors)
-  # One winner per key, groups in order of first appearance.
-  keep: list[int] = [
-    max(idxs, key=lambda j: (occ[j], -bfac[j], -j)) if len(idxs) > 1 else idxs[0]
-    for idxs in groups.values()
-  ]
-
-  return RawAtomData(
-    num_atoms=len(keep),
-    atom_names=_pick(raw.atom_names, keep),
-    res_names=_pick(raw.res_names, keep),
-    res_ids=_pick(raw.res_ids, keep),
-    chain_ids=_pick(raw.chain_ids, keep),
-    coords=np.asarray(raw.coords)[keep],
-    elements=_pick(raw.elements, keep),
-    occupancies=occ[keep],
-    b_factors=bfac[keep],
-    insertion_codes=_pick(raw.insertion_codes, keep),
-    model_ids=_pick(raw.model_ids, keep),
-    serial_numbers=_pick(raw.serial_numbers, keep),
-    is_hetatm=_pick(raw.is_hetatm, keep),
+  keep_mask = _proxider._resolve_altlocs(
+    list(raw.atom_names),
+    res_ids,
+    list(raw.chain_ids),
+    occ.tolist(),
+    bfac.tolist(),
+    alt_locs=alt_locs,
+    insertion_codes=icodes,
+    model_ids=models,
+    mode=mode,
   )
+  if keep_mask is None:
+    return raw
 
-
-def _cif_token(text: str) -> str:
-  """Quote one mmCIF token for the temporary altloc-resolved file."""
-  if text == "":
-    return "?"
-  if text in (".", "?") or any(c.isspace() for c in text) or text[0] in "'\"_#$;[]":
-    if "'" not in text:
-      return f"'{text}'"
-    if '"' not in text:
-      return f'"{text}"'
-    raise ValueError(f"cannot write token {text!r} as mmCIF")
-  return text
-
-
-def _raw_atom_data_to_mmcif(raw: "RawAtomData", numbering: str) -> str:
-  """Write a RawAtomData as a minimal mmCIF ``_atom_site`` loop.
-
-  Used to hand an altloc-resolved structure back to the Rust ``parse_structure``
-  backend. Unlike a PDB round trip this is lossless: serial numbers above 99 999
-  are kept, HETATM records stay HETATM, insertion codes and model numbers are
-  written, and no column is truncated.
-
-  Chain and residue numbers are written only in the ``numbering`` columns
-  (``auth_*`` or ``label_*``), so the Rust reader resolves exactly the numbering
-  the raw atoms were read with.
-
-  Args:
-      raw: Atom data to serialise.
-      numbering: ``"auth"`` or ``"label"``.
-
-  Returns:
-      Full mmCIF text for one data block.
-
-  """
-  cols = [
-    "group_PDB",
-    "id",
-    "type_symbol",
-    "label_atom_id",
-    "label_alt_id",
-    "label_comp_id",
-    f"{numbering}_asym_id",
-    f"{numbering}_seq_id",
-    "pdbx_PDB_ins_code",
-    "Cartn_x",
-    "Cartn_y",
-    "Cartn_z",
-    "occupancy",
-    "B_iso_or_equiv",
-    "pdbx_PDB_model_num",
-  ]
-  lines = ["data_ALTLOC_RESOLVED", "loop_"]
-  lines.extend(f"_atom_site.{c}" for c in cols)
-  coords = np.asarray(raw.coords).reshape(-1, 3)
-  for i in range(raw.num_atoms):
-    hetatm = raw.is_hetatm is not None and bool(raw.is_hetatm[i])
-    serial = int(raw.serial_numbers[i]) if raw.serial_numbers is not None else i + 1
-    icode = raw.insertion_codes[i] if raw.insertion_codes is not None else " "
-    model = int(raw.model_ids[i]) if raw.model_ids is not None else 1
-    x, y, z = (repr(float(v)) for v in coords[i])
-    row = [
-      "HETATM" if hetatm else "ATOM",
-      str(serial),
-      _cif_token(raw.elements[i] or "?"),
-      _cif_token(raw.atom_names[i]),
-      ".",
-      _cif_token(raw.res_names[i]),
-      _cif_token(raw.chain_ids[i]),
-      str(int(raw.res_ids[i])),
-      _cif_token(icode.strip()),
-      x,
-      y,
-      z,
-      repr(float(raw.occupancies[i])),
-      repr(float(raw.b_factors[i])),
-      str(model),
-    ]
-    lines.append(" ".join(row))
-  return "\n".join(lines) + "\n"
+  mask = np.asarray(keep_mask, dtype=bool)
+  return RawAtomData(
+    num_atoms=int(mask.sum()),
+    atom_names=_pick(raw.atom_names, mask),
+    res_names=_pick(raw.res_names, mask),
+    res_ids=_pick(raw.res_ids, mask),
+    chain_ids=_pick(raw.chain_ids, mask),
+    coords=np.asarray(raw.coords)[mask],
+    elements=_pick(raw.elements, mask),
+    occupancies=occ[mask],
+    b_factors=bfac[mask],
+    insertion_codes=_pick(raw.insertion_codes, mask),
+    model_ids=_pick(raw.model_ids, mask),
+    serial_numbers=_pick(raw.serial_numbers, mask),
+    is_hetatm=_pick(raw.is_hetatm, mask),
+    alt_locs=_pick(raw.alt_locs, mask),
+    ter_before=_filter_ter_before(raw.ter_before, mask),
+  )
 
 
 @dataclass
@@ -700,126 +635,51 @@ class MdcathData:
 # =============================================================================
 
 
-def _detect_mmcif(file_path: str | Path) -> bool:
-  """Return True if *file_path* should be read as mmCIF rather than PDB.
-
-  Detection order:
-  1. Extension: ``.cif`` / ``.mmcif`` → True; ``.pdb`` / ``.ent`` → False.
-  2. Content sniff (first 4 KB): presence of ``data_`` or ``_atom_site.``
-     anywhere in the header → True.  This handles extension-less paths and
-     files with unconventional suffixes.
-
-  Args:
-      file_path: Path to the structure file.
-
-  Returns:
-      True if the file should be parsed with ``_proxider.parse_mmcif``.
-
-  """
-  path = Path(file_path)
-  ext = path.suffix.lower()
-  if ext in {".cif", ".mmcif"}:
-    return True
-  if ext in {".pdb", ".ent", ".brk"}:
-    return False
-
-  # Extension ambiguous — sniff content
-  try:
-    with open(path, encoding="utf-8", errors="replace") as fh:
-      header = fh.read(4096)
-    if "data_" in header or "_atom_site." in header:
-      return True
-  except OSError:
-    pass
-  return False
-
-
 def parse_pdb_to_protein(
   file_path: str | Path,
   spec=None,
   use_jax: bool = True,
   output_format_target: str | None = None,
-  altloc: str = "occupancy",
+  altloc: str | None = None,
   numbering: str = "auth",
 ) -> Protein:
   """Parse a PDB or mmCIF file and return a Protein directly.
 
-  Supports both PDB and mmCIF formats.  The format is detected automatically
-  from the file extension (``.cif``/``.mmcif`` → mmCIF; ``.pdb``/``.ent`` → PDB)
-  with a content-sniff fallback for extension-less or unconventional paths.
+  Supports both PDB and mmCIF formats. Altloc resolution is performed in Rust
+  according to ``OutputSpec.altloc`` (default ``"occupancy"``) without any
+  temporary-file round-trip.
 
   Args:
       file_path: Path to PDB or mmCIF file.
-      spec: Optional `OutputSpec` configuration.
+      spec: Optional ``OutputSpec`` configuration.
       use_jax: If True, return JAX arrays.
       output_format_target: "mpnn" or "general".
-      altloc: Alternate-location resolution mode.
+      altloc: Alternate-location resolution mode (overrides ``spec.altloc`` when
+          provided; defaults to ``spec.altloc`` / ``"occupancy"``):
 
-          - ``"occupancy"`` (default): keep the highest-occupancy conformer for
-            every duplicate (chain, res_id, atom_name) key before Rust atom37
-            assembly.
-          - ``"all"``: call ``_proxider.parse_structure`` directly — byte-identical
-            to pre-altloc-commit behaviour; preserves all altloc atoms.
+          - ``"occupancy"``: keep highest-occupancy conformer per atom key
+            (tie-breaking alphabetically by altloc ID, then lower B-factor).
+          - ``"first"``: keep first encountered conformer per atom key.
+          - ``"all"``: preserve all altloc conformers.
+          - explicit altloc ID (e.g. ``"A"``, ``"B"``): keep blank altloc or
+            matching conformer ID.
       numbering: mmCIF chain/residue numbering, ``"auth"`` (default) or ``"label"``.
           Ignored for PDB input; any other value raises ``ValueError``.
 
   Returns:
-      A `Protein` dataclass containing the parsed structure.
-
-  Note:
-      When altloc duplicates are present, the deduplicated atoms are written to a
-      temporary mmCIF file and re-parsed by the Rust ``parse_structure`` backend.
-      mmCIF carries serial numbers above 99 999, HETATM records, insertion codes
-      and model numbers, so the round trip is lossless.
+      A ``Protein`` dataclass containing the parsed structure.
 
   """
   if spec is None:
-    spec = OutputSpec()
+    spec = OutputSpec(altloc=altloc if altloc is not None else "occupancy")
+  elif altloc is not None and altloc != spec.altloc:
+    spec = spec.copy()
+    spec.altloc = altloc
 
-  if altloc == "all":
-    # Back-compat: delegate entirely to the Rust format-auto-detecting backend.
-    # This path is byte-identical to the pre-altloc-commit behaviour.
-    result = _proxider.parse_structure(str(file_path), spec, numbering)
-    return Protein.from_rust_dict(
-      result, source=str(file_path), use_jax=use_jax, numbering=numbering
-    )
-
-  # --- Format-aware raw read ---
-  # Use the correct low-level parser so that mmCIF files are not misrouted to
-  # _proxider.parse_pdb (PDB-only), which raised "No atoms found in PDB file".
-  is_mmcif = _detect_mmcif(file_path)
-  if is_mmcif:
-    raw_dict = _proxider.parse_mmcif(str(file_path), numbering)
-  else:
-    raw_dict = _proxider.parse_pdb(str(file_path))
-
-  raw = _raw_atom_data_from_dict(raw_dict)
-  resolved = _resolve_altlocs(raw, altloc)
-
-  if resolved is raw:
-    # No duplicates found; skip the temp-file round-trip.
-    result = _proxider.parse_structure(str(file_path), spec, numbering)
-    return Protein.from_rust_dict(
-      result, source=str(file_path), use_jax=use_jax, numbering=numbering
-    )
-
-  # Duplicates found: write the deduplicated structure as a temporary mmCIF file
-  # (lossless: serials, HETATM, insertion codes and models survive) and re-parse it.
-  cif_text = _raw_atom_data_to_mmcif(resolved, numbering)
-  tmp_path: str | None = None
-  try:
-    with tempfile.NamedTemporaryFile(
-      mode="w", suffix=".cif", delete=False, encoding="utf-8"
-    ) as tmp:
-      tmp_path = tmp.name
-      tmp.write(cif_text)
-    result = _proxider.parse_structure(tmp_path, spec, numbering)
-    return Protein.from_rust_dict(
-      result, source=str(file_path), use_jax=use_jax, numbering=numbering
-    )
-  finally:
-    if tmp_path and os.path.exists(tmp_path):
-      os.unlink(tmp_path)
+  result = _proxider.parse_structure(str(file_path), spec, numbering)
+  return Protein.from_rust_dict(
+    result, source=str(file_path), use_jax=use_jax, numbering=numbering
+  )
 
 
 def parse_structure(
@@ -827,7 +687,7 @@ def parse_structure(
   spec=None,
   use_jax: bool = True,
   output_format_target: str | None = None,
-  altloc: str = "occupancy",
+  altloc: str | None = None,
   numbering: str = "auth",
 ) -> Protein:
   """Parse a protein structure using the Rust extension.
@@ -840,8 +700,8 @@ def parse_structure(
 
   Process:
       1.  **Format Detection**: Rust parser detects PDB/mmCIF/PQR/binary magic bytes.
-      2.  **Altloc Resolution**: Duplicate (chain, res_id, atom_name) rows are resolved
-          by highest occupancy before Rust atom37 assembly (unless ``altloc="all"``).
+      2.  **Altloc Resolution**: Duplicate atom rows are resolved in Rust according to
+          ``altloc`` / ``spec.altloc`` (default ``"occupancy"``) before formatting.
       3.  **Parsing**: Reads structure into Rust logic representation.
       4.  **Correction**: Adds hydrogens, infers bonds, or parameterizes MD if requested
           in ``spec``.
@@ -852,10 +712,9 @@ def parse_structure(
       spec: Optional ``OutputSpec`` configuration. Controls force fields, hydrogen addition, etc.
       use_jax: If True, return arrays as ``jax.numpy.Array``. If False, use ``numpy.ndarray``.
       output_format_target: Formatting hint ("mpnn", "general").
-      altloc: Alternate-location resolution mode. ``"occupancy"`` (default) keeps
-          the highest-occupancy conformer for every duplicate (chain, res_id,
-          atom_name) key before Rust atom37 assembly. ``"all"`` preserves all
-          altloc atoms (legacy behaviour, may mix conformers in χ-angle computation).
+      altloc: Alternate-location resolution mode (``"occupancy"``, ``"first"``,
+          ``"all"``, or an explicit ID like ``"A"``). Defaults to ``spec.altloc``
+          (``"occupancy"``).
       numbering: mmCIF chain and residue numbering. ``"auth"`` (default) reads
           ``auth_asym_id`` / ``auth_seq_id``, matching the PDB file of the same
           deposition. ``"label"`` reads ``label_asym_id`` / ``label_seq_id`` (the
@@ -1016,21 +875,18 @@ def parse_pdb_raw_rust(file_path: str | Path, altloc: str = "occupancy") -> RawA
 
   Args:
       file_path: Path to PDB file
-      altloc: Alternate-location resolution mode. ``"occupancy"`` (default) keeps
-          the highest-occupancy conformer for each (chain, res_id, atom_name).
-          ``"all"`` preserves all atoms including altloc duplicates.
+      altloc: Alternate-location resolution mode (``"occupancy"``, ``"first"``,
+          ``"all"``, or an explicit ID such as ``"A"``).
 
   Returns:
       RawAtomData with parsed atom information
 
   Raises:
-      ValueError: If parsing fails
+      ValueError: If parsing fails or ``altloc`` is invalid
 
   """
-  result = _proxider.parse_pdb(str(file_path))
-
-  raw = _raw_atom_data_from_dict(result)
-  return _resolve_altlocs(raw, altloc)
+  result = _proxider.parse_pdb(str(file_path), altloc=altloc)
+  return _raw_atom_data_from_dict(result)
 
 
 def parse_mmcif_rust(
@@ -1040,9 +896,8 @@ def parse_mmcif_rust(
 
   Args:
       file_path: Path to mmCIF (.cif) file
-      altloc: Alternate-location resolution mode. ``"occupancy"`` (default) keeps
-          the highest-occupancy conformer for each (chain, res_id, atom_name).
-          ``"all"`` preserves all atoms including altloc duplicates.
+      altloc: Alternate-location resolution mode (``"occupancy"``, ``"first"``,
+          ``"all"``, or an explicit ID such as ``"A"``).
       numbering: ``"auth"`` (default) reads ``auth_asym_id`` / ``auth_seq_id``;
           ``"label"`` reads ``label_asym_id`` / ``label_seq_id``. Any other value
           raises ``ValueError``.
@@ -1051,13 +906,11 @@ def parse_mmcif_rust(
       RawAtomData with parsed atom information
 
   Raises:
-      ValueError: If parsing fails
+      ValueError: If parsing fails or ``altloc`` is invalid
 
   """
-  result = _proxider.parse_mmcif(str(file_path), numbering)
-
-  raw = _raw_atom_data_from_dict(result)
-  return _resolve_altlocs(raw, altloc)
+  result = _proxider.parse_mmcif(str(file_path), numbering=numbering, altloc=altloc)
+  return _raw_atom_data_from_dict(result)
 
 
 def load_forcefield_rust(file_path: str | Path) -> ForceFieldData:

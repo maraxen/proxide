@@ -43,28 +43,29 @@ pub fn parse_pdb_from_reader<R: BufRead>(
     let mut model_ids: Vec<usize> = Vec::with_capacity(records.len());
 
     for rec in records {
-        if rec.ter_before && raw_data.num_atoms > 0 {
-            raw_data.ter_atom_indices.push(raw_data.num_atoms);
-        }
+        let ter_before = rec.ter_before && raw_data.num_atoms > 0;
         model_ids.push(rec.model);
-        raw_data.add_atom(AtomRecord {
-            serial: rec.serial,
-            atom_name: rec.atom_name,
-            alt_loc: rec.alt_loc,
-            res_name: rec.res_name,
-            chain_id: rec.chain_id,
-            res_seq: rec.res_seq,
-            i_code: rec.i_code,
-            x: rec.x,
-            y: rec.y,
-            z: rec.z,
-            occupancy: rec.occupancy,
-            temp_factor: rec.temp_factor,
-            element: rec.element,
-            charge: rec.charge,
-            radius: rec.radius,
-            is_hetatm: rec.is_hetatm,
-        });
+        raw_data.add_atom_with_ter(
+            AtomRecord {
+                serial: rec.serial,
+                atom_name: rec.atom_name,
+                alt_loc: rec.alt_loc,
+                res_name: rec.res_name,
+                chain_id: rec.chain_id,
+                res_seq: rec.res_seq,
+                i_code: rec.i_code,
+                x: rec.x,
+                y: rec.y,
+                z: rec.z,
+                occupancy: rec.occupancy,
+                temp_factor: rec.temp_factor,
+                element: rec.element,
+                charge: rec.charge,
+                radius: rec.radius,
+                is_hetatm: rec.is_hetatm,
+            },
+            ter_before,
+        );
     }
 
     if raw_data.num_atoms == 0 {
@@ -288,7 +289,7 @@ ATOM      3  N   ALA B   1      10.000   0.000   0.000  1.00  0.00           N";
         assert_eq!(raw_data.chain_ids[1], "B");
         assert_eq!(raw_data.res_ids[0], 1);
         assert_eq!(raw_data.res_ids[1], 1);
-        assert_eq!(raw_data.ter_atom_indices, vec![1]);
+        assert_eq!(raw_data.ter_before, vec![false, true]);
 
         let processed = proxide_core::processing::ProcessedStructure::from_raw(raw_data).unwrap();
         assert_eq!(processed.ter_positions, vec![1]);
@@ -307,9 +308,37 @@ ATOM      7  CA  ALA A   3       5.458   2.000   0.000  1.00  0.00           C
 END
 ";
         let (raw_data, _) = parse_pdb_from_reader(pdb_content.as_bytes()).unwrap();
-        assert_eq!(raw_data.ter_atom_indices, vec![4]);
+        assert_eq!(
+            raw_data.ter_before,
+            vec![false, false, false, false, true, false]
+        );
         let processed = proxide_core::processing::ProcessedStructure::from_raw(raw_data).unwrap();
         assert_eq!(processed.num_residues, 3);
         assert_eq!(processed.ter_positions, vec![2]);
+    }
+
+    #[test]
+    fn test_pdb_neutron_dod_and_blank_element_ions() {
+        let pdb_content = "\
+ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N
+ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00  0.00            
+ATOM      3  DA  ALA A   1       1.500   1.000   0.000  1.00  0.00            
+ATOM      4  D   ALA A   1      -0.500  -0.800   0.000  1.00  0.00           D
+ATOM      5  CD1 LEU A   2       2.500   0.500   0.000  1.00  0.00            
+HETATM    6  CA  MSE A   3       4.000   0.000   0.000  1.00  0.00            
+HETATM    7  CA   CA B   1      10.000   0.000   0.000  1.00  0.00            
+HETATM    8  NA   NA B   2      12.000   0.000   0.000  1.00  0.00            
+HETATM    9  MG   MG B   3      14.000   0.000   0.000  1.00  0.00            
+HETATM   10  ZN   ZN B   4      16.000   0.000   0.000  1.00  0.00            
+HETATM   11  O   DOD W   1      20.000   0.000   0.000  1.00  0.00           O
+HETATM   12  D1  DOD W   1      20.957   0.000   0.000  1.00  0.00            
+HETATM   13  D2  DOD W   1      19.760   0.927   0.000  1.00  0.00           D
+END
+";
+        let (raw, _) = parse_pdb_from_reader(pdb_content.as_bytes()).unwrap();
+        assert_eq!(
+            raw.elements,
+            vec!["N", "C", "D", "D", "C", "C", "Ca", "Na", "Mg", "Zn", "O", "D", "D"]
+        );
     }
 }

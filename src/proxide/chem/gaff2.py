@@ -1943,25 +1943,16 @@ def build_gaff2_ffxml(
 
   # --- HarmonicBondForce ---
   lines.append("  <HarmonicBondForce>")
-  missing_bonds = 0
   for bond in rdmol.GetBonds():
     i = bond.GetBeginAtomIdx()
     j = bond.GetEndAtomIdx()
     ti = idx_to_type[i]
     tj = idx_to_type[j]
     kb, r0 = _lookup_bond_params(ti, tj, params, substitutions=substitutions)
-    if kb == 0.0:
-      missing_bonds += 1
     r0_nm = r0 * _BOND_R_CONV
     k_kj = kb * _BOND_K_CONV
     lines.append(
       f'    <Bond type1="{resname}_{i}" type2="{resname}_{j}" length="{r0_nm:.6f}" k="{k_kj:.2f}"/>'
-    )
-  if missing_bonds:
-    import logging as _logging
-
-    _logging.getLogger(__name__).warning(
-      "build_gaff2_ffxml: %d bonds missing GAFF2 parameters (kb=0)", missing_bonds
     )
   lines.append("  </HarmonicBondForce>")
 

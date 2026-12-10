@@ -817,3 +817,12 @@ def test_tracked_direct_run_of_the_harness_is_refused(tmp_path):
     check=False,
   )
   assert "--reference-bin" in via_entry.stderr, "the v2 entry point must reach the harness"
+
+
+def test_disallowed_tmp_out_rejects_private_tmp_and_non_pytest_carveout(monkeypatch):
+  monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+  assert harness._is_disallowed_tmp_out(Path("/tmp/pytest-fake/out.json")) is True  # audit-ci: ignore test_hardcoded_tmp
+  assert harness._is_disallowed_tmp_out(Path("/private/tmp/out.json")) is True
+  assert harness._is_disallowed_tmp_out(Path("/private/var/tmp/out.json")) is True
+  assert harness._is_disallowed_tmp_out(Path("/var/tmp/out.json")) is True
+  assert harness._is_disallowed_tmp_out(Path("results/out.json")) is False

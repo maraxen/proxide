@@ -1,4 +1,5 @@
 use crate::models::{Atom, Residue, Topology};
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::ForceField;
 use proxide_geometry::geometry::nerf::Nerf;
 use thiserror::Error;
@@ -66,7 +67,7 @@ impl<'a> HydrogenSanitizer<'a> {
                         let present_h_names: std::collections::HashSet<String> = residue
                             .atoms
                             .iter()
-                            .filter(|a| a.element == "H")
+                            .filter(|a| is_hydrogen(&a.element))
                             .map(|a| a.name.clone())
                             .collect();
 
@@ -186,7 +187,7 @@ impl<'a> HydrogenSanitizer<'a> {
         let other_atoms: Vec<&Atom> = residue
             .atoms
             .iter()
-            .filter(|a| a.name != parent_name && a.element != "H")
+            .filter(|a| a.name != parent_name && !is_hydrogen(&a.element))
             .take(2)
             .collect();
 
@@ -508,7 +509,11 @@ mod tests {
 
         // The residue should have hydrogen atoms
         let residue = &topology.chains[0].residues[0];
-        let h_atoms: Vec<_> = residue.atoms.iter().filter(|a| a.element == "H").collect();
+        let h_atoms: Vec<_> = residue
+            .atoms
+            .iter()
+            .filter(|a| is_hydrogen(&a.element))
+            .collect();
         assert!(
             !h_atoms.is_empty(),
             "Should have hydrogen atoms after sanitization"
@@ -535,5 +540,95 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_deuterated_hydrogen_recognized_as_present() {
+        let mut topology = Topology {
+            chains: vec![crate::models::Chain {
+                id: "A".to_string(),
+                residues: vec![Residue {
+                    name: "ALA".to_string(),
+                    res_id: 1,
+                    insertion_code: ' ',
+                    atoms: vec![
+                        Atom {
+                            name: "N".to_string(),
+                            serial: 1,
+                            coords: [0.0, 0.0, 0.0],
+                            element: "N".to_string(),
+                            occupancy: 1.0,
+                            b_factor: 0.0,
+                            alt_loc: ' ',
+                            is_hetatm: false,
+                        },
+                        Atom {
+                            name: "CA".to_string(),
+                            serial: 2,
+                            coords: [1.45, 0.0, 0.0],
+                            element: "C".to_string(),
+                            occupancy: 1.0,
+                            b_factor: 0.0,
+                            alt_loc: ' ',
+                            is_hetatm: false,
+                        },
+                        Atom {
+                            name: "C".to_string(),
+                            serial: 3,
+                            coords: [2.0, 1.4, 0.0],
+                            element: "C".to_string(),
+                            occupancy: 1.0,
+                            b_factor: 0.0,
+                            alt_loc: ' ',
+                            is_hetatm: false,
+                        },
+                        Atom {
+                            name: "O".to_string(),
+                            serial: 4,
+                            coords: [1.3, 2.4, 0.0],
+                            element: "O".to_string(),
+                            occupancy: 1.0,
+                            b_factor: 0.0,
+                            alt_loc: ' ',
+                            is_hetatm: false,
+                        },
+                        Atom {
+                            name: "CB".to_string(),
+                            serial: 5,
+                            coords: [2.0, -0.5, 1.3],
+                            element: "C".to_string(),
+                            occupancy: 1.0,
+                            b_factor: 0.0,
+                            alt_loc: ' ',
+                            is_hetatm: false,
+                        },
+                        Atom {
+                            name: "H".to_string(),
+                            serial: 6,
+                            coords: [-0.5, -0.8, 0.0],
+                            element: "D".to_string(),
+                            occupancy: 1.0,
+                            b_factor: 0.0,
+                            alt_loc: ' ',
+                            is_hetatm: false,
+                        },
+                    ],
+                }],
+            }],
+        };
+
+        let ff = create_test_forcefield();
+        let mut sanitizer = HydrogenSanitizer::new(&mut topology, &ff);
+        let report = sanitizer.run().expect("run() should succeed");
+        assert_eq!(
+            report.placed, 4,
+            "Only missing HA/HB1/HB2/HB3 should be placed, not existing D-element H"
+        );
+        let h_count = topology.chains[0].residues[0]
+            .atoms
+            .iter()
+            .filter(|a| a.name == "H")
+            .count();
+        assert_eq!(h_count, 1, "Existing D-element H must not be duplicated");
     }
 }

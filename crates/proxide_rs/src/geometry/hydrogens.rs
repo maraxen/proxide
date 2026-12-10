@@ -9,6 +9,7 @@ use crate::geometry::relax::{relax_hydrogens, RelaxOptions};
 use crate::processing::residues::ProcessedStructure;
 use once_cell::sync::OnceCell;
 use proxide_core::chem::bonds::get_bond_order;
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::structure::AtomRecord;
 use proxide_geometry::geometry::fragment_library::{calculate_hydrogen_positions, FragmentLibrary};
 use std::collections::HashMap;
@@ -147,7 +148,7 @@ pub fn add_hydrogens(
     let h_positions: Vec<(usize, i32, Vec<[f32; 3]>)> = (0..n_original)
         .filter_map(|i| {
             let element = elements[i].to_uppercase();
-            if element == "H" {
+            if is_hydrogen(&element) {
                 return None;
             }
 
@@ -170,7 +171,7 @@ pub fn add_hydrogens(
             // Filter heavy neighbors
             let heavy_neighbors: Vec<usize> = neighbors
                 .iter()
-                .filter(|&&idx| elements[idx].to_uppercase() != "H")
+                .filter(|&&idx| !is_hydrogen(&elements[idx]))
                 .cloned()
                 .collect();
 
@@ -199,7 +200,7 @@ pub fn add_hydrogens(
                     let c1 = get_coords(n1);
                     let mut c2 = c1;
                     for &n2 in &adjacency[n1] {
-                        if n2 != i && elements[n2].to_uppercase() != "H" {
+                        if n2 != i && !is_hydrogen(&elements[n2]) {
                             c2 = get_coords(n2);
                             break;
                         }

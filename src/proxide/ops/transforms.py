@@ -241,6 +241,14 @@ def truncate_protein(
     residue_names=None if protein.residue_names is None else list(protein.residue_names)[start:end],
     insertion_codes=insertion_codes,
     hetero=None,
+    unk_residues=None
+    if protein.unk_residues is None
+    else tuple((idx - start, name) for idx, name in protein.unk_residues if start <= idx < end),
+    unplaced_residues=None
+    if protein.unplaced_residues is None
+    else tuple(
+      (idx - start, name) for idx, name in protein.unplaced_residues if start <= idx < end
+    ),
   )
 
 
@@ -373,7 +381,16 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
   handled = (
     set(meta_fields)
     | set(string_fields)
-    | {"residue_names", "insertion_codes", "chain_ids", "hetero", "chain_index", "mapping"}
+    | {
+      "residue_names",
+      "insertion_codes",
+      "chain_ids",
+      "hetero",
+      "chain_index",
+      "mapping",
+      "unk_residues",
+      "unplaced_residues",
+    }
   )
   # Strip 0-d arrays, Python scalars, and empty sequences before tree_map(np.concatenate)
   # and the batching tree_map(lambda x: x[None, ...]), since np.concatenate raises on 0-d
@@ -404,7 +421,10 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
   stripped = [
     p.replace(
       **dict.fromkeys(
-        set(_string_valued_field_names(p)) | set(string_fields) | set(meta) | {"hetero"},
+        set(_string_valued_field_names(p))
+        | set(string_fields)
+        | set(meta)
+        | {"hetero", "unk_residues", "unplaced_residues"},
       )
     )
     for p in proteins
@@ -414,11 +434,25 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     chain_index=chain_ids, mapping=structure_mapping, **dict.fromkeys(string_fields)
   )
   batched = jax.tree_util.tree_map(lambda x: x[None, ...], concatenated)
+
+  def _concat_res_pairs(attr: str) -> tuple[tuple[int, str], ...] | None:
+    vals = [getattr(p, attr) for p in proteins]
+    if any(v is None for v in vals):
+      return None
+    out: list[tuple[int, str]] = []
+    offset = 0
+    for p, pairs in zip(proteins, vals, strict=True):
+      out.extend((idx + offset, name) for idx, name in pairs)
+      offset += len(p.aatype)
+    return tuple(out)
+
   return batched.replace(
     residue_names=all_names,
     insertion_codes=all_codes,
     chain_ids=all_chain_ids,
     hetero=None,
+    unk_residues=_concat_res_pairs("unk_residues"),
+    unplaced_residues=_concat_res_pairs("unplaced_residues"),
     **meta,
   )
 
@@ -786,7 +820,14 @@ def _stack_padded_proteins(
   if any(p.hetero is not None for p in padded_proteins):
     _warn_dropped_icode_fields(["hetero"], "_stack_padded_proteins")
   proteins_without_chain_ids = [
-    p.replace(chain_ids=None, residue_names=None, insertion_codes=None, hetero=None)
+    p.replace(
+      chain_ids=None,
+      residue_names=None,
+      insertion_codes=None,
+      hetero=None,
+      unk_residues=None,
+      unplaced_residues=None,
+    )
     for p in padded_proteins
   ]
   # B-factor and occupancy need a source in every row. A batch where only some rows

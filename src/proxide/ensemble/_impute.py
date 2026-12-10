@@ -34,7 +34,10 @@ __all__ = ["impute_frame", "select_donors", "superpose"]
 
 
 def _validate(
-  acceptor: np.ndarray, observed: np.ndarray, donors: np.ndarray
+  acceptor: np.ndarray,
+  observed: np.ndarray,
+  donors: np.ndarray,
+  donor_observed: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
   acceptor = np.asarray(acceptor, dtype=np.float32)
   observed = np.asarray(observed, dtype=bool)
@@ -47,6 +50,18 @@ def _validate(
     raise ValueError(f"observed must be ({n_res},), got {observed.shape}")
   if donors.ndim != 3 or donors.shape[1:] != (n_res, 3):
     raise ValueError(f"donors must be (n_donors, {n_res}, 3), got {donors.shape}")
+  if donor_observed is not None:
+    donor_obs = np.asarray(donor_observed, dtype=bool)
+    if donor_obs.shape != donors.shape[:2]:
+      raise ValueError(
+        f"donor_observed must be ({donors.shape[0]}, {n_res}), got {donor_obs.shape}"
+      )
+    if not donor_obs.all():
+      raise ValueError(
+        "donor_observed has False entries; every donor must have observed coordinates "
+        "at every reference position (filter Atom37 donors via atom_mask rather than "
+        "relying on zero-coordinate heuristics)"
+      )
   if not np.isfinite(donors).all():
     raise ValueError(
       "donors contain non-finite coordinates; a donor pool must be fully observed "
@@ -225,6 +240,7 @@ def impute_frame(
   observed: np.ndarray,
   donors: np.ndarray,
   config: ImputeConfig | None = None,
+  donor_observed: np.ndarray | None = None,
 ) -> ImputeResult:
   """Complete ``acceptor`` at the positions ``observed`` marks as missing.
 
@@ -233,19 +249,25 @@ def impute_frame(
       positions are ignored and may be NaN.
     observed: ``(n_res,)`` bool. True where the acceptor has a real coordinate.
     donors: ``(n_donors, n_res, 3)``, fully observed at every reference position.
+      When building donors from Atom37 structures, filter through ``atom_mask``
+      rather than using an all-zero coordinate heuristic (which misfires at the
+      origin ``(0, 0, 0)``).
     config: see :class:`ImputeConfig`. Defaults to ``method="reject"``.
+    donor_observed: optional ``(n_donors, n_res)`` bool mask (e.g. derived from
+      ``atom_mask``). When provided, any ``False`` entry raises ``ValueError``.
 
   Returns:
     An :class:`ImputeResult`. ``provenance`` is a plain dict, safe to serialise
     alongside whatever the completed structure feeds.
 
   Raises:
-    ValueError: on shape or finiteness violations, when coverage falls below
-      ``coverage_floor`` or ``min_shared_residues``, or when ``method="reject"``
-      meets anything short of full coverage.
+    ValueError: on shape or finiteness violations, when ``donor_observed`` has
+      any ``False`` entry, when coverage falls below ``coverage_floor`` or
+      ``min_shared_residues``, or when ``method="reject"`` meets anything short
+      of full coverage.
   """
   config = config or ImputeConfig()
-  acceptor, observed, donors = _validate(acceptor, observed, donors)
+  acceptor, observed, donors = _validate(acceptor, observed, donors, donor_observed=donor_observed)
 
   n_res = acceptor.shape[0]
   n_obs = int(observed.sum())

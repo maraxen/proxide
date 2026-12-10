@@ -24,7 +24,7 @@ use crate::formats::field_parse::{
     self, truncate_raw_str, TokenFieldErrorKind, IO_MALFORMED_RECORD_CODE,
 };
 use crate::formats::pdb_fields::{normalize_element_symbol, ResidueTracker};
-use proxide_core::chem::masses::infer_element;
+use proxide_core::chem::masses::infer_element_with_context;
 use proxide_core::structure::{AtomRecord, RawAtomData};
 use std::collections::HashMap;
 use std::fmt;
@@ -745,13 +745,13 @@ fn extract_row(
     // `_atom_site.type_symbol` is mmCIF's element column, but unlike PDB's
     // fixed columns 77-78 it is genuinely optional per the mmCIF dictionary
     // (and absent entirely, or '.'/'?', in some non-RCSB-authored files).
-    // Fall back to the same two-letter-aware `infer_element` used by
-    // `pdb.rs`/`pqr.rs` (backlog #5052) rather than leaving `element` empty.
+    // Fall back to residue/HETATM-aware `infer_element_with_context` rather
+    // than leaving `element` empty.
     let type_symbol = read_optional_str(tokens, column_map, "type_symbol");
     // Debt #2366: a filled type_symbol is normalised to the same canonical
     // title-case symbol as the blank-column fallback; an unknown one is an error.
     let element = if type_symbol.is_empty() {
-        infer_element(&atom_name)
+        infer_element_with_context(&atom_name, &res_name, is_hetatm)
             .map(str::to_string)
             .ok_or_else(|| {
                 CifFieldError::new(
@@ -1501,6 +1501,34 @@ _atom_site.label_seq_id
                 parse_mmcif_from_reader(format!("{header}{VALID_ROW} {raw}\n").as_bytes()).unwrap();
             assert_eq!(parsed.elements[0], want, "type_symbol {raw}");
         }
+    }
+
+    #[test]
+    fn test_mmcif_blank_type_symbol_ions_neutron_dod_and_atom_ca() {
+        let cols: Vec<&str> = FULL_COLS
+            .iter()
+            .copied()
+            .chain(std::iter::once("type_symbol"))
+            .collect();
+        let header = atom_site_header(&cols);
+        let rows = "\
+ATOM 1 CA . ALA A 1 ? 1.0 2.0 3.0 1.0 0.0 1 ?
+ATOM 2 DA . ALA A 1 ? 1.5 2.5 3.0 1.0 0.0 1 ?
+ATOM 3 CD1 . LEU A 2 ? 2.0 2.0 3.0 1.0 0.0 1 ?
+HETATM 4 CA . CA B 1 ? 5.0 0.0 0.0 1.0 0.0 1 ?
+HETATM 5 NA . NA B 2 ? 6.0 0.0 0.0 1.0 0.0 1 ?
+HETATM 6 MG . MG B 3 ? 7.0 0.0 0.0 1.0 0.0 1 ?
+HETATM 7 ZN . ZN B 4 ? 8.0 0.0 0.0 1.0 0.0 1 ?
+HETATM 8 CA . MSE A 3 ? 9.0 0.0 0.0 1.0 0.0 1 ?
+HETATM 9 O . DOD W 1 ? 10.0 0.0 0.0 1.0 0.0 1 O
+HETATM 10 D1 . DOD W 1 ? 10.9 0.0 0.0 1.0 0.0 1 ?
+HETATM 11 D2 . DOD W 1 ? 9.7 0.9 0.0 1.0 0.0 1 D
+";
+        let (raw, _) = parse_mmcif_from_reader(format!("{header}{rows}").as_bytes()).unwrap();
+        assert_eq!(
+            raw.elements,
+            vec!["C", "D", "C", "Ca", "Na", "Mg", "Zn", "C", "O", "D", "D"]
+        );
     }
 
     #[test]
