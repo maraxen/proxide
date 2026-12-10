@@ -9,7 +9,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-Chem = pytest.importorskip("rdkit.Chem")
+from tests._optional import require_optional
+
+Chem = require_optional("rdkit.Chem", extra="molecules")
 
 from proxide.chem import _gaff2_parmdat_validation as parmdat_val  # noqa: E402
 from proxide.chem import _gaff2_rust_validation as rust_val  # noqa: E402

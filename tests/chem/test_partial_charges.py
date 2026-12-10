@@ -10,6 +10,7 @@ from proxide.chem.partial_charges import (  # noqa: E402
   assign_espaloma_charges_from_proxide_molecule,
   assign_espaloma_charges_rdkit,
 )
+from tests._optional import require_optional
 
 _GOLDEN_DIR = Path(__file__).resolve().parent.parent / "data" / "espaloma_golden"
 
@@ -36,8 +37,8 @@ ESPALOMA_TEST_SMILES = [
 @pytest.mark.parametrize("smiles", ESPALOMA_TEST_SMILES)
 def test_espaloma_rust_vs_jax_equivalence_battery(smiles):
     """Rigorous parity battery: Rust Native vs JAX baseline."""
-    pytest.importorskip("expaloma")
-    pytest.importorskip("rdkit")
+    require_optional("expaloma", extra="espaloma", ci_expected=False)
+    require_optional("rdkit", extra="molecules")
     from rdkit import Chem
 
     mol = Chem.MolFromSmiles(smiles)
@@ -63,8 +64,8 @@ def test_espaloma_rust_vs_jax_equivalence_battery(smiles):
 
 @pytest.mark.espaloma
 def test_espaloma_nitrogen_diatomic():
-  pytest.importorskip("expaloma")
-  pytest.importorskip("rdkit")
+  require_optional("expaloma", extra="espaloma", ci_expected=False)
+  require_optional("rdkit", extra="molecules")
   from rdkit import Chem
 
   mol = Chem.MolFromSmiles("N#N")
@@ -82,8 +83,8 @@ def test_espaloma_nitrogen_diatomic():
 @pytest.mark.parametrize("backend", ["jax", "rust"])
 def test_espaloma_golden_n2_regression(backend):
   """Golden file matches RDKit path used in docs."""
-  pytest.importorskip("expaloma")
-  pytest.importorskip("rdkit")
+  require_optional("expaloma", extra="espaloma", ci_expected=False)
+  require_optional("rdkit", extra="molecules")
   from rdkit import Chem
 
   mol = Chem.MolFromSmiles("N#N")
@@ -96,8 +97,8 @@ def test_espaloma_golden_n2_regression(backend):
 @pytest.mark.parametrize("backend", ["jax", "rust"])
 def test_atom_ordering_invariance_aspirin(backend):
   """Verify that charges are invariant to atom permutation in Molecule."""
-  pytest.importorskip("expaloma")
-  pytest.importorskip("rdkit")
+  require_optional("expaloma", extra="espaloma", ci_expected=False)
+  require_optional("rdkit", extra="molecules")
   from proxide.io.parsing.molecule import Molecule
 
   aspirin_smiles = "CC(=O)Oc1ccccc1C(=O)O"
@@ -139,8 +140,8 @@ def test_atom_ordering_invariance_aspirin(backend):
 @pytest.mark.espaloma
 def test_espaloma_golden_aspirin_regression():
   """Regression test for Aspirin charges against pre-computed golden data."""
-  pytest.importorskip("expaloma")
-  pytest.importorskip("rdkit")
+  require_optional("expaloma", extra="espaloma", ci_expected=False)
+  require_optional("rdkit", extra="molecules")
   from proxide.io.parsing.molecule import Molecule
 
   aspirin_smiles = "CC(=O)Oc1ccccc1C(=O)O"

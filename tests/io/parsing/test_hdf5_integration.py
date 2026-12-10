@@ -9,33 +9,18 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-    from proxide.io.parsing.backend import (
-        MdcathData,
-        MdtrajH5Data,
-        get_mdcath_replicas,
-        get_rust_capabilities,
-        is_hdf5_support_available,
-        is_rust_parser_available,
-        parse_mdcath_frame,
-        parse_mdcath_metadata,
-        parse_mdtraj_h5_frame,
-        parse_mdtraj_h5_metadata,
-    )
-    RUST_AVAILABLE = is_rust_parser_available()
-except ImportError:
-    RUST_AVAILABLE = False
-
-# Check if h5py is available for creating test fixtures
-try:
-    import h5py
-    H5PY_AVAILABLE = True
-except ImportError:
-    H5PY_AVAILABLE = False
-
-pytestmark = pytest.mark.skipif(
-    not RUST_AVAILABLE, reason="Rust extension not available"
+from proxide.io.parsing.backend import (
+    MdcathData,
+    MdtrajH5Data,
+    get_mdcath_replicas,
+    get_rust_capabilities,
+    is_hdf5_support_available,
+    parse_mdcath_frame,
+    parse_mdcath_metadata,
+    parse_mdtraj_h5_frame,
+    parse_mdtraj_h5_metadata,
 )
+from tests._optional import require_optional, requires_optional
 
 
 # =============================================================================
@@ -45,8 +30,7 @@ pytestmark = pytest.mark.skipif(
 @pytest.fixture
 def mdtraj_h5_file(tmp_path):
     """Create a synthetic MDTraj-format HDF5 file for testing."""
-    if not H5PY_AVAILABLE:
-        pytest.skip("h5py not available for creating test fixtures")
+    h5py = require_optional("h5py", extra="trajectories")
     
     h5_path = tmp_path / "test_mdtraj.h5"
     
@@ -71,8 +55,7 @@ def mdtraj_h5_file(tmp_path):
 @pytest.fixture
 def mdcath_h5_file(tmp_path):
     """Create a synthetic MDCATH-format HDF5 file for testing."""
-    if not H5PY_AVAILABLE:
-        pytest.skip("h5py not available for creating test fixtures")
+    h5py = require_optional("h5py", extra="trajectories")
     
     h5_path = tmp_path / "test_mdcath.h5"
     
@@ -138,12 +121,12 @@ class TestHDF5Capabilities:
 # MDTraj H5 Tests
 # =============================================================================
 
-@pytest.mark.skipif(not H5PY_AVAILABLE, reason="h5py not available")
+@requires_optional("h5py", extra="trajectories")
 class TestMdtrajH5Parser:
     """Tests for MDTraj HDF5 parsing."""
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_parse_metadata(self, mdtraj_h5_file):
@@ -156,7 +139,7 @@ class TestMdtrajH5Parser:
         assert len(result.atom_names) == 50
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_parse_frame(self, mdtraj_h5_file):
@@ -172,7 +155,7 @@ class TestMdtrajH5Parser:
         assert frame_data.coords.shape == (50, 3)
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_parse_multiple_frames(self, mdtraj_h5_file):
@@ -182,7 +165,7 @@ class TestMdtrajH5Parser:
             assert frame_data.coords.shape == (50, 3)
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_frame_out_of_range(self, mdtraj_h5_file):
@@ -204,12 +187,12 @@ class TestMdtrajH5Parser:
 # MDCATH H5 Tests
 # =============================================================================
 
-@pytest.mark.skipif(not H5PY_AVAILABLE, reason="h5py not available")
+@requires_optional("h5py", extra="trajectories")
 class TestMdcathH5Parser:
     """Tests for MDCATH HDF5 parsing."""
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_parse_domain_metadata(self, mdcath_h5_file):
@@ -224,7 +207,7 @@ class TestMdcathH5Parser:
         assert "348" in result.temperatures
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_get_replicas(self, mdcath_h5_file):
@@ -236,7 +219,7 @@ class TestMdcathH5Parser:
         assert "1" in replicas
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_parse_frame(self, mdcath_h5_file):
@@ -256,7 +239,7 @@ class TestMdcathH5Parser:
         assert frame["coords"].shape == (100, 3)
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_parse_different_temperatures(self, mdcath_h5_file):
@@ -272,7 +255,7 @@ class TestMdcathH5Parser:
             assert frame["temperature"] == temp
     
     @pytest.mark.skipif(
-        RUST_AVAILABLE and not is_hdf5_support_available(),
+        not is_hdf5_support_available(),
         reason="HDF5 feature not enabled"
     )
     def test_frame_out_of_range(self, mdcath_h5_file):

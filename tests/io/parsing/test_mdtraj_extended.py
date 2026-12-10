@@ -6,8 +6,10 @@ from unittest import mock
 import numpy as np
 import pytest
 
-h5py = pytest.importorskip("h5py")
-md = pytest.importorskip("mdtraj")
+from tests._optional import require_optional
+
+h5py = require_optional("h5py", extra="trajectories")
+md = require_optional("mdtraj", extra="trajectories")
 
 from proxide.io.parsing import mdtraj  # noqa: E402
 

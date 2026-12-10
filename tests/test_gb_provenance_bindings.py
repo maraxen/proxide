@@ -8,7 +8,7 @@ tell a tabulated radius from a stand-in without re-deriving element inference.
 import numpy as np
 import pytest
 
-proxide = pytest.importorskip("proxide")
+import proxide
 
 # Carbon, amide H (bonded to N), nitrogen, selenium, sodium, chlorine.
 NAMES = ["CA", "H", "N", "SE", "NA", "CL"]

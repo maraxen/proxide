@@ -2,13 +2,30 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from proxide.chem import gaff2 as gaff2_mod
 from proxide.io.parsing.molecule import Molecule
+from tests._optional import require_optional, requires_optional
+
+
+def _has_gaff2_def() -> bool:
+    """Return True if ATOMTYPE_GFF2.DEF exists locally without fetching or stubbing."""
+    override = os.environ.get("PROXIDE_GAFF2_DEF")
+    if override:
+        return Path(override).is_file()
+    return gaff2_mod._default_def_path().is_file()
+
+
+_SKIP_NO_DEF = pytest.mark.skipif(
+    not _has_gaff2_def(),
+    reason="ATOMTYPE_GFF2.DEF absent locally (OD2 policy)",
+)
 
 # Test MOL2 content (simplified benzene-like structure)
 BENZENE_MOL2 = """\
@@ -146,6 +163,7 @@ class TestMoleculeFromMol2:
         finally:
             Path(mol2_path).unlink()
 
+    @_SKIP_NO_DEF
     def test_to_rdkit_perceives_aromaticity(self):
         """`_to_rdkit()` must round-trip TRIPOS "ar" bonds as real RDKit
         aromaticity, not silently flatten them to a uniform-single-bonded
@@ -155,7 +173,7 @@ class TestMoleculeFromMol2:
         the fix, RDKit has no Kekule alternation to perceive aromaticity
         from, and `assign_gaff2_atom_types` mistypes every ring carbon.
         """
-        pytest.importorskip("rdkit")
+        require_optional("rdkit", extra="molecules")
         from proxide.chem.gaff2 import assign_gaff2_atom_types
 
         with tempfile.NamedTemporaryFile(suffix=".mol2", mode="w", delete=False) as f:
@@ -189,7 +207,7 @@ class TestMoleculeFromMol2:
         Real antechamber never does this since it treats an ac/mol2 file's
         atom list as complete.
         """
-        pytest.importorskip("rdkit")
+        require_optional("rdkit", extra="molecules")
 
         acetate_mol2 = """\
 @<TRIPOS>MOLECULE
@@ -294,15 +312,6 @@ class TestMoleculeProperties:
             Path(mol2_path).unlink()
 
 
-def _rdkit_available() -> bool:
-    """Check if RDKit is available."""
-    try:
-        from rdkit import Chem  # noqa: F401
-        return True
-    except ImportError:
-        return False
-
-
 class TestMoleculeFromSmiles:
     """Tests for Molecule.from_smiles() (requires RDKit)."""
     
@@ -318,10 +327,7 @@ class TestMoleculeFromSmiles:
             with pytest.raises(ImportError, match="RDKit"):
                 Molecule.from_smiles("C")
     
-    @pytest.mark.skipif(
-        not _rdkit_available(),
-        reason="RDKit not installed"
-    )
+    @requires_optional("rdkit", extra="molecules")
     def test_smiles_to_molecule(self):
         """Test SMILES -> Molecule conversion with RDKit."""
         mol = Molecule.from_smiles("C")  # Methane

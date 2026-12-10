@@ -2,19 +2,11 @@
 import pathlib
 import tempfile
 
-try:
-    import h5py
-    import mdtraj as md
-    HAS_H5PY = True
-except ImportError:
-    HAS_H5PY = False
-    h5py = None
-    md = None
-
 import numpy as np
 import pytest
 
 from proxide.chem import residues as rc
+from tests._optional import require_optional
 
 PDB_1UBQ_STRING = """
 HEADER    CHROMOSOMAL PROTEIN                     02-JAN-87   1UBQ
@@ -86,6 +78,7 @@ ATOM 1 N N GLY A 1 -6.778 -1.424 4.200 1.00 0.00 1 ?
 @pytest.fixture
 def hdf5_file(pdb_file):
     """Create a temporary HDF5 file."""
+    md = require_optional("mdtraj", extra="trajectories")
     with tempfile.NamedTemporaryFile(suffix=".h5", delete=False) as tmp:
         filepath = tmp.name
     traj = md.load_pdb(pdb_file)
@@ -107,6 +100,7 @@ def single_model_pdb_file():
 @pytest.fixture
 def single_model_hdf5_file(single_model_pdb_file):
     """Create a temporary HDF5 file."""
+    md = require_optional("mdtraj", extra="trajectories")
     with tempfile.NamedTemporaryFile(suffix=".h5", delete=False) as tmp:
         filepath = tmp.name
     traj = md.load_pdb(single_model_pdb_file)
@@ -121,6 +115,7 @@ def mdcath_hdf5_file():
     It creates a simplified structure with a single domain, one temperature,
     one replica, and mock datasets.
     """
+    h5py = require_optional("h5py", extra="trajectories")
     # Create a temporary file to store the HDF5 data
     # Using tempfile.NamedTemporaryFile ensures it's cleaned up automatically
     with tempfile.NamedTemporaryFile(suffix=".h5", delete=False) as tmp_file:

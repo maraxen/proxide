@@ -137,6 +137,7 @@ include = [
 ]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 markers = [
     "smoke: marks tests as smoke tests (fast and critical)",
     "espaloma: needs expaloma (JAX) + rdkit; run with pytest -m espaloma",
@@ -291,6 +292,18 @@ include = [
 unresolved-import = "ignore"
 invalid-assignment = "ignore"
 unresolved-attribute = "ignore"
+
+# mdtraj and h5py are optional dependencies (the "trajectories" extra) so CI's
+# minimal `quality-checks` env lacks them, while full test envs install them.
+# A file-level override avoids unused-ignore warnings when they ARE installed.
+[[tool.ty.overrides]]
+include = [
+  "src/proxide/io/parsing/mdtraj.py",
+  "src/proxide/io/streaming/mdcath.py",
+]
+
+[tool.ty.overrides.rules]
+unresolved-import = "ignore"
 
 # cisternal and fastmcp are optional dependencies (the "mcp" extra, Python >= 3.13)
 # so CI's Python 3.11 quality-checks env does not have them installed, and cisternal

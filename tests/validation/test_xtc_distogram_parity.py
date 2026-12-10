@@ -26,12 +26,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-  import mdtraj
-
-  MDTRAJ_AVAILABLE = True
-except ImportError:
-  MDTRAJ_AVAILABLE = False
+from tests._optional import require_optional, requires_optional
 
 # Real, checked-in fixture: a 22-atom ACE-ALA-NME capped dipeptide, 501
 # frames, with a real (small, ~25.7 A) periodic box — see
@@ -71,6 +66,7 @@ def _reference_distogram_via_unwrap_then_naive(
   should converge to the same physical answer despite starting from
   differently-processed coordinates.
   """
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   traj = mdtraj.load(str(xtc_path), top=str(pdb_path), stride=stride)
   # This fixture is a single 22-atom capped dipeptide with no solvent —
   # mdtraj's default `guess_anchor_molecules` heuristic (built for
@@ -90,7 +86,7 @@ def _reference_distogram_via_unwrap_then_naive(
   return np.sqrt((diffs**2).sum(axis=-1))  # (n_frames, n_pairs)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 @pytest.mark.parametrize(
   "atom_indices, stride",
   [
@@ -123,7 +119,7 @@ def test_read_xtc_ca_distogram_matches_unwrap_then_naive_mdtraj(atom_indices, st
   )
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_read_xtc_ca_distogram_sane_on_real_fixture():
   """Basic physical sanity on the full atom set: finite, non-negative,
   and within a plausible range for a 22-atom capped dipeptide (a handful
@@ -138,7 +134,7 @@ def test_read_xtc_ca_distogram_sane_on_real_fixture():
   assert np.all(result < 100.0)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_read_xtc_ca_distogram_synthetic_ground_truth_and_pair_order(tmp_path):
   """Synthetic ground-truth + explicit pair-order check, through the actual
   Python binding (not just the underlying Rust primitive — that's already
@@ -149,6 +145,7 @@ def test_read_xtc_ca_distogram_synthetic_ground_truth_and_pair_order(tmp_path):
   case a naive non-PBC-aware distance calculation gets wrong (raw
   separation 9.0 A; true minimum-image separation 1.0 A).
   """
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   import proxide
 
   topology = mdtraj.Topology()
@@ -226,7 +223,7 @@ def _reference_mic_distance(a: np.ndarray, b: np.ndarray, box_length: float) -> 
   return float(np.linalg.norm(diff))
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_read_xtc_ca_distogram_multiframe_forces_real_wrap_through_real_entry_point(tmp_path):
   """Closes the gap the audit flagged: none of the existing "real fixture"
   multi-frame integration tests (this file's
@@ -251,6 +248,7 @@ def test_read_xtc_ca_distogram_multiframe_forces_real_wrap_through_real_entry_po
   entry point (not the bare Rust primitive, already covered in
   `proxide-geometry`'s unit tests).
   """
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   import proxide
 
   topology = mdtraj.Topology()
@@ -378,7 +376,7 @@ def test_read_xtc_ca_distogram_atom_indices_over_cap_raises():
     proxide.read_xtc_ca_distogram("/nonexistent/path/does/not/matter.xtc", too_many, stride=1)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_read_xtc_ca_distogram_stride_zero_matches_stride_one():
   """`build_frame_indices` defends against `stride=0` via `.max(1)` — a
   live bug was never possible here (confirmed by source inspection), but

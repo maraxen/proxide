@@ -25,18 +25,38 @@ Gaff2DefMissingError -- expected, not a regression. CI's `tests` job fetches
 the DEF before running (see .github/workflows/ci.yml).
 """
 
+import os
+from pathlib import Path
+
 import pytest
 import numpy as np
 
-Chem = pytest.importorskip("rdkit.Chem")
+from tests._optional import require_optional, requires_optional
+
+Chem = require_optional("rdkit.Chem", extra="molecules")
 from rdkit.Chem import AllChem
 
+from proxide.chem import gaff2 as gaff2_mod
 from proxide.chem.gaff2 import (
     Gaff2ParameterMissingError,
     parameterize_gaff_with_rdkit,
     load_gaff2_parameters,
 )
 from proxide.chem.partial_charges import CHARGE_SOURCE_ESPALOMA_AM1BCC
+
+
+def _has_gaff2_def() -> bool:
+    """Return True if ATOMTYPE_GFF2.DEF exists locally without fetching or stubbing."""
+    override = os.environ.get("PROXIDE_GAFF2_DEF")
+    if override:
+        return Path(override).is_file()
+    return gaff2_mod._default_def_path().is_file()
+
+
+_SKIP_NO_DEF = pytest.mark.skipif(
+    not _has_gaff2_def(),
+    reason="ATOMTYPE_GFF2.DEF absent locally (OD2 policy)",
+)
 
 
 # Test molecules for parameter validation
@@ -62,6 +82,8 @@ def prepare_mol(smiles: str) -> Chem.Mol:
     return mol
 
 
+@_SKIP_NO_DEF
+@requires_optional("expaloma", extra="espaloma", ci_expected=False)
 def test_charge_conservation():
     """Charges sum to approximately zero for these (net-neutral) test molecules.
 
@@ -252,6 +274,8 @@ def test_parameter_values():
     assert len(params["angles"]) >= 7000, f"only {len(params['angles'])} angles loaded"
 
 
+@_SKIP_NO_DEF
+@requires_optional("expaloma", extra="espaloma", ci_expected=False)
 def test_full_parameterization():
     """Full parameterization produces valid output, including charges/charge_method."""
     for smiles in PARAM_TESTS:
@@ -290,6 +314,7 @@ def test_full_parameterization():
 # Debt #1905: Observability of silent parameter fills
 
 
+@_SKIP_NO_DEF
 def test_acetone_central_angle_has_its_dat_parameters():
     """Acetone's c3-c-c3 angle carries gaff-2.2.20.dat's 59.15 kcal/mol/rad^2,
     116.68 deg (debt #2368).
@@ -298,7 +323,7 @@ def test_acetone_central_angle_has_its_dat_parameters():
     so the angle was filled with 0.0 on every call -- this test's previous
     version asserted exactly that, as if it were correct.
     """
-    result = parameterize_gaff_with_rdkit(prepare_mol("CC(=O)C"))
+    result = parameterize_gaff_with_rdkit(prepare_mol("CC(=O)C"), charge_method="gasteiger")
     central = [a for a in result["angles"] if sorted((a["types"][0], a["types"][2])) == ["c3", "c3"]
                and a["types"][1] == "c"]
     assert len(central) == 1, [a["types"] for a in result["angles"]]
@@ -306,37 +331,40 @@ def test_acetone_central_angle_has_its_dat_parameters():
     assert central[0]["t0"] == pytest.approx(116.68)
 
 
+@_SKIP_NO_DEF
 def test_every_angle_and_torsion_is_enumerated():
     """Review #6: angles and torsions used to be generated only along
     index-increasing paths (i<j<k, i<j<k<l), so most were never produced --
     and never checked for missing parameters. Counts are the graph's own.
     """
-    acetone = parameterize_gaff_with_rdkit(prepare_mol("CC(=O)C"))
+    acetone = parameterize_gaff_with_rdkit(prepare_mol("CC(=O)C"), charge_method="gasteiger")
     # 2 methyl C (6 H-C-H/H-C-C each... 4 neighbours -> 6 angles) + the
     # carbonyl C (3 neighbours -> 3 angles, incl. both O-C-C) = 15.
     assert len(acetone["angles"]) == 15
     occ = [a for a in acetone["angles"] if a["types"][1] == "c" and "o" in (a["types"][0], a["types"][2])]
     assert len(occ) == 2, [a["types"] for a in acetone["angles"]]
 
-    ethane = parameterize_gaff_with_rdkit(prepare_mol("CC"))
+    ethane = parameterize_gaff_with_rdkit(prepare_mol("CC"), charge_method="gasteiger")
     hcch = [t for t in ethane["torsions"] if t["types"][0].startswith("h") and t["types"][3].startswith("h")]
     assert len(hcch) == 9  # 3 x 3 across the one C-C bond; there were 0
-    benzene = parameterize_gaff_with_rdkit(prepare_mol("c1ccccc1"))
+    benzene = parameterize_gaff_with_rdkit(prepare_mol("c1ccccc1"), charge_method="gasteiger")
     assert len(benzene["angles"]) == 18 and len(benzene["torsions"]) == 24
 
 
+@_SKIP_NO_DEF
 def test_torsion_without_parameters_raises_or_warns():
     """Thioacetone's hc-c3-cs-s has no gaff-2.2.20.dat row (specific or
     generic). It was never even generated before review #6; now it raises by
     default, or is omitted with a warning naming it."""
     mol = prepare_mol("CC(=S)C")
     with pytest.raises(Gaff2ParameterMissingError, match="hc-c3-cs-s"):
-        parameterize_gaff_with_rdkit(mol)
+        parameterize_gaff_with_rdkit(mol, charge_method="gasteiger")
     with pytest.warns(UserWarning, match="hc-c3-cs-s"):
-        result = parameterize_gaff_with_rdkit(mol, missing_torsions="omit")
+        result = parameterize_gaff_with_rdkit(mol, charge_method="gasteiger", missing_torsions="omit")
     assert all(t["params"] for t in result["torsions"])
 
 
+@_SKIP_NO_DEF
 def test_a_term_missing_from_the_table_raises(monkeypatch):
     """No term is ever filled with 0.0: a missing one raises, naming it (debt #1905)."""
     from proxide.chem import gaff2
@@ -347,9 +375,10 @@ def test_a_term_missing_from_the_table_raises(monkeypatch):
         real["angles"].pop(key[::-1], None)
     monkeypatch.setattr(gaff2, "load_gaff2_parameters", lambda *a, **k: real)
     with pytest.raises(gaff2.Gaff2ParameterMissingError, match="angle c3-c-c3"):
-        gaff2.parameterize_gaff_with_rdkit(prepare_mol("CC(=O)C"))
+        gaff2.parameterize_gaff_with_rdkit(prepare_mol("CC(=O)C"), charge_method="gasteiger")
 
 
+@_SKIP_NO_DEF
 def test_substitutions_tracking():
     """substitutions tracks torsion type substitutions applied (debt #1905)."""
     # Any molecule where a torsion substitution actually applies
@@ -357,7 +386,7 @@ def test_substitutions_tracking():
     # But we can verify the key exists and is a list
     for smiles in PARAM_TESTS:
         mol = prepare_mol(smiles)
-        result = parameterize_gaff_with_rdkit(mol)
+        result = parameterize_gaff_with_rdkit(mol, charge_method="gasteiger")
 
         # substitutions should be present
         assert "substitutions" in result, f"{smiles}: missing substitutions key"
@@ -384,14 +413,16 @@ def test_substitutions_tracking():
             )
 
 
+@_SKIP_NO_DEF
 def test_substitutions_key_always_present():
     """The substitutions record is always present, even when empty (debt #1905)."""
     for smiles in PARAM_TESTS:
-        result = parameterize_gaff_with_rdkit(prepare_mol(smiles))
+        result = parameterize_gaff_with_rdkit(prepare_mol(smiles), charge_method="gasteiger")
         assert isinstance(result.get("substitutions"), list), smiles
         assert "missing_params" not in result, "missing terms raise; there is no fill to record"
 
 
+@_SKIP_NO_DEF
 def test_debt_2375_regression_impropers_and_bond_sub_visibility():
     """Regression test for Debt #2375:
     1. build_gaff2_ffxml emits <Improper> records for planar centers (e.g. acetone).
@@ -416,7 +447,7 @@ def test_debt_2375_regression_impropers_and_bond_sub_visibility():
     assert 'periodicity1="2"' in xml, "Improper periodicity must be 2"
 
     # OpenMM can parse the FFXML with the improper tag
-    openmm_app = pytest.importorskip("openmm.app")
+    openmm_app = require_optional("openmm.app", extra="openmm")
     ff = openmm_app.ForceField(io.StringIO(xml))
     assert ff is not None
 
@@ -448,11 +479,12 @@ def test_debt_2375_regression_impropers_and_bond_sub_visibility():
     assert kt > 0.0 and t0 > 0.0
 
 
+@_SKIP_NO_DEF
 def test_improper_torsions_multiple_planar_centers():
     """Verify improper torsions for benzene, acetic acid, and non-planar alkanes."""
     # Benzene: all 6 aromatic carbons are planar centers (rule X-X-ca-ha, pk=1.1, phase=180.0)
     mol_benzene = prepare_mol("c1ccccc1")
-    res_b = parameterize_gaff_with_rdkit(mol_benzene)
+    res_b = parameterize_gaff_with_rdkit(mol_benzene, charge_method="gasteiger")
     assert "impropers" in res_b
     assert len(res_b["impropers"]) == 6
     for impr in res_b["impropers"]:
@@ -461,7 +493,7 @@ def test_improper_torsions_multiple_planar_centers():
 
     # Acetic acid: carbonyl carbon matches exact rule c3-o-c-oh (pk=1.1, phase=180.0)
     mol_ac = prepare_mol("CC(=O)O")
-    res_ac = parameterize_gaff_with_rdkit(mol_ac)
+    res_ac = parameterize_gaff_with_rdkit(mol_ac, charge_method="gasteiger")
     assert len(res_ac["impropers"]) == 1
     impr_ac = res_ac["impropers"][0]
     assert impr_ac["pk"] == pytest.approx(1.1)
@@ -469,11 +501,12 @@ def test_improper_torsions_multiple_planar_centers():
 
     # Alkanes: methane and ethane have 0 planar centers, so 0 impropers
     for smiles in ("C", "CC"):
-        res = parameterize_gaff_with_rdkit(prepare_mol(smiles))
+        res = parameterize_gaff_with_rdkit(prepare_mol(smiles), charge_method="gasteiger")
         assert "impropers" in res
         assert len(res["impropers"]) == 0
 
 
+@_SKIP_NO_DEF
 def test_build_gaff2_ffxml_substitutions_argument():
     """Verify build_gaff2_ffxml records substitutions when caller provides substitutions list."""
     from proxide.chem.gaff2 import build_gaff2_ffxml
@@ -492,6 +525,7 @@ def _improper_line(xml: str) -> str:
     return lines[0]
 
 
+@_SKIP_NO_DEF
 def test_acetone_improper_ffxml_type4_is_carbonyl_oxygen():
     """OpenMM default improper ordering keeps the central atom in type1 and the
     parm.dat r4 atom in type4. GAFF's X-X-c-o row puts the oxygen in r4.
@@ -515,6 +549,7 @@ def test_acetone_improper_ffxml_type4_is_carbonyl_oxygen():
         assert f'type4="ACE_{oxygen}"' in line, (smiles, line)
 
 
+@_SKIP_NO_DEF
 def test_acetone_improper_quartet_central_atom_is_k_and_oxygen_is_l():
     """parameterize stores proper torsions as i-j-k-l along the dihedral.
     An improper passed to PeriodicTorsionForce.addTorsion the same way must
@@ -538,6 +573,7 @@ def test_acetone_improper_quartet_central_atom_is_k_and_oxygen_is_l():
         assert {impr["i"], impr["j"]} == {n.GetIdx() for n in mol.GetAtomWithIdx(carbonyl).GetNeighbors()} - {oxygen}
 
 
+@_SKIP_NO_DEF
 def test_improper_miss_does_not_borrow_bond_type_substitution(monkeypatch):
     """gaff-2.2.20.dat has no equivalencing block (the only line between the
     IMPROPER blank and MOD4 RE is the HBOND water flag). tleap assigns an
@@ -591,6 +627,7 @@ def test_improper_miss_does_not_borrow_bond_type_substitution(monkeypatch):
     assert "<Improper" not in xml
 
 
+@_SKIP_NO_DEF
 def test_public_api_records_bond_angle_and_torsion_substitutions(monkeypatch):
     """build_gaff2_ffxml and parameterize_gaff_with_rdkit must record the
     from/to of every bond, angle, and torsion substitution. An empty list
@@ -667,6 +704,7 @@ def test_parameterize_docstring_lists_bond_angle_and_torsion_substitutions():
     assert '{"term": "torsion"' not in bullet
 
 
+@_SKIP_NO_DEF
 def test_unmatched_atom_raises_rather_than_per_element_fallback():
     """Debt #1899: an atom matching no rule raises Gaff2AtomTypeMissingError.
 
@@ -765,6 +803,7 @@ def _assert_ffxml_bonds_valid(
     return type_classes
 
 
+@_SKIP_NO_DEF
 def test_debt_2420_protonated_trp_and_indole_nh_ffxml():
     """Debt #2420: build_gaff2_ffxml types NH3+ and indole NH with physical N-H bonds.
 

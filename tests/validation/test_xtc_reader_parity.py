@@ -20,12 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-  import mdtraj
-
-  MDTRAJ_AVAILABLE = True
-except ImportError:
-  MDTRAJ_AVAILABLE = False
+from tests._optional import require_optional, requires_optional
 
 # Small enough to run fast in CI, large enough to exercise stride/selection
 # logic and the offset-scan/cache path meaningfully (unlike the tiny 5-frame
@@ -45,6 +40,7 @@ def _build_synthetic_xtc(path: Path):
   Returns the `mdtraj.Topology` used, since XTC has no embedded topology and
   `mdtraj.load` requires one to be passed explicitly.
   """
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   topology = mdtraj.Topology()
   chain = topology.add_chain()
   n_residues = N_ATOMS // 4
@@ -94,8 +90,7 @@ def _build_synthetic_xtc(path: Path):
 
 @pytest.fixture(scope="module")
 def synthetic_xtc(tmp_path_factory):
-  if not MDTRAJ_AVAILABLE:
-    pytest.skip("MDTraj not installed")
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   path = tmp_path_factory.mktemp("xtc_reader_parity") / "synthetic.xtc"
   topology = _build_synthetic_xtc(path)
   # Ground truth for total_frames_on_disk: the true unstrided frame count,
@@ -140,9 +135,10 @@ def _assert_parity(proxide_result: dict, mdtraj_traj, true_total_frames: int) ->
   assert proxide_result["total_frames_on_disk"] == true_total_frames
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 @pytest.mark.parametrize("stride, atom_indices", CASES)
 def test_read_xtc_lazy_matches_mdtraj(synthetic_xtc, stride, atom_indices):
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   import proxide
 
   path, topology, true_total_frames = synthetic_xtc
@@ -151,9 +147,10 @@ def test_read_xtc_lazy_matches_mdtraj(synthetic_xtc, stride, atom_indices):
   _assert_parity(result, reference, true_total_frames)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 @pytest.mark.parametrize("stride, atom_indices", CASES)
 def test_read_xtc_parallel_matches_mdtraj(synthetic_xtc, stride, atom_indices):
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   import proxide
 
   path, topology, true_total_frames = synthetic_xtc
@@ -162,7 +159,7 @@ def test_read_xtc_parallel_matches_mdtraj(synthetic_xtc, stride, atom_indices):
   _assert_parity(result, reference, true_total_frames)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_read_xtc_lazy_and_parallel_agree(synthetic_xtc):
   """Both new bindings should decode identical numbers, independent of mdtraj."""
   import proxide
@@ -179,7 +176,7 @@ def test_read_xtc_lazy_and_parallel_agree(synthetic_xtc):
   assert lazy["total_frames_on_disk"] == parallel["total_frames_on_disk"] == true_total_frames
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 @pytest.mark.parametrize("fn_name", ["read_xtc_lazy", "read_xtc_parallel"])
 def test_atom_indices_preserve_order_and_duplicates(synthetic_xtc, fn_name):
   """atom_indices order/duplicates must be preserved exactly (numpy fancy-
@@ -202,7 +199,7 @@ def test_atom_indices_preserve_order_and_duplicates(synthetic_xtc, fn_name):
   assert subset["num_atoms"] == len(requested)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 @pytest.mark.parametrize("fn_name", ["read_xtc_lazy", "read_xtc_parallel", "read_xtc_ca_distogram"])
 def test_out_of_range_atom_index_raises(synthetic_xtc, fn_name):
   """An out-of-range atom index must raise a clean error, not panic.
@@ -219,7 +216,7 @@ def test_out_of_range_atom_index_raises(synthetic_xtc, fn_name):
     fn(str(path), atom_indices=[0, N_ATOMS + 100])
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_frame_count_matches_mdtraj(synthetic_xtc):
   """`proxide.frame_count` must agree with a full mdtraj load — and must not
   materialize any coordinate data to get there (unlike read_xtc_lazy/
@@ -230,7 +227,7 @@ def test_frame_count_matches_mdtraj(synthetic_xtc):
   assert proxide.frame_count(str(path)) == true_total_frames
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_n_atoms_matches_mdtraj(synthetic_xtc):
   import proxide
 
@@ -238,7 +235,7 @@ def test_n_atoms_matches_mdtraj(synthetic_xtc):
   assert proxide.n_atoms(str(path)) == topology.n_atoms
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_frame_count_excludes_truncated_trailing_frame(synthetic_xtc, tmp_path):
   """A trajectory whose last frame is only partially flushed — the normal
   state of the tail of a file a live simulation is still appending to — must
@@ -302,6 +299,7 @@ def _build_large_atom_count_xtc(path: Path, n_atoms: int, n_frames: int, seed: i
   cheap to construct a `mdtraj.Topology` for (no per-atom bond bookkeeping),
   since this fixture only needs a valid atom count, not realistic chemistry.
   """
+  mdtraj = require_optional("mdtraj", extra="trajectories")
   topology = mdtraj.Topology()
   chain = topology.add_chain()
   residue = topology.add_residue("XXX", chain)
@@ -324,8 +322,7 @@ def _build_large_atom_count_xtc(path: Path, n_atoms: int, n_frames: int, seed: i
 
 @pytest.fixture(scope="module")
 def large_atom_count_xtc(tmp_path_factory):
-  if not MDTRAJ_AVAILABLE:
-    pytest.skip("MDTraj not installed")
+  require_optional("mdtraj", extra="trajectories")
   path = tmp_path_factory.mktemp("xtc_memory_scaling") / "large_atom_count.xtc"
   _build_large_atom_count_xtc(path, MEMORY_TEST_N_ATOMS, MEMORY_TEST_N_FRAMES)
   return path
@@ -386,7 +383,7 @@ def _peak_vmhwm_kb_for_read(path: Path, atom_indices: list[int] | None) -> int:
   return int(result.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 @pytest.mark.skipif(
   sys.platform != "linux",
   reason="/proc/<pid>/status VmHWM is Linux-specific (this repo's CI is Linux-only)",

@@ -5,9 +5,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-# Skip if Rust extension not available
-pytest.importorskip("proxide._proxider")
-
 from proxide import MissingResidueMode
 from proxide.io.parsing.backend import (
     OutputSpec,

@@ -6,19 +6,11 @@ from pathlib import Path
 
 import pytest
 
-try:
-  from proxide.io.parsing.backend import (
-    is_rust_parser_available,
-    parse_mmcif_rust,
-    parse_pdb_raw_rust,
-  )
-  from proxide.io.parsing.pqr import parse_pqr_rust
-
-  RUST_AVAILABLE = is_rust_parser_available()
-except ImportError:
-  RUST_AVAILABLE = False
-
-pytestmark = pytest.mark.skipif(not RUST_AVAILABLE, reason="Rust extension not available")
+from proxide.io.parsing.backend import (
+  parse_mmcif_rust,
+  parse_pdb_raw_rust,
+)
+from proxide.io.parsing.pqr import parse_pqr_rust
 
 
 def _pdb_line(

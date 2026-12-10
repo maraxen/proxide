@@ -15,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
-Chem = pytest.importorskip("rdkit.Chem")
+from tests._optional import require_optional
+
+Chem = require_optional("rdkit.Chem", extra="molecules")
 from rdkit.Chem import AllChem  # noqa: E402
 
 from proxide.chem import gaff2 as gaff2_mod  # noqa: E402

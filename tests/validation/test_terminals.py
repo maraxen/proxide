@@ -1,12 +1,14 @@
 """Validation tests for terminal hydrogen placement against hydride."""
 
-import biotite.structure as struc
-import biotite.structure.io.pdb as pdb
-import hydride
 import numpy as np
 import pytest
 
 from proxide import CoordFormat, OutputSpec, parse_structure
+from tests._optional import require_optional
+
+struc = require_optional("biotite.structure", extra="trajectories")
+pdb = require_optional("biotite.structure.io.pdb", extra="trajectories")
+hydride = require_optional("hydride")
 
 
 @pytest.fixture

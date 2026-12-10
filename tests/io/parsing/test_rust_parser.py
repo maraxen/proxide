@@ -8,19 +8,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-    from proxide.io.parsing.backend import is_rust_parser_available
-    from proxide.io.parsing.backend import parse_pdb_to_protein as parse_pdb_rust
-    RUST_AVAILABLE = is_rust_parser_available()
-except ImportError:
-    RUST_AVAILABLE = False
-
-pytestmark = pytest.mark.skipif(not RUST_AVAILABLE, reason="Rust extension not available")
+from proxide.io.parsing.backend import is_rust_parser_available
+from proxide.io.parsing.backend import parse_pdb_to_protein as parse_pdb_rust
 
 
 def test_rust_parser_import():
     """Test that Rust parser can be imported."""
-    assert RUST_AVAILABLE, "Rust parser should be available"
+    assert is_rust_parser_available(), "Rust parser should be available"
     assert callable(parse_pdb_rust), "parse_pdb_rust should be callable"
 
 

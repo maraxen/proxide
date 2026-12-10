@@ -6,10 +6,14 @@ from io import StringIO
 
 import numpy as np
 import pytest
-from biotite.structure import AtomArray, AtomArrayStack
 
-h5py = pytest.importorskip("h5py")
-md = pytest.importorskip("mdtraj")
+from tests._optional import require_optional
+
+_biotite_structure = require_optional("biotite.structure", extra="trajectories")
+AtomArray = _biotite_structure.AtomArray
+AtomArrayStack = _biotite_structure.AtomArrayStack
+h5py = require_optional("h5py", extra="trajectories")
+md = require_optional("mdtraj", extra="trajectories")
 
 PDB_1UBQ_STRING = """
 HEADER    CHROMOSOMAL PROTEIN                     02-JAN-87   1UBQ

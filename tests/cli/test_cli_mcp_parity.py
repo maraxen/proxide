@@ -21,17 +21,12 @@ from typer.testing import CliRunner
 import proxide
 from proxide import tools
 from proxide.cli.main import app
+from tests._optional import requires_optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_PDB = REPO_ROOT / "tests/data/1crn.pdb"
 
 runner = CliRunner()
-
-_HAS_MCP_STACK = (
-  sys.version_info >= (3, 13)
-  and importlib.util.find_spec("cisternal") is not None
-  and importlib.util.find_spec("fastmcp") is not None
-)
 
 
 class _RcsbHandler(http.server.BaseHTTPRequestHandler):
@@ -193,7 +188,8 @@ def test_bench_json_cli_and_tool_parity(tmp_path: Path) -> None:
   assert tmp_path.is_dir()
 
 
-@pytest.mark.skipif(not _HAS_MCP_STACK, reason="Requires Python 3.13+ with cisternal and fastmcp")
+@requires_optional("cisternal", extra="mcp", ci_expected=False)
+@requires_optional("fastmcp", extra="mcp", ci_expected=False)
 def test_real_mcp_in_memory_tool_list_sync() -> None:
   from proxide import mcp
 
@@ -201,7 +197,8 @@ def test_real_mcp_in_memory_tool_list_sync() -> None:
   assert {t.name for t in listed} == set(tools.TOOL_NAMES)
 
 
-@pytest.mark.skipif(not _HAS_MCP_STACK, reason="Requires Python 3.13+ with cisternal and fastmcp")
+@requires_optional("cisternal", extra="mcp", ci_expected=False)
+@requires_optional("fastmcp", extra="mcp", ci_expected=False)
 @pytest.mark.parametrize("tool_name", ["info", "validate", "fetch", "convert"])
 def test_real_mcp_stdio_json_parity(
   tool_name: str,

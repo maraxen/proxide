@@ -9,10 +9,31 @@ These values are reference standards from established sources:
 These can be used to validate any GAFF2 implementation.
 """
 
+import os
+from pathlib import Path
+
 import pytest
 
-Chem = pytest.importorskip("rdkit.Chem")
+from tests._optional import require_optional
+
+Chem = require_optional("rdkit.Chem", extra="molecules")
 from rdkit.Chem import AllChem
+
+from proxide.chem import gaff2 as gaff2_mod
+
+
+def _has_gaff2_def() -> bool:
+    """Return True if ATOMTYPE_GFF2.DEF exists locally without fetching or stubbing."""
+    override = os.environ.get("PROXIDE_GAFF2_DEF")
+    if override:
+        return Path(override).is_file()
+    return gaff2_mod._default_def_path().is_file()
+
+
+_SKIP_NO_DEF = pytest.mark.skipif(
+    not _has_gaff2_def(),
+    reason="ATOMTYPE_GFF2.DEF absent locally (OD2 policy)",
+)
 
 # Test molecules with expected atom types (from GAFF2 ATOMTYPE_GFF2.DEF)
 # Per ATOMTYPE_GFF2.DEF (line numbers are from vendored asset):
@@ -244,6 +265,7 @@ def get_reference_charges(smiles: str) -> dict:
     return CHARGE_REFERENCE.get(smiles, {"charges": [], "sum": 0.0})
 
 
+@_SKIP_NO_DEF
 @pytest.mark.parametrize("smiles,expected_types", [
     ("C", ["c3"]),
     ("CC", ["c3", "c3"]),
@@ -311,7 +333,9 @@ def test_atom_type_golden_reference(smiles: str, expected_types: list[str]) -> N
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        result = parameterize_gaff_with_rdkit(mol, missing_torsions="omit")
+        result = parameterize_gaff_with_rdkit(
+            mol, charge_method="gasteiger", missing_torsions="omit"
+        )
     heavy_types = [
         t for atom, t in zip(mol.GetAtoms(), result["atom_types"], strict=True)
         if atom.GetAtomicNum() != 1
@@ -322,6 +346,7 @@ def test_atom_type_golden_reference(smiles: str, expected_types: list[str]) -> N
     )
 
 
+@_SKIP_NO_DEF
 def test_atom_type_ethene_bug_fixed() -> None:
     """Regression test for a previously-filed rule-matching bug (now fixed).
 
@@ -341,7 +366,7 @@ def test_atom_type_ethene_bug_fixed() -> None:
     mol = Chem.AddHs(mol)
     AllChem.SanitizeMol(mol)
 
-    result = parameterize_gaff_with_rdkit(mol)
+    result = parameterize_gaff_with_rdkit(mol, charge_method="gasteiger")
     heavy_types = [
         t for atom, t in zip(mol.GetAtoms(), result["atom_types"], strict=True)
         if atom.GetAtomicNum() != 1
@@ -351,6 +376,7 @@ def test_atom_type_ethene_bug_fixed() -> None:
     )
 
 
+@_SKIP_NO_DEF
 @pytest.mark.parametrize("smiles,expected_types", [
     # FIXED 260820, verified against a real external reference (antechamber /
     # openmmforcefields.generators.GAFFTemplateGenerator, gaff-2.11, run
@@ -383,6 +409,7 @@ def test_atom_type_ethene_bug_fixed() -> None:
     ("c1cc[nH]c1", [("C", "cc"), ("C", "cc"), ("C", "cd"), ("N", "na"), ("C", "cd")]),
     ("c1ccsc1", [("C", "cc"), ("C", "cc"), ("C", "cd"), ("S", "ss"), ("C", "cd")]),
 ])
+@_SKIP_NO_DEF
 def test_atom_type_five_membered_heteroaromatics(smiles: str, expected_types: list) -> None:
     """Ring-carbon typing for 5-membered heteroaromatics, verified against a
     real external GAFF2 reference (see module-level comment on the
@@ -402,6 +429,7 @@ def test_atom_type_five_membered_heteroaromatics(smiles: str, expected_types: li
     assert heavy == expected_types, f"SMILES {smiles}: expected {expected_types}, got {heavy}"
 
 
+@_SKIP_NO_DEF
 @pytest.mark.parametrize("smiles,expected_types", [
     # Supplement tier (260820): real consumer molecules, not curated synthetic
     # cases -- see benchmarks/gaff2_parity_molecules.yaml's Supplement-tier
@@ -436,6 +464,7 @@ def test_atom_type_five_membered_heteroaromatics(smiles: str, expected_types: li
     ),
     ("CC[NH3+]", [("C", "c3"), ("C", "c3"), ("N", "nz")]),  # Lys-probe
 ])
+@_SKIP_NO_DEF
 def test_supplement_tier_real_consumer_molecules(smiles: str, expected_types: list) -> None:
     """Real molecules from biosensors/naurmalade production, not curated cases.
 
@@ -456,6 +485,7 @@ def test_supplement_tier_real_consumer_molecules(smiles: str, expected_types: li
     assert heavy == expected_types, f"SMILES {smiles}: expected {expected_types}, got {heavy}"
 
 
+@_SKIP_NO_DEF
 @pytest.mark.parametrize("smiles,expected_types", [
     # 2-Pyranone: FOUND by a post-merge PARITY audit (260820), not a case
     # anyone had reason to construct beforehand -- falsifies the "6-membered
@@ -485,6 +515,7 @@ def test_supplement_tier_real_consumer_molecules(smiles: str, expected_types: li
         ("C", "ca"), ("C", "ca"), ("C", "ca"), ("C", "ca"), ("C", "ca"), ("C", "ca"),
     ]),
 ])
+@_SKIP_NO_DEF
 def test_ar1_exocyclic_multibond_demotion(smiles: str, expected_types: list) -> None:
     """AR1's exocyclic-double-bond exception (2-pyranone) and its boundary
     (benzaldehyde/styrene must NOT be demoted). See
@@ -507,6 +538,7 @@ def test_ar1_exocyclic_multibond_demotion(smiles: str, expected_types: list) -> 
     assert heavy == expected_types, f"SMILES {smiles}: expected {expected_types}, got {heavy}"
 
 
+@_SKIP_NO_DEF
 def test_naphthalene_bridgehead_confirmed_by_external_reference() -> None:
     """Naphthalene's fused-ring bridgeheads: CONFIRMED 260820, not a guess.
 
@@ -539,6 +571,7 @@ def test_naphthalene_bridgehead_confirmed_by_external_reference() -> None:
     )
 
 
+@_SKIP_NO_DEF
 def test_fused_bicyclic_lone_pair_donor_not_promoted_to_ar1() -> None:
     """A fused 6+5-ring system whose bridgehead nitrogen has zero double
     bonds anywhere (a pyrrole-type lone-pair donor, e.g. pyrazolo[3,4-d]
@@ -607,6 +640,7 @@ def test_fused_bicyclic_lone_pair_donor_not_promoted_to_ar1() -> None:
     assert heavy == expected, f"got {heavy}, expected {expected} (matches real V6X reference)"
 
 
+@_SKIP_NO_DEF
 def test_atadjust_reseed_is_pass_scoped_not_per_component() -> None:
     """`_relabel_conjugated_alternation` must reproduce real AmberTools'
     `atadjust()` (`atomtype.c`) exactly, including its non-obvious
@@ -686,6 +720,7 @@ def test_atadjust_reseed_is_pass_scoped_not_per_component() -> None:
     assert heavy == expected, f"got {heavy}, expected {expected} (matches real X4Q reference)"
 
 
+@_SKIP_NO_DEF
 def test_ar23_classification_is_not_gated_on_rdkit_aromaticity() -> None:
     """A genuinely non-aromatic (by RDKit's Huckel-based perception) but
     planar, conjugated ring must still be classified AR2/AR3 for GAFF2's
@@ -926,6 +961,7 @@ class TestGaff2Grammar:
         assert [types_single[i] for i in heavy_idx] == ["X", "Y", "X", "X"]
 
 
+@_SKIP_NO_DEF
 def test_def_file_parses_without_dropping_fields() -> None:
     """Smoke test: parse the real DEF file and sanity-check nothing silently drops.
 
@@ -969,6 +1005,7 @@ def test_def_file_parses_without_dropping_fields() -> None:
     assert not dropped_paren, f"Rules with a raw '(' but no parsed chem_env: {dropped_paren}"
 
 
+@_SKIP_NO_DEF
 class TestHAtomTyping:
     """H-atom typing via the real DEF rule engine (260820 Section B rework).
 
@@ -1079,6 +1116,7 @@ class TestHAtomTyping:
         return list(zip((a.GetSymbol() for a in mol.GetAtoms()), types, strict=True))
 
 
+@_SKIP_NO_DEF
 class TestFullRuleCoverage:
     """Real-molecule, antechamber-verified coverage for GAFF2 organic atom types
     that had no test anywhere in this file before 260820's post-merge audit.
@@ -1306,7 +1344,7 @@ if __name__ == "__main__":
         mol = Chem.AddHs(mol)
         AllChem.SanitizeMol(mol)
         
-        result = parameterize_gaff_with_rdkit(mol)
+        result = parameterize_gaff_with_rdkit(mol, charge_method="gasteiger")
         validation = validate_implementation(result, smiles)
         
         print(f"\n{smiles}:")

@@ -5,6 +5,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests._optional import require_optional
+
 
 def _require_ligand_frame():
   try:
@@ -113,8 +115,8 @@ def _explicit_h_benzene() -> "Molecule":
 @pytest.mark.ligand_frame
 def test_build_ligand_reference_frame_on_benzene():
   _require_ligand_frame()
-  pytest.importorskip("rdkit")
-  pytest.importorskip("expaloma")
+  require_optional("rdkit", extra="molecules")
+  require_optional("expaloma", extra="espaloma", ci_expected=False)
   from proxide.chem.reference_frame import build_ligand_reference_frame
 
   molecule = _explicit_h_benzene()
@@ -153,8 +155,8 @@ def test_build_ligand_reference_frame_rejects_h_free_molecule():
   of `ca` because gaff2 typing was never told the ring carbons' real H
   count)."""
   _require_ligand_frame()
-  pytest.importorskip("rdkit")
-  pytest.importorskip("expaloma")
+  require_optional("rdkit", extra="molecules")
+  require_optional("expaloma", extra="espaloma", ci_expected=False)
   from proxide.chem.reference_frame import build_ligand_reference_frame
   from proxide.io.parsing.molecule import Molecule
 

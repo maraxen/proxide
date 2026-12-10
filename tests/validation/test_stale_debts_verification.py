@@ -91,7 +91,9 @@ def test_debt_2363_strict_def_parser_malformed_f9(tmp_path, bad_f9):
 
 def test_debt_1905_gaff2_missing_parameter_raises(monkeypatch):
     """Debt #1905 (GAFF2 half): verify missing parameter raises instead of 0.0 fill."""
-    Chem = pytest.importorskip("rdkit.Chem")
+    from tests._optional import require_optional
+
+    Chem = require_optional("rdkit.Chem", extra="molecules")
 
     mol = Chem.AddHs(Chem.MolFromSmiles("CC(=O)C"))
     real = gaff2.load_gaff2_parameters()

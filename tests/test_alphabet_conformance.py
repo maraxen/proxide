@@ -30,9 +30,9 @@ the finding.
 
 from __future__ import annotations
 
-import pytest
+from tests._optional import require_optional
 
-alphex = pytest.importorskip(
+alphex = require_optional(
   "alphex",
   reason="alphabet conformance library not installed; add it to the dev group",
 )

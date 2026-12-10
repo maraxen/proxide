@@ -429,7 +429,9 @@ def test_chain_filter_full_slices_physics_arrays(tmp_path: Path) -> None:
 
 
 def test_biotite_utils_insertion_codes_and_write_pdb_round_trip(tmp_path: Path) -> None:
-  pdb_mod = pytest.importorskip("biotite.structure.io.pdb")
+  from tests._optional import require_optional
+
+  pdb_mod = require_optional("biotite.structure.io.pdb", extra="trajectories")
   from proxide.io.parsing.structures import ProcessedStructure
   from proxide.io.parsing.utils import processed_structure_to_protein_tuples
 

@@ -11,13 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-try:
-    import mdtraj
-    MDTRAJ_AVAILABLE = True
-except ImportError:
-    MDTRAJ_AVAILABLE = False
-
 from proxide import CoordFormat, OutputSpec, parse_structure
+from tests._optional import require_optional, requires_optional
 
 # =============================================================================
 # Dihedral Angle Tests
@@ -41,9 +36,10 @@ def compute_dihedral_python(p1: np.ndarray, p2: np.ndarray, p3: np.ndarray, p4: 
     return -np.arctan2(y, x)
 
 
-@pytest.mark.skipif(not MDTRAJ_AVAILABLE, reason="MDTraj not installed")
+@requires_optional("mdtraj", extra="trajectories")
 def test_dihedral_parity_vs_mdtraj():
     """Compare dihedral computation vs MDTraj phi/psi/omega."""
+    mdtraj = require_optional("mdtraj", extra="trajectories")
     pdb_path = "tests/data/1uao.pdb"
     if not Path(pdb_path).exists():
         pytest.skip(f"Test file {pdb_path} not found")

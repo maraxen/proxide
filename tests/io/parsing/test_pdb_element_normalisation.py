@@ -12,14 +12,7 @@ from pathlib import Path
 import proxide
 import pytest
 
-try:
-  from proxide.io.parsing.backend import is_rust_parser_available, parse_pdb_raw_rust
-
-  RUST_AVAILABLE = is_rust_parser_available()
-except ImportError:
-  RUST_AVAILABLE = False
-
-pytestmark = pytest.mark.skipif(not RUST_AVAILABLE, reason="Rust extension not available")
+from proxide.io.parsing.backend import parse_pdb_raw_rust
 
 
 def _hetatm(serial: int, name: str, element_col: str) -> str:
