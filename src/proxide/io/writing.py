@@ -62,16 +62,21 @@ def _finding(code: str, count: int, message: str) -> WriteFinding:
   return WriteFinding(code=code, severity=_codes.SEVERITY_OF[code], count=count, message=message)
 
 
-def _emit_warnings(findings: list[WriteFinding] | tuple[WriteFinding, ...]) -> None:
+def _emit_warnings(
+  findings: list[WriteFinding] | tuple[WriteFinding, ...],
+  *,
+  stacklevel: int = 4,
+) -> None:
   """Warn once per warning finding. Info findings never warn.
 
-  stacklevel=4 is fixed: this frame (1), `_write_pdb`/`_write_mmcif` (2), the public
-  `write_pdb`/`write_pdb_reported` (or mmCIF pair) (3), so the warning is attributed to the
-  caller of the public function. Do not add a frame between the public function and here.
+  Default ``stacklevel=4`` is for ``_write_pdb``/``_write_mmcif`` called via
+  ``write_pdb``/``write_pdb_reported`` (or mmCIF pair): this frame (1),
+  ``_write_*`` (2), public wrapper (3), caller (4). ``format_pdb``/``format_mmcif``
+  call this directly and pass ``stacklevel=3``.
   """
   for finding in findings:
     if finding.severity == "warning":
-      warnings.warn(finding.message, UserWarning, stacklevel=4)
+      warnings.warn(finding.message, UserWarning, stacklevel=stacklevel)
 
 
 def _reject_if_batched(protein: Protein, fn_name: str) -> None:
@@ -525,7 +530,9 @@ def _is_hetatm(res_name: str, hetero_flag: bool, record_type: str) -> bool:
   return res_name in _HETATM_RESIDUES
 
 
-def _pdb_occupancy_and_b_factor(occupancy, b_factor, i: int) -> tuple[str, str]:
+def _pdb_occupancy_and_b_factor(
+  occupancy, b_factor, i: int, *, fn_name: str = "write_pdb"
+) -> tuple[str, str]:
   """The PDB occupancy (columns 55-60) and B-factor (61-66) fields of atom `i`.
 
   A value the Protein carries is written as its source value in the 6-character
@@ -538,12 +545,12 @@ def _pdb_occupancy_and_b_factor(occupancy, b_factor, i: int) -> tuple[str, str]:
     if value is None:
       return " " * 6
     if not np.isfinite(value):
-      msg = f"write_pdb: {what} of atom {i} is not finite ({value}); refusing to write it"
+      msg = f"{fn_name}: {what} of atom {i} is not finite ({value}); refusing to write it"
       raise ValueError(msg)
     text = f"{float(value):6.2f}"
     if len(text) > 6:
       msg = (
-        f"write_pdb: {what} {value} (atom {i}) does not fit the fixed-width PDB column; "
+        f"{fn_name}: {what} {value} (atom {i}) does not fit the fixed-width PDB column; "
         "use write_mmcif"
       )
       raise ValueError(msg)
@@ -552,12 +559,12 @@ def _pdb_occupancy_and_b_factor(occupancy, b_factor, i: int) -> tuple[str, str]:
   return field(occupancy, "occupancy"), field(b_factor, "B-factor")
 
 
-def _cif_occupancy_or_b_factor(value, what: str, i: int) -> str:
+def _cif_occupancy_or_b_factor(value, what: str, i: int, *, fn_name: str = "write_mmcif") -> str:
   """One mmCIF occupancy or B_iso_or_equiv value; '?' (CIF's unknown) when absent."""
   if value is None:
     return "?"
   if not np.isfinite(value):
-    msg = f"write_mmcif: {what} of atom {i} is not finite ({value}); refusing to write it"
+    msg = f"{fn_name}: {what} of atom {i} is not finite ({value}); refusing to write it"
     raise ValueError(msg)
   return f"{float(value):.2f}"
 
@@ -691,18 +698,17 @@ def _finish(
   return report
 
 
-def _write_pdb(
+def _format_pdb_impl(
   protein: Protein,
-  path: str | Path,
   *,
+  fn_name: str,
   record_type: str,
   insertion_codes: str,
-  provenance: str,
-) -> WriteReport:
-  """The one PDB emitter. `write_pdb` and `write_pdb_reported` are one-line wrappers over it."""
-  path = Path(path)
-  _reject_if_batched(protein, "write_pdb")
-  _check_writer_options("write_pdb", record_type, insertion_codes, provenance)
+  provenance: str = "none",
+) -> tuple[str, int, int, int, int, list[WriteFinding]]:
+  """Validate and format `protein` as PDB text, returning text, counts, and findings."""
+  _reject_if_batched(protein, fn_name)
+  _check_writer_options(fn_name, record_type, insertion_codes, provenance)
 
   (
     coords,
@@ -714,10 +720,10 @@ def _write_pdb(
     b_factors,
     occupancies,
     findings,
-  ) = _atom_rows(protein, "write_pdb")
-  _reject_nonfinite(coords, "write_pdb")
+  ) = _atom_rows(protein, fn_name)
+  _reject_nonfinite(coords, fn_name)
   hetero_rows, codes_rows, source_codes = _row_annotations(
-    protein, "write_pdb", len(coords), insertion_codes
+    protein, fn_name, len(coords), insertion_codes
   )
   records, n_hetatm, n_from_hetero = _record_plan(res_names, hetero_rows, record_type)
   findings = [
@@ -728,7 +734,7 @@ def _write_pdb(
   ]
 
   def _overflow(what: str) -> ValueError:
-    return ValueError(f"write_pdb: {what} does not fit the fixed-width PDB format; use write_mmcif")
+    return ValueError(f"{fn_name}: {what} does not fit the fixed-width PDB format; use write_mmcif")
 
   if len(coords) > 99999:
     raise _overflow(f"{len(coords)} atoms (serial > 99999)")
@@ -776,6 +782,7 @@ def _write_pdb(
       None if occupancies is None else occupancies[i],
       None if b_factors is None else b_factors[i],
       i,
+      fn_name=fn_name,
     )
     # PDB convention: a name whose element is one letter starts in column 14
     # (" CA "), so readers that infer elements from columns 13-14 don't read
@@ -789,7 +796,35 @@ def _write_pdb(
       f"{''.join(xyz)}"
       f"{occ_field}{b_field}          {element.upper():>2}\n"
     )
-  data = ("".join(lines) + "END\n").encode("utf-8")
+  text = "".join(lines) + "END\n"
+  return (
+    text,
+    len(coords),
+    n_hetatm,
+    n_from_hetero,
+    sum(1 for code in codes_rows if code != " "),
+    findings,
+  )
+
+
+def _write_pdb(
+  protein: Protein,
+  path: str | Path,
+  *,
+  record_type: str,
+  insertion_codes: str,
+  provenance: str,
+) -> WriteReport:
+  """The one PDB emitter. `write_pdb` and `write_pdb_reported` are one-line wrappers over it."""
+  path = Path(path)
+  text, n_atoms, n_hetatm, n_from_hetero, n_insertion_codes, findings = _format_pdb_impl(
+    protein,
+    fn_name="write_pdb",
+    record_type=record_type,
+    insertion_codes=insertion_codes,
+    provenance=provenance,
+  )
+  data = text.encode("utf-8")
 
   # Everything is validated and built before the file is opened, so a rejected structure
   # never leaves a truncated PDB behind.
@@ -799,15 +834,51 @@ def _write_pdb(
     data,
     fmt="pdb",
     protein=protein,
-    n_atoms=len(coords),
+    n_atoms=n_atoms,
     n_hetatm=n_hetatm,
     n_hetatm_from_hetero=n_from_hetero,
-    n_insertion_codes=sum(1 for code in codes_rows if code != " "),
+    n_insertion_codes=n_insertion_codes,
     record_type=record_type,
     insertion_codes=insertion_codes,
     provenance=provenance,
     findings=findings,
   )
+
+
+def format_pdb(
+  protein: Protein,
+  *,
+  record_type: str = "source",
+  insertion_codes: str = "write",
+) -> str:
+  """Format a Protein structure as a PDB string.
+
+  Shares the exact validation and formatting logic of `write_pdb`, returning the
+  formatted PDB text in memory without writing a file.
+
+  Args:
+      protein: The Protein instance to format.
+      record_type: ``"source"`` (default) takes a Full Protein's per-atom ``hetero``
+          flag as HETATM where it is True; ``"residue_table"`` uses only the residue
+          table (MSE). Atom37/14 output is the same under both.
+      insertion_codes: ``"write"`` (default) writes the Protein's insertion codes in
+          column 27; ``"blank"`` leaves column 27 blank.
+
+  Returns:
+      PDB-formatted string ending with ``END\\n``.
+
+  Raises:
+      ValueError: If validation or fixed-width PDB column checks fail (same rules
+          as `write_pdb`).
+  """
+  text, _, _, _, _, findings = _format_pdb_impl(
+    protein,
+    fn_name="format_pdb",
+    record_type=record_type,
+    insertion_codes=insertion_codes,
+  )
+  _emit_warnings(findings, stacklevel=3)
+  return text
 
 
 def write_pdb(
@@ -879,18 +950,18 @@ def write_pdb_reported(
   )
 
 
-def _write_mmcif(
+def _format_mmcif_impl(
   protein: Protein,
-  path: str | Path,
   *,
+  fn_name: str,
+  data_name: str,
   record_type: str,
   insertion_codes: str,
-  provenance: str,
-) -> WriteReport:
-  """The one mmCIF emitter. `write_mmcif` and `write_mmcif_reported` wrap it."""
-  path = Path(path)
-  _reject_if_batched(protein, "write_mmcif")
-  _check_writer_options("write_mmcif", record_type, insertion_codes, provenance)
+  provenance: str = "none",
+) -> tuple[str, int, int, int, int, list[WriteFinding]]:
+  """Validate and format `protein` as mmCIF text, returning text, counts, and findings."""
+  _reject_if_batched(protein, fn_name)
+  _check_writer_options(fn_name, record_type, insertion_codes, provenance)
 
   (
     coords,
@@ -902,10 +973,10 @@ def _write_mmcif(
     b_factors,
     occupancies,
     findings,
-  ) = _atom_rows(protein, "write_mmcif")
-  _reject_nonfinite(coords, "write_mmcif")
+  ) = _atom_rows(protein, fn_name)
+  _reject_nonfinite(coords, fn_name)
   hetero_rows, codes_rows, source_codes = _row_annotations(
-    protein, "write_mmcif", len(coords), insertion_codes
+    protein, fn_name, len(coords), insertion_codes
   )
   records, n_hetatm, n_from_hetero = _record_plan(res_names, hetero_rows, record_type)
   findings = [
@@ -920,29 +991,32 @@ def _write_mmcif(
     # label_asym_id is mandatory in mmCIF, and proxide's own reader rejects
     # "?" there -- so an unknown chain cannot be written honestly. (PDB has a
     # legitimate blank chain column; use write_pdb.)
-    msg = "write_mmcif: chain ids are unknown (no chain_ids); mmCIF requires them -- use write_pdb"
+    msg = f"{fn_name}: chain ids are unknown (no chain_ids); mmCIF requires them -- use write_pdb"
     raise ValueError(msg)
 
   rows = []
   for i in range(len(coords)):
     # Unknown element -> "?", CIF's own unknown marker (left unquoted on purpose).
-    element = _cif_token(elements[i].upper(), "element", i) if elements[i] else "?"
-    code_field = f" {_cif_insertion_code(codes_rows[i], i)}" if write_codes else ""
+    element = _cif_token(elements[i].upper(), "element", i, fn_name=fn_name) if elements[i] else "?"
+    code_field = f" {_cif_insertion_code(codes_rows[i], i, fn_name=fn_name)}" if write_codes else ""
 
     x, y, z = coords[i]
     occ_text = _cif_occupancy_or_b_factor(
-      None if occupancies is None else occupancies[i], "occupancy", i
+      None if occupancies is None else occupancies[i], "occupancy", i, fn_name=fn_name
     )
-    b_text = _cif_occupancy_or_b_factor(None if b_factors is None else b_factors[i], "B-factor", i)
+    b_text = _cif_occupancy_or_b_factor(
+      None if b_factors is None else b_factors[i], "B-factor", i, fn_name=fn_name
+    )
     rows.append(
-      f"{records[i]} {i + 1} {element} {_cif_token(atom_names[i], 'atom name', i)} "
-      f"{_cif_token(res_names[i], 'residue name', i)} "
-      f"{_cif_token(chain_letters[i], 'chain id', i)} "
+      f"{records[i]} {i + 1} {element} "
+      f"{_cif_token(atom_names[i], 'atom name', i, fn_name=fn_name)} "
+      f"{_cif_token(res_names[i], 'residue name', i, fn_name=fn_name)} "
+      f"{_cif_token(chain_letters[i], 'chain id', i, fn_name=fn_name)} "
       f"{int(res_seqs[i])}{code_field} {x:.3f} {y:.3f} {z:.3f} {occ_text} {b_text}\n"
     )
 
   head = [
-    f"data_{path.stem}\n",
+    f"data_{data_name}\n",
     "#\n",
     "loop_\n",
     "_atom_site.group_PDB\n",
@@ -962,7 +1036,36 @@ def _write_mmcif(
     "_atom_site.occupancy\n",
     "_atom_site.B_iso_or_equiv\n",
   ]
-  data = ("".join(head) + "".join(rows)).encode("utf-8")
+  text = "".join(head) + "".join(rows)
+  return (
+    text,
+    len(coords),
+    n_hetatm,
+    n_from_hetero,
+    sum(1 for code in codes_rows if code != " "),
+    findings,
+  )
+
+
+def _write_mmcif(
+  protein: Protein,
+  path: str | Path,
+  *,
+  record_type: str,
+  insertion_codes: str,
+  provenance: str,
+) -> WriteReport:
+  """The one mmCIF emitter. `write_mmcif` and `write_mmcif_reported` wrap it."""
+  path = Path(path)
+  text, n_atoms, n_hetatm, n_from_hetero, n_insertion_codes, findings = _format_mmcif_impl(
+    protein,
+    fn_name="write_mmcif",
+    data_name=path.stem,
+    record_type=record_type,
+    insertion_codes=insertion_codes,
+    provenance=provenance,
+  )
+  data = text.encode("utf-8")
 
   # Every row is validated before the file is opened.
   _emit_warnings(findings)
@@ -971,15 +1074,51 @@ def _write_mmcif(
     data,
     fmt="mmcif",
     protein=protein,
-    n_atoms=len(coords),
+    n_atoms=n_atoms,
     n_hetatm=n_hetatm,
     n_hetatm_from_hetero=n_from_hetero,
-    n_insertion_codes=sum(1 for code in codes_rows if code != " "),
+    n_insertion_codes=n_insertion_codes,
     record_type=record_type,
     insertion_codes=insertion_codes,
     provenance=provenance,
     findings=findings,
   )
+
+
+def format_mmcif(
+  protein: Protein,
+  *,
+  record_type: str = "source",
+  insertion_codes: str = "write",
+) -> str:
+  """Format a Protein structure as an mmCIF string.
+
+  Shares the exact validation and formatting logic of `write_mmcif`, returning the
+  formatted mmCIF text in memory (with block header ``data_structure``) without
+  writing a file.
+
+  Args:
+      protein: The Protein instance to format.
+      record_type: As in `write_pdb`; sets ``group_PDB``.
+      insertion_codes: ``"write"`` (default) emits ``_atom_site.pdbx_PDB_ins_code`` when at
+          least one written code is non-blank (blank rows get ``?``); ``"blank"`` never emits
+          it. A Protein without insertion codes is formatted exactly as before.
+
+  Returns:
+      mmCIF-formatted string.
+
+  Raises:
+      ValueError: If validation or CIF token checks fail (same rules as `write_mmcif`).
+  """
+  text, _, _, _, _, findings = _format_mmcif_impl(
+    protein,
+    fn_name="format_mmcif",
+    data_name="structure",
+    record_type=record_type,
+    insertion_codes=insertion_codes,
+  )
+  _emit_warnings(findings, stacklevel=3)
+  return text
 
 
 def write_mmcif(
@@ -1166,14 +1305,14 @@ def _write_sidecar(report: WriteReport) -> Path:
   return prov_path
 
 
-def _cif_insertion_code(code: str, i: int) -> str:
+def _cif_insertion_code(code: str, i: int, *, fn_name: str = "write_mmcif") -> str:
   """One mmCIF pdbx_PDB_ins_code value: "?" for a blank code, else the code as a CIF token."""
   if code == " ":
     return "?"
-  return _cif_token(code, "insertion code", i)
+  return _cif_token(code, "insertion code", i, fn_name=fn_name)
 
 
-def _cif_token(value: str, what: str, i: int) -> str:
+def _cif_token(value: str, what: str, i: int, *, fn_name: str = "write_mmcif") -> str:
   """One whitespace-free CIF loop value, quoted when its first char demands it.
 
   An empty or whitespace-containing value would shift every later column of
@@ -1181,12 +1320,12 @@ def _cif_token(value: str, what: str, i: int) -> str:
   #1927), so it raises instead.
   """
   if not value or any(ch.isspace() for ch in value):
-    raise ValueError(f"write_mmcif: {what} {value!r} (atom {i}) is empty or contains whitespace")
+    raise ValueError(f"{fn_name}: {what} {value!r} (atom {i}) is empty or contains whitespace")
   if value[0] in "'\"_#$;[]" or value in ("?", "."):
     if "'" in value:
       # CIF 1.1 allows a double-quoted token holding a single quote (e.g. the PDB icode "'").
       if '"' in value:
-        raise ValueError(f"write_mmcif: {what} {value!r} (atom {i}) cannot be CIF-quoted")
+        raise ValueError(f"{fn_name}: {what} {value!r} (atom {i}) cannot be CIF-quoted")
       return f'"{value}"'
     return f"'{value}'"
   return value

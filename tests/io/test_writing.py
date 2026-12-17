@@ -8,7 +8,13 @@ import pytest
 from proxide import CoordFormat, OutputSpec, parse_structure
 from proxide.chem.residues import atom_order
 from proxide.core.containers import Protein
-from proxide.io.writing import _resolve_chain_letters, write_mmcif, write_pdb
+from proxide.io.writing import (
+  _resolve_chain_letters,
+  format_mmcif,
+  format_pdb,
+  write_mmcif,
+  write_pdb,
+)
 
 
 def _single_structure_protein(chain_ids: list[str] | None) -> Protein:
@@ -950,3 +956,136 @@ def test_write_pdb_never_writes_an_unplaced_slot_even_if_it_holds_nan(tmp_path: 
   names = [line[12:16].strip() for line in out.read_text().splitlines() if line.startswith("ATOM")]
   assert len(names) == 7
   assert "CD1" not in names
+
+
+class TestInMemoryFormattingParity:
+  """format_pdb and format_mmcif match write_pdb and write_mmcif byte-for-byte."""
+
+  @pytest.mark.parametrize(
+    ("fixture", "coord_format"),
+    [
+      ("tests/data/5awl.pdb", CoordFormat.Atom37),
+      ("tests/data/5awl.pdb", CoordFormat.Full),
+      ("tests/data/icode_ligand.pdb", CoordFormat.Atom37),
+      ("tests/data/icode_ligand.pdb", CoordFormat.Full),
+    ],
+  )
+  @pytest.mark.parametrize("record_type", ["source", "residue_table"])
+  @pytest.mark.parametrize("insertion_codes", ["write", "blank"])
+  def test_format_pdb_byte_parity(
+    self,
+    tmp_path: Path,
+    fixture: str,
+    coord_format: CoordFormat,
+    record_type: str,
+    insertion_codes: str,
+  ) -> None:
+    import warnings
+
+    protein = parse_structure(fixture, OutputSpec(coord_format=coord_format))
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore", UserWarning)
+      formatted = format_pdb(
+        protein, record_type=record_type, insertion_codes=insertion_codes
+      )
+      out = write_pdb(
+        protein,
+        tmp_path / "structure.pdb",
+        record_type=record_type,
+        insertion_codes=insertion_codes,
+      )
+    assert isinstance(formatted, str)
+    assert formatted.encode("utf-8") == out.read_bytes()
+
+  @pytest.mark.parametrize(
+    ("fixture", "coord_format"),
+    [
+      ("tests/data/5awl.pdb", CoordFormat.Atom37),
+      ("tests/data/5awl.pdb", CoordFormat.Full),
+      ("tests/data/icode_ligand.pdb", CoordFormat.Atom37),
+      ("tests/data/icode_ligand.pdb", CoordFormat.Full),
+    ],
+  )
+  @pytest.mark.parametrize("record_type", ["source", "residue_table"])
+  @pytest.mark.parametrize("insertion_codes", ["write", "blank"])
+  def test_format_mmcif_byte_parity(
+    self,
+    tmp_path: Path,
+    fixture: str,
+    coord_format: CoordFormat,
+    record_type: str,
+    insertion_codes: str,
+  ) -> None:
+    import warnings
+
+    protein = parse_structure(fixture, OutputSpec(coord_format=coord_format))
+    with warnings.catch_warnings():
+      warnings.simplefilter("ignore", UserWarning)
+      formatted = format_mmcif(
+        protein, record_type=record_type, insertion_codes=insertion_codes
+      )
+      out = write_mmcif(
+        protein,
+        tmp_path / "structure.cif",
+        record_type=record_type,
+        insertion_codes=insertion_codes,
+      )
+    assert isinstance(formatted, str)
+    assert formatted.encode("utf-8") == out.read_bytes()
+
+  def test_exports_on_proxide_and_proxide_io(self) -> None:
+    import proxide
+
+    assert proxide.format_pdb is format_pdb
+    assert proxide.format_mmcif is format_mmcif
+    assert proxide.io.format_pdb is format_pdb
+    assert proxide.io.format_mmcif is format_mmcif
+
+  def test_warnings_attributed_to_caller(self) -> None:
+    import warnings
+
+    protein = _flat_protein(1, res_names=["LIG"], hetero=np.array([True], dtype=np.bool_))
+    for fn in (format_pdb, format_mmcif):
+      with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fn(protein, record_type="residue_table")
+      user_warnings = [w for w in caught if issubclass(w.category, UserWarning)]
+      assert len(user_warnings) == 1
+      assert user_warnings[0].filename == __file__
+
+  def test_validation_errors_propagate_identically(self) -> None:
+    batched = _batched_protein()
+    with pytest.raises(ValueError, match="batched"):
+      format_pdb(batched)
+    with pytest.raises(ValueError, match="batched"):
+      format_mmcif(batched)
+
+    unmasked = Protein(
+      coordinates=np.ones((1, 37, 3), dtype=np.float32),
+      aatype=np.zeros(1, dtype=np.int8),
+      residue_index=np.zeros(1, dtype=np.int32),
+      chain_index=np.zeros(1, dtype=np.int32),
+    )
+    with pytest.raises(ValueError, match="atom_mask"):
+      format_pdb(unmasked)
+    with pytest.raises(ValueError, match="atom_mask"):
+      format_mmcif(unmasked)
+
+    nonfinite = _flat_protein(2, full_coordinates=np.array([[0, 0, 0], [np.nan, 0, 0]], np.float32))
+    with pytest.raises(ValueError, match="non-finite"):
+      format_pdb(nonfinite)
+    with pytest.raises(ValueError, match="non-finite"):
+      format_mmcif(nonfinite)
+
+    with pytest.raises(ValueError, match="record_type"):
+      format_pdb(_flat_protein(1), record_type="invalid")
+    with pytest.raises(ValueError, match="insertion_codes"):
+      format_mmcif(_flat_protein(1), insertion_codes="invalid")
+
+    with pytest.raises(ValueError, match="does not fit"):
+      format_pdb(_flat_protein(1, residue_index=np.array([10000], dtype=np.int32)))
+
+    with pytest.raises(ValueError, match="chain ids are unknown"):
+      format_mmcif(_flat_protein(1, chain_ids=None))
+    with pytest.raises(ValueError, match="whitespace"):
+      format_mmcif(_flat_protein(1, res_names=["A A"]))

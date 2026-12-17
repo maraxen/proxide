@@ -17,9 +17,11 @@ from proxide.io.fixtures import (
   save_tensor_bundle,
   unflatten_tensor_dict,
 )
-from proxide.io.writing import write_mmcif, write_npz, write_pdb
+from proxide.io.writing import format_mmcif, format_pdb, write_mmcif, write_npz, write_pdb
 
 __all__ = [
+  "format_pdb",
+  "format_mmcif",
   "write_pdb",
   "write_mmcif",
   "write_npz",
