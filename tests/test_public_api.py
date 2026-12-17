@@ -41,6 +41,8 @@ STABLE = {
   "ErrorMode",
   "HydrogenSource",
   "Protein",
+  "format_pdb",
+  "format_mmcif",
   "write_pdb",
   "write_mmcif",
   "write_npz",

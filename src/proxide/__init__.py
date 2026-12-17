@@ -73,7 +73,7 @@ from proxide.io.fetching import (
   fetch_foldcomp_database,
   fetch_rcsb,
 )
-from proxide.io.writing import write_mmcif, write_npz, write_pdb
+from proxide.io.writing import format_mmcif, format_pdb, write_mmcif, write_npz, write_pdb
 
 __all__ = [
   "geometry",
@@ -137,6 +137,8 @@ __all__ = [
   "fetch_rcsb",
   "fetch_afdb",
   "fetch_foldcomp_database",
+  "format_pdb",
+  "format_mmcif",
   "write_pdb",
   "write_mmcif",
   "write_npz",
@@ -194,6 +196,8 @@ _STABLE = frozenset(
     "ErrorMode",
     "HydrogenSource",
     "Protein",
+    "format_pdb",
+    "format_mmcif",
     "write_pdb",
     "write_mmcif",
     "write_npz",
