@@ -146,7 +146,7 @@ This sprint delivers the error fix (PR1) and the attribution run with the frozen
 - FR-10: Two deliberately broken proxide variants must each fail a named term.
   - Variant one is the current binary with a larger `--dcont`. It must push the 1CRN median contact delta past the marginal bound, 2e-4. On 1CRN, before the sidecar commit, try 3.3, 3.5 and 4.0 in that order and take the first that works. Record every trial. If none works, stop for the owner.
   - Variant two is the binary from before FR-2, a real past defect. It must push the 1CRN maximum freedom delta past the marginal bound. It is built from a pushed, tagged commit. Its result is largely predictable from spike S2.
-  - Without FR-2, variant two is the current binary with a larger `--dclash`, tried at 3.5, 4.0 and 4.5. It must push the 1CRN median crowdedness delta past 0.06.
+  - Without FR-2, variant two is the current binary with a larger `--dclash`, tried at 3.5, 4.0 and 4.5. It must push the 1CRN median crowdedness delta past 0.06. These trials run on 1CRN before the sidecar commit and every one is recorded. If none works, stop for the owner.
   - Both use the converted library. Both are sensitivity checks: if a variant passes its term, the outcome is `fail`. The record also reports the real binary on the same term.
 - FR-11: The v3 record states what came before it and what it cannot show.
   - Prior comparisons: v1 `a7977b62` (error), `051f9ced`, `c2ebd50b`, `ea7e91ff` (pass); v2 `7a79724a`, `ec9a9a76` (fail, dirty tree). Before the clean room the port was compared on `small.pdb` and `1DC7.pdb`.
@@ -286,27 +286,27 @@ Debts close as follows. 3225 closes with PR1. 3227 closes with PR3 only if no ro
 ### Task 2: PR2 first half, operator staging (FR-7)
 
 **Files**: `scripts/validation/confind_library_count.py`, `.praxia/docs/audits/261222_confind-reference-build.md`
-**Gate**: the `reference-staging` record lists three hashes and the count reports no bad bin
+**Gate**: the staging record lists three hashes and the count reports no bad bin
 **Scope estimate**: ~80
 
-1. A dirty-side operator does this task and no clean implementation later.
-2. Build and run `parse_master`, stage the three files outside the reference checkout, and record hashes.
-3. Count bins in the converted library. Stop on any bad bin.
-4. Time the three seen structures. Record reference flags and source commit as unknown.
-5. Check whether the bathos history ties hash `93f942d4...` to the v2 run, and record the answer.
+1. Start only after this spec, with the FR-6 to FR-11 text, is committed and pushed. No program runs before that, timing runs included.
+2. A dirty-side operator does this task and no clean implementation later.
+3. Build and run `parse_master`, stage the three files outside the reference checkout, and record hashes.
+4. Count bins in the converted library. Stop on any bad bin.
+5. Time the three seen structures. Record reference flags and source commit as unknown.
+6. Check whether the bathos history ties hash `93f942d4...` to the v2 run, and record the answer.
 
 ### Task 3: PR2 second half, frozen design, attribution tooling and pre-fix run (FR-3, FR-4, FR-6)
 
 **Files**: `scripts/validation/confind_attribution.py`, `scripts/validation/confind_attribution_prefix.py`, `scripts/validation/confind_attribution_prefix.bth.toml`, `scripts/validation/check_confind_records.py`, `tests/validation/test_confind_attribution.py`, `.praxia/docs/audits/261222_confind-3227-attribution.md`
-**Gate**: `uv run --no-sync pytest tests/validation/test_confind_attribution.py` and the `attribution-prefix` record
+**Gate**: `uv run --no-sync pytest tests/validation/test_confind_attribution.py`, then the `reference-staging` and `attribution-prefix` records
 **Scope estimate**: ~400
 
-1. Commit and push this spec with the FR-6 to FR-11 text before anything runs.
-2. Take every location as an argument or environment variable, with no default.
-3. Test the labels, pair classes and the three outcomes on synthetic tables, including a `neither` row and an incomplete table.
-4. Test that attribution refuses to run on a hash mismatch.
-5. Commit and push the sidecar. Tag and push the commit before FR-2, because variant two is built from it. Run from a clean detached checkout.
-6. Always create the attribution audit with a run section: run ids, reruns with reasons, and hashes. PR3 fills in the dispositions, or this task does if PR3 is dropped.
+1. Take every location as an argument or environment variable, with no default.
+2. Test the labels, pair classes and the three outcomes on synthetic tables, including a `neither` row and an incomplete table.
+3. Test that attribution refuses to run on a hash mismatch.
+4. Commit and push the sidecar. Tag and push the commit before FR-2, because variant two is built from it. Run from a clean detached checkout.
+5. Always create the attribution audit with a run section: run ids, reruns with reasons, and hashes. PR3 fills in the dispositions, or this task does if PR3 is dropped.
 
 ### Task 4: PR3 precondition, the glycine citation record (FR-2)
 
