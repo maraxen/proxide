@@ -1,6 +1,6 @@
 ---
 title: confind correctness fixes and parity v3
-description: Make confind fail on missing rotamer data, settle the glycine-position gap, attribute the v2 parity failure, and pre-register a v3 comparison.
+description: Make confind fail on missing rotamer data, find why parity v2 failed, and freeze the v3 comparison before that answer is seen.
 status: draft
 task_id: 261222_proxide-sprint
 date: '261222'
@@ -10,9 +10,17 @@ date: '261222'
 
 ## Goal
 
-`confind` stops reporting a number when it has no rotamer data to compute it from. The project owner learns why parity v2 failed, and gets a v3 comparison whose inputs, bounds and controls are fixed before it runs. This covers debts 3225, 3223, 3227 and 3255. It is written for the owner, the implementers, and the parity-paper session that will cite the result.
+`confind` stops reporting a number when it has no rotamer data to compute it from. The project owner learns why parity v2 failed. The v3 comparison is frozen before that answer is seen. This covers debts 3225, 3223, 3227 and 3255.
 
-One early finding shapes the plan. At native glycine positions proxide places no rotamers, but the reference program does. On 1CRN the reference gives glycine residues a freedom of up to 0.923 and contact degrees of up to 0.170. These equal the v2 worst freedom delta (0.923) and the largest reference-only pair (0.170). proxide's code gives 0 in both places. This is a strong lead, not yet a measured attribution.
+Parity v2 failed on more than one thing. Debt 3227 records these results beyond the outer bounds:
+
+- p95 freedom delta: 0.604 (1CRN), 0.713 (1UBQ), 0.387 (f2c006r13), against 0.25.
+- Maximum freedom delta: 0.923 (1CRN), 0.924 (1UBQ), against 0.50.
+- On f2c006r13 only: p95 crowdedness 0.343 (bound 0.25), maximum crowdedness 0.834 (bound 0.70), and a one-sided contact degree of 0.891 (bound 0.50).
+
+One lead explains part of this. At native glycine positions proxide places no rotamers, and the reference program does. On 1CRN the reference gives glycine a freedom of up to 0.923 and contact degrees of up to 0.170. These match the 1CRN worst freedom delta and the largest 1CRN reference-only pair. Nothing yet links glycine to the f2c006r13 results.
+
+This sprint delivers the error fix (PR1) and the attribution run with the frozen v3 design (PR2). The glycine change (PR3) is conditional. Reading reference source (PR4) and running v3 (PR5) are next sprint.
 
 ## Non-goals
 
@@ -25,21 +33,71 @@ One early finding shapes the plan. At native glycine positions proxide places no
 ## Functional requirements
 
 - FR-1: `confind` stops with an error when the rotamer data for a residue is missing or inconsistent.
-  In `cache_residue`, each of the 18 amino acids must give at least one rotamer. Zero rotamers for one amino acid returns a new `ConFindError` naming the residue and the amino acid. A pooled count of zero is not enough, because it misses one empty bin among 18. A negative or non-finite rotamer weight is also an error, as is a library mass that is not positive. `ResidueCache::crowdedness` returns `Result<f64, ConFindError>`. It errors on `n_library == 0`, on `n_surviving > n_library` and on `omega_i > omega_lib`, and it has no clamp. These are exact comparisons, with no epsilon. `compute_freedom` also returns a `Result`. It errors on `n_library == 0`, on `n_surviving > n_library` and on more contested rotamers than survivors, replacing the zero return, the `saturating_sub` and the clamp (`freedom.rs:28`, `:32`, `:51`). A residue whose rotamers are all pruned still gives crowdedness 1, which is a real value. The consumers are `ConFind::crowdedness` (`confind.rs:414`), `ConFind::freedom` and `bin/confind.rs:66`. The binary exits non-zero and writes no output file. Its output format does not change. Both masses must also be finite. Until FR-2 lands, `ResidueCache` carries an explicit two-value state, `Rotamers` or `NativeGlycine`, set from the residue name in `evaluate_candidates`. For `NativeGlycine`, `crowdedness` returns `Ok(0.0)` and `ConFind::freedom` returns `0.0` before any count check or kernel call. Every other state goes through the checks. Sections 2.4, 2.5 and 3.8.2 of the 261102 spec are amended, because they require the zero convention.
-- FR-2: `confind` builds the full 18-amino-acid rotamer set at native glycine positions, if the owner accepts decision O1.
-  The contact degree is defined without knowing the sequence (261102 spec §2.1), so the native residue name should not decide which rotamers exist. The exclusion of GLY in §2.2 is about glycine as a candidate amino acid. Section 3.3 does require the current zero behaviour, so this is a spec change as well as a code change. It changes physics, so it goes in its own commit with a literature citation. If the citation cannot be confirmed, stop and ask the owner. After this change no position has an empty set on purpose, and the glycine branch from FR-1 is removed. ALA is not special-cased; the committed library has an ALA entry. PRO positions already get the full set.
-- FR-3: A tracked script reports, for every residue and contact pair, how far each program combination differs.
-  It runs three cells on 1CRN, 1UBQ and f2c006r13 in the v2 parity arm. Cell R is the reference program with its own library. Cell PM is proxide with that library converted by `parse_master`. Cell PD is proxide with the committed Dunbrack library. PM minus R isolates implementation, including converter loss. PD minus PM isolates the library. The reverse direction (the reference reading the Dunbrack library) is not available: no tool in this repository writes `rotlib.bin`. So the split is one-sided, and the report says so. Each residue row carries structure, residue id, amino acid, GLY and PRO flags, phi, psi, the three values and both differences. A residue with `|PD - R|` above 0.25 (freedom or crowdedness) or 0.1 (contact) is labelled `implementation`, `library`, `both` or `neither`. A part counts when its own absolute difference exceeds the same threshold. The committed `.praxia/docs/audits/261222_confind-3227-attribution.md` groups every labelled residue by amino-acid type, including `library` and `neither`, and gives each group a disposition: fixed, documented as by design, or open with a new debt.
-- FR-4: The attribution run classifies every reference-only contact pair before anyone reads reference source.
-  Classes, applied in this order, are: CA-CA distance above `d_cut`; touches a glycine; touches a proline; proxide computed exactly zero; other. proxide prints a pair only when its degree exceeds `--cdcut`, so a missing pair can be a computed zero rather than a skipped pair. The script computes CA-CA distance from the PDB. It runs once at the commit before FR-2 and once after. `bth` binds a sidecar by script name, so there are two thin entry scripts, `confind_attribution_prefix.py` and `confind_attribution_postfix.py`, each with its own committed sidecar and `[outcomes]`. The pre-fix hypothesis is that, with the library held fixed, every freedom difference above 0.25 is at a glycine. The post-fix hypothesis is that no residue is labelled `implementation` or `both` and no reference-only pair exceeds 0.05.
-- FR-5: A separate analyst explains any difference that survives FR-2, and the implementer sees behaviour only.
-  This step runs only if a reference-only pair above 0.05, or a residue labelled `implementation` or `both`, remains. The dirty analyst is a fresh session that may read Mosaist source and both codebases. It writes a sealed record with file:line in both codebases, stored outside the repository, and a behaviour report. The report may contain observable input and output behaviour, which residues are eligible, which atoms a distance is measured between, thresholds and whether they are inclusive, treatment of chain ends and gaps, a small input that shows the behaviour with its black-box output, and literature citations. It may not contain code, pseudocode, names of functions, variables, types or files from Mosaist, line numbers, control flow, data structures, source comments, or file format details. A checker who is neither the analyst nor the implementer, and who may see the source, passes or rejects the report without quoting rejected text. Only a passed report reaches the clean implementer. The clean implementer is a fresh session that reads the report, the 261102 spec and black-box outputs. It never opens the sealed record. A numeric constant seen only in the report needs a citation or an owner decision before it enters code. Each cause is then fixed, with a test that reproduces one 1CRN pair, or documented as by design. The committed result is `.praxia/docs/audits/261222_confind-3223-cause.md`: the clean report, the checker's verdict and name, and the decision. If nothing survives FR-2, the same file says so and cites the two attribution runs. This changes debt 3223's acceptance, which asks for file:line in both codebases (decision O2).
-- FR-6: Parity v3 is a new script and sidecar, committed and pushed before any v3 run.
-  The files are `scripts/validation/confind_blackbox_parity_v3.py` and `confind_blackbox_parity_v3.bth.toml`. The v3 script may import helpers from `confind_blackbox_parity.py` but does not edit it, because v2 loads it. Run it with `bth run -- uv run --no-sync python ...`, never `uv run bth`. Check the recorded `outcome` with `bth sql`, not the exit code. Outcomes are `pass`, `marginal` and `fail`, mutually exclusive and exhaustive. The `fail` condition wraps the gate in `COALESCE(..., false)`, so a missing metric cannot leave no outcome matched. A test feeds a result with a missing metric through bathos's own outcome evaluator, not a Python copy. Two arms are gated (decision O4): the fixed-library arm (PM) and the shipped-library arm (PD). Per-arm pass flags are reported.
-- FR-7: v3 pins both programs by commit and file hash and refuses to run on a mismatch.
-  The sidecar records the reference commit, binary sha256, compiler, flags and machine, and both library sha256 values. It records the proxide commit, which must be pushed, and the `confind` and `parse_master` binary sha256. Today the reference checkout is at `450816a7aaf593642f7dd9cdd95eaf5c0aaf72e9` with two uncommitted entries. The binary `testConFind` hashes to `93f942d4232c4b37630c74ccb05706f88a275e6c4aaced8d4e6296eb35330f14` and reports GCC 13.3.0 (Ubuntu 13.3.0-6ubuntu2~24.04.1). Its build flags and source commit are not established. `rotlib.bin` hashes to `edabc73f9a9e9536fa0665fcf3820dbf22b05e646271e7c0a70b3d68b7f3a0da`. The committed Dunbrack library hashes to `a923b1c046a3bf361bb43c10c7e7a04cb4ddd650da1a971b0e7e1bac9fb4eaa9`. The machine is an AMD Ryzen AI 9 HX 370 under WSL2. Under decision O3, a dirty-side operator (never a clean implementer) rebuilds the reference from a clean clone at that commit, compares it with the old binary on 1CRN, and commits `.praxia/docs/audits/261222_confind-reference-build.md` with commit, compiler, flags, machine and binary hash. The FR-5 checker reads that record before it is committed. The converted library is CC-BY-NC-SA: it is made in the run's scratch directory and never committed.
-- FR-8: v3 lists every planned input and setting as graded or excluded with a reason, and counts a crash or missing value as a failure.
-  Graded and seen before: 1CRN, 1UBQ (`ubiquitin_1ubq_A.pdb`), f2c006r13, and `chain_break.pdb` (chain-break check only). Graded and unseen per repository records: `lysozyme_1lyz_A`, `myoglobin_1mbn_A`, `triosephosphate_1ypi_A`, `hemoglobin_beta_2dhb_B`, `tests/data/5awl.pdb`, and `f2c008r18`, `f2c016r5_H32`, `f2c020r4_H62`, `f2c025r15_H60`. The last four are siblings of a tuned input and are labelled so. A two-chain input uses the multichain bounds. Nobody runs either program on the unseen inputs before the sidecar commit. Excluded: `tests/data/1uao.pdb` (2484 atoms for 10 residues, apparently several models, and model handling is not specified); `lysozyme_6lyz_A` (near-duplicate of 1lyz); `small.pdb` and `1DC7.pdb` (from the Mosaist test files, used to tune the earlier port). Graded settings: the v2 parity arm, the default arm, the factorial arms and the `--dclash` sweep, with `--cdcut 0.0 --incut 0.0` and reference flags `--pp --omg`. Excluded settings: `--freedommode single-threshold`, `--scope` subsets, `--sel`, and non-default `--dcont`, `--dcut`, `--taulo`, `--tauhi` (no reference equivalent has been established), and `--threads` (covered by a cargo determinism test). Each program call is its own process with a 900 s timeout. A failure is recorded and the run continues. The gate requires `n_units_ok = n_units_planned`. Finished units are reused only when input, binary, library and flag hashes match, and reuse is recorded. No missing value is replaced by a number. The inputs and unit counts are:
+  - In `cache_residue`, each of the 18 amino acids must give at least one rotamer. Otherwise a new `ConFindError` names the residue and the amino acid. A pooled count would miss one empty bin among 18.
+  - `evaluate_candidates` returns `Result<ResidueCache, ConFindError>`. It rejects a negative or non-finite rotamer weight.
+  - `ResidueCache::crowdedness` returns `Result<f64, ConFindError>`. It errors on `n_library == 0`, on `n_surviving > n_library`, on `omega_i > omega_lib`, and on a mass that is not finite or a library mass that is not positive. The comparisons are exact and there is no clamp.
+  - `compute_freedom` returns a `Result`. It errors on `n_library == 0`, on `n_surviving > n_library` and on more contested rotamers than survivors. The zero return, the `saturating_sub` and the clamp go (`freedom.rs:28`, `:32`, `:51`).
+  - A residue whose rotamers are all pruned still gives crowdedness 1.
+  - Until FR-2 lands, `ResidueCache` has a two-value state, `Rotamers` or `NativeGlycine`. Only the deliberate empty glycine branch in `cache_residue` sets `NativeGlycine`. `evaluate_candidates` never sets it from a residue name. For that state `crowdedness` returns `Ok(0.0)` and `ConFind::freedom` returns `0.0` before any check.
+  - `bin/confind.rs:66` passes the error on. The binary exits non-zero and writes no output file. Its output format does not change.
+  - Amend the 261102 spec at lines 189, 191, 217, 414, 532, 538, 630, 643, 662 and 718, and add the new variants to its error taxonomy.
+- FR-2: `confind` builds the full 18-amino-acid rotamer set at native glycine positions, if the owner picks 1(a) and the citation record passes.
+  - The citation is a committed record, `.praxia/docs/research/261222_confind-glycine-citation.md`. It gives paper, page or equation, and a verbatim quote, separately for contact degree and for freedom. Someone other than the implementer checks it. If either quote is missing, FR-2 does not land. An owner-chosen convention does not replace it.
+  - The 261102 spec supports a sequence-independent contact degree (§2.1) and requires the current zero (line 532). Neither is the literature, and neither covers freedom.
+  - The same record checks the author initial. `cache.rs:6`, `parallel.rs:6` and `freedom.rs:4` say "Zheng, W.". The adjudicator's search gave the first author as Fan Zheng (PMC5446159); nobody has read the passage.
+  - The change goes in its own commit. It removes the `NativeGlycine` state. ALA is not special-cased, and PRO positions already get the full set.
+- FR-3: A tracked script reports how far each program combination differs, for every residue and contact pair.
+  - It runs three cells on 1CRN, 1UBQ and f2c006r13 with the v2 parity flags. R is the reference program with its own library. PM is proxide with that library converted by `parse_master`. PD is proxide with the committed Dunbrack library. R runs twice per structure.
+  - PM minus R measures implementation plus converter loss. PD minus PM measures the change of library file, which includes the same loss. Neither isolates one cause. No tool here writes `rotlib.bin`, so the reference cannot read the Dunbrack library.
+  - The residue table has one row per structure and residue: id, amino acid, GLY and PRO flags, phi, psi, and freedom and crowdedness from R, PM and PD.
+  - The pair table has one row per pair present in any cell: ids, amino acids, CA-CA distance and the three degrees. An absent value is recorded as absent and never filled.
+  - A reference-only pair has an R degree above 0 while PM is absent or prints 0.000000. A proxide-only pair is the reverse. Absent and printed zero are separate classes.
+  - A row or pair is listed when `|PM-R|`, `|PD-PM|` or `|PD-R|` exceeds 0.25 (freedom, crowdedness) or 0.1 (contact), computed only where both values exist. It is labelled `implementation` when only the first of `|PM-R|` and `|PD-PM|` exceeds, `library` when only the second does, `both` when both do, and `neither` when only `|PD-R|` does.
+  - The audit, `.praxia/docs/audits/261222_confind-3227-attribution.md`, groups listed rows by amino-acid type. It gives every listed row and every reference-only and proxide-only pair (R against PM) a disposition: fixed, by design (the owner approves each group), or open with a debt.
+- FR-4: The attribution run tests three hypotheses before anyone reads reference source.
+  - Attribution runs proxide with `--cdcut -1`, so every pair it evaluates is printed. Pair sets are compared by value, not by presence.
+  - Each reference-only pair gets the first class that fits: CA-CA distance above `d_cut`; touches a glycine; touches a proline; PM printed 0.000000; other.
+  - Before the glycine fix, H1 to H3 are tested on each of the three structures. H1, no non-glycine residue has `|PM-R|` freedom above 0.25. H2, the same for crowdedness. H3, every reference-only pair with R degree above 0.05 touches a glycine. G is run-wide: at least one glycine residue across the three structures has `|PM-R|` freedom above 0.25. Each of the four is reported separately, with per-structure counts.
+  - Outcomes are exclusive. `incomplete` (the residual outcome, NULL counts as true): a cell is missing for a structure; residue rows differ from the residues in the PDB; proxide pairs differ from the pairs within `d_cut` computed from the PDB; or the two R runs are missing or differ after sorting lines. `fail`: complete, and H1, H2, H3 or G is false. `pass`: complete, and all four are true.
+  - Spike S2 already makes G nearly certain on 1CRN. The untested part is what happens at non-glycine residues.
+  - After the glycine fix the hypothesis is: no residue is labelled `implementation` or `both`, and no reference-only pair has R degree above 0.05. Completeness is the same.
+  - `bth` binds a sidecar by script name. So there are two entry scripts, each with its own committed sidecar.
+  - The record states whether the bathos history ties reference hash `93f942d4...` to the v2 run. No such tie has been found in the repository.
+- FR-5: A separate analyst explains what survives the glycine fix, and the implementer sees behaviour only. Next sprint.
+  - It runs if any residue or pair is labelled `implementation` or `both`, or any reference-only or proxide-only pair (R against PM) has degree above 0.05. A library-only difference needs no source reading.
+  - The dirty analyst is a fresh session that may read Mosaist source and both codebases. It writes a sealed record with file:line in both, outside the repository, and a behaviour report.
+  - The report may contain: observable input and output behaviour; which residues are eligible; which atoms a distance is measured between; thresholds and whether they are inclusive; treatment of chain ends and gaps; a small input with its black-box output; literature citations. It may not contain code, pseudocode, Mosaist names of any kind, line numbers, control flow, data structures, comments or file format details.
+  - A checker who is neither analyst nor implementer, and may see the source, passes or rejects the report without quoting rejected text.
+  - Analyst and checker write only to the sealed directory. Their prompts override the default report instruction: `agent_result` omits `report`, and the summary and hand-back carry only a path and a verdict. A rejected report is never copied out. The orchestrator relays only the path of a passed report and opens nothing else.
+  - The clean implementer is a fresh session that reads the passed report, the 261102 spec and black-box outputs. A constant seen only in the report needs a citation or an owner decision.
+  - Each fix has a test on synthetic input or a committed public-domain structure. The test asserts the reported behaviour, fails before the fix, and embeds no number from the reference program. "By design" needs owner approval.
+  - The result is `.praxia/docs/audits/261222_confind-3223-cause.md`: the clean report, the checker's verdict and name, and a disposition for every residual. This changes debt 3223's acceptance (decision 4).
+- FR-6: Parity v3 is a new script and sidecar whose design is frozen before the attribution run.
+  - The text of FR-6 to FR-11 and the FR-5 reporting rules are committed and pushed before the pre-fix run.
+  - A later change to an input, term, bound, library or control is a dated amendment. It gives the reason, says which results had been seen, and has owner approval. The v3 sidecar lists every amendment.
+  - The files are `scripts/validation/confind_blackbox_parity_v3.py` and `confind_blackbox_parity_v3.bth.toml`. The script may import helpers from `confind_blackbox_parity.py` and does not edit it.
+  - Run with `bth run -- uv run --no-sync python ...`. Check the recorded `outcome` with `bth sql`.
+  - Outcomes `pass`, `marginal` and `fail` are exclusive and exhaustive. The `fail` condition wraps the gate in `COALESCE(..., false)`. A test feeds a missing metric through bathos's own evaluator.
+  - Both libraries are gated, PM and PD (decision 3). Per-arm pass flags are reported.
+- FR-7: Both programs are pinned by file hash, and a mismatch refuses the run.
+  - For attribution the existing reference binary is used (decision 2): `testConFind`, sha256 `93f942d4232c4b37630c74ccb05706f88a275e6c4aaced8d4e6296eb35330f14`, GCC 13.3.0. Its build flags and source commit are recorded as unknown. The checkout is at `450816a7aaf593642f7dd9cdd95eaf5c0aaf72e9` with two uncommitted entries, which does not prove what built it.
+  - `rotlib.bin` hashes to `edabc73f9a9e9536fa0665fcf3820dbf22b05e646271e7c0a70b3d68b7f3a0da`. The Dunbrack library hashes to `a923b1c046a3bf361bb43c10c7e7a04cb4ddd650da1a971b0e7e1bac9fb4eaa9`. The machine is an AMD Ryzen AI 9 HX 370 under WSL2.
+  - A dirty-side operator builds and runs `parse_master`. The operator stages the reference binary, its library and the converted library in a directory outside the reference checkout, and records the hashes. Clean agents execute binaries but do not build or run `parse_master` or decode the converted file. The operator is not a clean implementer later.
+  - Before the first run, the operator counts bins in the converted library and prints only missing amino acids, bins checked and bad bins. Any bad bin stops PR2. No bin is filled.
+  - The converted library is CC-BY-NC-SA and is never committed.
+  - v3 requires a rebuild first. The reference is rebuilt from a clean clone with recorded flags. Old and new binaries run on 1CRN with identical flags, and all contact, crowdedness, freedom and dihedral lines must be identical after sorting. A difference stops for the owner, and attribution is rerun. A dirty-side reviewer who is neither operator nor implementer checks the record.
+  - The v3 sidecar also records the pushed proxide commit, the `confind` and `parse_master` hashes, and the broken-variant binary's hash and source commit.
+- FR-8: v3 lists every planned input and setting, and counts a crash or missing value as a failure.
+  - Seen before: 1CRN, 1UBQ, f2c006r13 and `chain_break.pdb`. Unseen per repository records: 1LYZ, 1MBN, 1YPI, 2DHB chain B, 5AWL and four `f2c*` files. Those four are siblings of a tuned input. A two-chain input uses the multichain bounds.
+  - Nobody runs either program on an unseen input before the v3 sidecar commit, not even to check parsing.
+  - `chain_break.pdb` runs and both values are reported, but it is not gated (FR-11).
+  - Excluded: `tests/data/1uao.pdb` (2484 atoms for 10 residues, apparently several models); `lysozyme_6lyz_A` (near-duplicate of 1LYZ); `small.pdb` and `1DC7.pdb` (Mosaist test files used to tune the earlier port); `tests/data/1crn.pdb` (differs from the 1CRN file below).
+  - Graded settings: the v2 parity arm, the default arm, the factorial arms and the `--dclash` sweep, with `--cdcut 0.0 --incut 0.0` and reference flags `--pp --omg`.
+  - Excluded settings: `--freedommode single-threshold`, `--scope` subsets, `--sel`, and non-default `--dcont`, `--dcut`, `--taulo`, `--tauhi` (no reference equivalent is established), and `--threads` (covered by a cargo test).
+  - Each program call is its own process with a 900 s timeout. A failed call, or an exception while comparing one structure and arm, is recorded as a failed unit with its message, and a result file is still written. The gate requires `n_units_ok = n_units_planned`.
+  - Finished units are reused only when input, binary, library and flag hashes match, and reuse is recorded. No missing value is replaced by a number.
+
+  The inputs and unit counts are:
 
   | Input | Path | History | Chains | sha256 |
   |---|---|---|---|---|
@@ -55,7 +113,7 @@ One early finding shapes the plan. At native glycine positions proxide places no
   | f2c016r5 | `tests/validation/fixtures/tfr1/structures/f2c016r5_H32.pdb` | unseen sibling | two | `816fd52830793b5b600dacc831ba0ab6fc455911032fa0dd4f9e9820680cc073` |
   | f2c020r4 | `tests/validation/fixtures/tfr1/structures/f2c020r4_H62.pdb` | unseen sibling | two | `0802ec32057fa83af2302a9b03fbaf087a45b34e8edd375524a64bfbb4a0e1b2` |
   | f2c025r15 | `tests/validation/fixtures/tfr1/structures/f2c025r15_H60.pdb` | unseen sibling | two | `c6004dd2bf964c98f30880e4513c44c1ec38d8acd6875b13c1afa2c1de78d5fd` |
-  | chain_break | `crates/proxide_fixer/tests/data/chain_break.pdb` | seen | check only | `0c26cd14bd94de94b28fc9f1a4388074f8a15af889e1f061c3f534fbd1694249` |
+  | chain_break | `crates/proxide_fixer/tests/data/chain_break.pdb` | seen | reported only | `0c26cd14bd94de94b28fc9f1a4388074f8a15af889e1f061c3f534fbd1694249` |
 
   | Arm | Structures | Reference runs | proxide runs |
   |---|---|---|---|
@@ -64,28 +122,54 @@ One early finding shapes the plan. At native glycine positions proxide places no
   | factorial, PD only | 1CRN, 1UBQ | 0 | 4 |
   | `--dclash` sweep, PD only | 1CRN | 0 | 8 |
   | chain break, default flags, PD only | chain_break | 1 | 1 |
-  | broken variants, PM only | 1CRN | 0 | 2 |
+  | broken variants, converted library | 1CRN | 0 | 2 |
 
-  `n_units_planned` is 56: 13 reference runs and 43 proxide runs. `tests/data/1crn.pdb` differs from the 1CRN file above and is excluded. The v2 input directory no longer exists, so which 1CRN file v2 read is not established.
-- FR-9: v3 bounds are fixed before the run, are never looser than v2's, and compare omega with a wrap-aware difference.
-  Single-chain inputs use v2's 1CRN bounds and two-chain inputs use v2's multichain bounds, tight and marginal. Before the sidecar is committed, the reference is run five times on the three seen structures by `confind_reference_repeat.py` with its own committed sidecar, and the largest run-to-run difference per metric is recorded. The stated basis is: v2's bounds, set with v1 medians in view, not loosened; plus the measured repeat variation. If variation exceeds a bound's size, stop and ask the owner. The omega term is `max |wrap(a - b)| <= 0.01` degrees, where wrap maps to [-180, 180). It replaces both the sign product (`confind_blackbox_parity.py:926`) and the unwrapped maximum (`:924`). The repeat step checks the reference's printed omega precision; if it has fewer than three decimals, amend the tolerance before the commit. Skipped 999 values are counted and `n_omega_compared >= 1` is required. A negated omega table must fail the same term. This term tests the reference and the harness only; proxide's omega is pinned by `test_1crn_dihedral_reference.rs`.
-- FR-10: v3 requires two deliberately broken proxide variants to fail a named term.
-  Variant one is the current binary run with `--dcont 3.3`; its 1CRN median contact delta must exceed the tight bound. Variant two is the binary built from the commit before FR-2, a real past defect; its 1CRN maximum freedom delta must exceed the marginal bound. Both use the fixed library. Before the sidecar commit, variant one is calibrated on 1CRN, a seen input. If 3.3 does not exceed the bound, choose a value that does and record both the value and the trial. If O1(a) is not taken, variant two does not exist; it is replaced by `--dclash 3.5`, required to push the 1CRN median crowdedness delta past the marginal bound, calibrated the same way. Each is an invariant: if a variant passes, the outcome is `fail`. The report also says whether the real binary passes the same term, because a control is uninformative when both fail it.
+  `n_units_planned` is 56: 13 reference runs and 43 proxide runs. The chain-break units must run but their values are not gated. The v2 input directory no longer exists, so which 1CRN file v2 read is not established.
+
+- FR-9: Every v3 bound equals the v2 number, and omega is compared with a wrap-aware difference.
+  - Terms are evaluated per structure and per arm (PM, PD), never pooled. Values below are median / p95 / max. Where two maxima are given, they are single-chain, then two-chain.
+
+    | Metric | Tight | Marginal |
+    |---|---|---|
+    | contact | 1e-4 / 0.05 / 0.25, 0.35 | 2e-4 / 0.1 / 0.4, 0.5 |
+    | largest one-sided degree | 0.25, 0.35 | 0.4, 0.5 |
+    | crowdedness | 0.035 / 0.15 / 0.35, 0.5 | 0.06 / 0.25 / 0.5, 0.7 |
+    | freedom | 0.05 / 0.15 / 0.35, 0.5 | 0.1 / 0.25 / 0.5, 0.7 |
+
+  - Default arm (1CRN and 1UBQ, PM and PD): median contact 1e-4 tight and 2e-4 marginal; median freedom 0.05 and 0.1; crowdedness reported, not gated.
+  - Invariants: `arm_header_mismatch_count = 0` with `n_headers_checked = 43`; cbclash monotonicity violations 0 for 1CRN and 1UBQ, count and weighted; crowdmode contact and freedom maximum micro-difference at most 1 for 1CRN and 1UBQ, all-residues and ala-only; `crowdmode_effect_residues >= 1`, `endpoint_violations = 0` and `endpoint_n_eligible >= 1` for both; dclash monotonicity violations 0; `cbclash_effect_max_over_sweep >= 1`; the omega term; `n_units_ok = n_units_planned`.
+  - The header check also compares `dcont`. Today it covers cbclash, crowdmode and dclash only.
+  - Counts: residue metrics need `n_compared` equal to the residues in the PDB. proxide-against-proxide contact comparisons need identical key sets and at least one pair. Reference-against-proxide contact comparisons need `n_common >= 1`, report the counts and keep the one-sided gate.
+  - `endpoint_n_eligible` may depend on the glycine zeros. PR3, or PR5 if PR3 is dropped, reports it on 1CRN and 1UBQ from proxide output alone. If either is 0, stop for the owner before the sidecar commit.
+  - Omega is gated on 1CRN only, as in v2: `max |wrap(a - b)| <= 0.01` degrees, with wrap onto [-180, 180). `n_omega_compared` equals the number of residues with a same-chain predecessor, and the 999 count is recorded. A negated omega table must fail the term. Other structures are reported, not gated. This tests the reference and the harness only.
+  - Before the sidecar commit, the rebuilt reference runs five times on the three seen structures under its own committed sidecar. Outputs must be identical after sorting lines. A difference, or fewer than three printed omega decimals, stops for the owner. The repeat run never changes a bound.
+- FR-10: Two deliberately broken proxide variants must each fail a named term.
+  - Variant one is the current binary with a larger `--dcont`. It must push the 1CRN median contact delta past the marginal bound, 2e-4. On 1CRN, before the sidecar commit, try 3.3, 3.5 and 4.0 in that order and take the first that works. Record every trial. If none works, stop for the owner.
+  - Variant two is the binary from before FR-2, a real past defect. It must push the 1CRN maximum freedom delta past the marginal bound. It is built from a pushed, tagged commit. Its result is largely predictable from spike S2.
+  - Without FR-2, variant two is the current binary with a larger `--dclash`, tried at 3.5, 4.0 and 4.5. It must push the 1CRN median crowdedness delta past 0.06.
+  - Both use the converted library. Both are sensitivity checks: if a variant passes its term, the outcome is `fail`. The record also reports the real binary on the same term.
 - FR-11: The v3 record states what came before it and what it cannot show.
-  The sidecar lists these prior comparisons. v1: `a7977b62` (error), `051f9ced`, `c2ebd50b` and `ea7e91ff` (pass). v2: `7a79724a` and `ec9a9a76` (fail, both on a dirty tree). Before the clean room, the port was compared on `small.pdb` and `1DC7.pdb`. It names 1CRN, 1UBQ, f2c006r13 and `chain_break.pdb` as seen, and the attribution runs of FR-3 as further looks. It carries this sentence: "The 261102 separation was done by writing the specification from literature and public Rust signatures (spec 261102 §1.1); 11 report files in `.praxia/subagent_outputs` dated 2026-11-02 to 11-04 mention the clean room, no session transcript from those days was found, and the separation is described, not enforced." The sidecar lists the 11 file names. What was searched: this project's Claude Code log folder, whose oldest transcript is dated 2026-11-23; and files under `~/.gemini` dated 11-01 to 11-05, none of which names the 261102 spec or task. Other places were not searched. It states that parity shows behaviour and makes no independence claim. It states that bathos 0.23.1 ran it. bathos 0.24.1 is unreleased. Its source checkout holds two commits past 0.24.0 (a same-repository in-house reference fix and a performance change). v3 uses a plain `[outcomes]` sidecar with an external reference binary, so nothing here depends on 0.24.1.
+  - Prior comparisons: v1 `a7977b62` (error), `051f9ced`, `c2ebd50b`, `ea7e91ff` (pass); v2 `7a79724a`, `ec9a9a76` (fail, dirty tree). Before the clean room the port was compared on `small.pdb` and `1DC7.pdb`.
+  - Later looks: spikes S2 (reference on 1CRN) and S3 (`parse_master` and proxide run from the clean side), and the attribution runs.
+  - The chain-break term is removed from the gate. It tested a GLY2-SER3 pair on which proxide reports 0 because glycine has no rotamers, so it could not fail on proxide. FR-2 would probably have made it fail. `coords.rs::chain_break_causes_dihedrals_to_be_none` tests segmentation. The v2 harness comment at lines 939-945 credits segmentation for that zero; note this on debt 1904 and do not edit the file.
+  - The record carries this sentence: "The 261102 separation was done by writing the specification from literature and public Rust signatures (spec 261102 §1.1); 11 report files in `.praxia/subagent_outputs` dated 2026-11-02 to 11-04 mention the clean room, no session transcript from those days was found, and the separation is described, not enforced." It lists the 11 file names. Searched: this project's Claude Code log folder (oldest transcript 2026-11-23) and `~/.gemini` files dated 11-01 to 11-05, none naming the 261102 spec or task. Other places were not searched.
+  - It makes no independence claim. bathos 0.23.1 is installed. 0.24.1 is unreleased, holds two commits past 0.24.0, and nothing here depends on it.
 
 ## Acceptance
 
 - [FR-1] `cargo test -p proxide-confind --test test_empty_library`
-- [FR-2] `cargo test -p proxide-confind --test test_glycine_positions`
+- [FR-1] `cargo test -p proxide-confind && cargo build -p proxide-confind --all-targets`
+- [FR-2] `cargo test -p proxide-confind --test test_glycine_positions  # conditional`
 - [FR-3] `uv run --no-sync pytest tests/validation/test_confind_attribution.py -k cells`
-- [FR-3] `uv run --no-sync python scripts/validation/check_confind_records.py --record attribution-prefix && test -f .praxia/docs/audits/261222_confind-3227-attribution.md`
-- [FR-4] `uv run --no-sync pytest tests/validation/test_confind_attribution.py -k pairs`
-- [FR-4] `uv run --no-sync python scripts/validation/check_confind_records.py --record attribution-postfix`
-- [FR-5] `test -f .praxia/docs/audits/261222_confind-3223-cause.md`
+- [FR-3] `uv run --no-sync python scripts/validation/check_confind_records.py --record attribution-audit`
+- [FR-4] `uv run --no-sync pytest tests/validation/test_confind_attribution.py -k "pairs or outcomes"`
+- [FR-4] `uv run --no-sync python scripts/validation/check_confind_records.py --record attribution-prefix`
+- [FR-4] `uv run --no-sync python scripts/validation/check_confind_records.py --record attribution-postfix  # conditional`
+- [FR-5] `uv run --no-sync python scripts/validation/check_confind_records.py --record cause`
 - [FR-6] `git diff --exit-code origin/main -- scripts/validation/confind_blackbox_parity.py scripts/validation/confind_blackbox_parity.bth.toml scripts/validation/confind_blackbox_parity_v2.py scripts/validation/confind_blackbox_parity_v2.bth.toml && uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py -k outcomes`
 - [FR-6] `uv run --no-sync python scripts/validation/check_confind_records.py --record parity-v3`
-- [FR-7] `test -f .praxia/docs/audits/261222_confind-reference-build.md`
+- [FR-7] `uv run --no-sync python scripts/validation/check_confind_records.py --record reference-staging`
+- [FR-7] `uv run --no-sync python scripts/validation/check_confind_records.py --record reference-build`
 - [FR-7] `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py -k pins`
 - [FR-8] `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py -k inputs`
 - [FR-9] `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py -k "bounds or omega"`
@@ -93,7 +177,21 @@ One early finding shapes the plan. At native glycine positions proxide places no
 - [FR-10] `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py -k broken`
 - [FR-11] `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py -k disclosures`
 
-`check_confind_records.py` reads the bathos record. It passes only if the outcome was evaluated (`pass`, `marginal` or `fail`, never `unknown` or `error`), the tree was clean, and the sidecar commit is older than the run. A v3 `fail` still counts as a completed run. Tracked runs are made from a clean detached checkout.
+The two lines marked `conditional` apply only if the owner picks 1(a) and the citation record passes. Otherwise the audit is written from the pre-fix run alone.
+
+Run only the lines of the PR in hand. Later lines are expected to fail until their PR.
+
+| PR | Acceptance lines |
+|---|---|
+| PR1 | both FR-1 lines |
+| PR2 | FR-3 `-k cells`; FR-4 `-k "pairs or outcomes"`; `attribution-prefix`; `reference-staging` |
+| PR3 | FR-2; `attribution-postfix`; `attribution-audit` (at PR2 instead if PR3 is dropped) |
+| PR4 | `cause` |
+| PR5 | every other FR-6 to FR-11 line, including `reference-build` |
+
+Runs are disclosed in these documents. Attribution runs go in the 3227 attribution audit. The `reference-repeat` and `parity-v3` runs go in `.praxia/docs/audits/261222_confind-parity-v3-runs.md`. Each lists run ids, reruns with reasons, and hashes.
+
+For a tracked run, `check_confind_records.py` lists every bathos run of that sidecar. It passes only if those runs match the ones disclosed in the audit (reruns with reasons), the outcome was evaluated, the tree was clean, the sidecar hash and proxide commit match, and the sidecar commit is older than the run. An attribution record must be `pass` or `fail`, never `incomplete`. A v3 `fail` is a completed run. For audit documents it checks the required fields and that no listed row lacks a disposition. The `cause` record passes only if the checker's verdict is pass, the checker is neither analyst nor implementer and every residual has a disposition, or the residual count computed from the latest attribution record is 0.
 
 ## Assumptions
 
@@ -105,20 +203,23 @@ One early finding shapes the plan. At native glycine positions proxide places no
 | A4 | proxide gives a native glycine an empty rotamer set. | yes | verified | read: crates/proxide-confind/src/cache.rs:233 |
 | A5 | proxide prints a contact only when its degree exceeds the cutoff, so a missing pair may be a computed zero. | yes | verified | read: crates/proxide-confind/src/parallel.rs:196 |
 | A6 | The 261102 spec currently requires zero sidechain atoms and zero crowdedness for a glycine residue. | yes | verified | read: .praxia/docs/specs/261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer.md:532 |
-| A7 | The published contact-degree definition is independent of native residue identity, including at glycine positions. | yes | unverified | deferred: the papers were not read in this session; the FR-2 implementer or owner must confirm the citation before the commit |
-| A8 | The converted library keeps probabilities and coordinates faithfully enough that PM minus R mostly reflects implementation. | yes | unverified | deferred: the clean side cannot read the reference format; FR-3 reports converter loss as part of implementation and the FR-5 analyst can check it |
-| A9 | Glycine positions explain most of the v2 freedom tails and many reference-only pairs; on 1CRN they can explain at most 37 of 50. | no | unverified | |
-| A10 | Repeated reference runs give identical output. | yes | unverified | deferred: measured by the FR-9 repeat run before the sidecar commit |
+| A7 | The published contact-degree definition is independent of native residue identity, including at glycine positions. | yes | unverified | deferred: the passages have not been read; FR-2 does not land without the checked record |
+| A8 | The converted library keeps probabilities and coordinates faithfully enough that PM minus R mostly reflects implementation. | yes | unverified | deferred: the clean side cannot read the reference format; FR-3 counts converter loss as part of PM minus R |
+| A9 | Glycine positions explain most of the v2 freedom tails and many reference-only pairs. | yes | unverified | deferred: this is what hypotheses H1, H2, H3 and G test |
+| A10 | Repeated reference runs give identical output. | yes | unverified | deferred: checked by the two R runs in attribution and the five-run repeat before v3 |
 | A11 | The existing omega check uses a sign product and an unwrapped difference. | yes | verified | read: scripts/validation/confind_blackbox_parity.py:924-926 |
 | A12 | The reference binary can be rebuilt from its checkout with recorded flags. | no | unverified | |
+| A13 | The library converted by parse_master has, for all 18 amino acids, at least one rotamer with a finite non-negative probability and a positive sum in every backbone bin. | yes | unverified | deferred: the operator counts it before the first PR2 run; bad bins stop PR2 |
+| A14 | A negative cdcut makes proxide print every pair it evaluates. | yes | verified | read: crates/proxide-confind/src/bin/confind.rs:339; read: crates/proxide-confind/src/parallel.rs:196 |
+| A15 | The endpoint invariant still has an eligible residue once glycine zeros are gone. | yes | unverified | deferred: needs the FR-2 binary; reported by PR3 or PR5 before the sidecar commit |
 
-The three spikes live in `.praxia/spikes/261222_confind-correctness-parity-v3/`. They are exploratory and no number from them may be cited as a result. S2 ran on `crates/proxide-io/tests/data/1CRN.pdb`. S3 checked exit status and line counts only, and compared no values.
+The three spikes live in `.praxia/spikes/261222_confind-correctness-parity-v3/`. They are exploratory, and no number from them may be cited as a result. S2 ran on `crates/proxide-io/tests/data/1CRN.pdb`. S3 compared no values.
 
 ## Prior art
 
 - `scripts/validation/confind_blackbox_parity.py`: the v1 and v2 harness, with stamped reuse.
-- `scripts/validation/confind_blackbox_parity_v2.bth.toml`: the failed pre-registration; its bounds are v3's ceilings.
-- `crates/proxide-rotlib-mosaist/src/bin/parse_master.rs`: converts `rotlib.bin` to protobuf. Clean agents run it and do not edit or study it.
+- `scripts/validation/confind_blackbox_parity_v2.bth.toml`: the failed pre-registration.
+- `crates/proxide-rotlib-mosaist/src/bin/parse_master.rs`: converts `rotlib.bin` to protobuf. Only the dirty-side operator builds and runs it.
 - `crates/proxide-confind/tests/test_1crn_dihedral_reference.rs`: the proxide-side omega check.
 - `.praxia/docs/specs/261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer.md`: the clean specification.
 
@@ -131,108 +232,185 @@ Queries:
 
 | Risk | Mitigation |
 |------|-----------|
-| FR-2 changes every contact, crowdedness, freedom and interference value near glycines, and downstream users see new numbers | Own commit, changelog note, citation; revert that one commit to roll back |
-| FR-1 changes public signatures (`crowdedness`, `compute_freedom`) | All callers are in this workspace; build with `--all-targets`; note it in the changelog |
-| FR-2 is adopted only to match the reference | It needs a literature basis (A7); without one, stop at O1 |
-| Clean-room contamination through the analyst report or shared disk | Fresh sessions, a separate checker, sealed record outside the repo; described, not enforced |
-| v3 still fails after the fixes | Report it as failed; no bound changes; any change is a new pre-registered version |
-| v3 cost on larger structures is unknown | Time f2c006r13 once first; if the total passes 10 minutes, move to titanix with the same pins |
-| An error now fires on some user library | The error names residue and amino acid; the committed library has no empty bin (S1) |
-| Converted library output leaks into the repo | Made only in scratch; never staged |
+| v3 terms get shaped by attribution results | Design frozen and pushed first; dated amendments only |
+| Glycine does not explain the two-chain tails | Separate hypotheses; every listed row gets a disposition |
+| The citation does not cover freedom | PR3 slips; the zero stays and is documented |
+| The rebuilt reference differs from the pinned one | Stop and rerun attribution before v3 |
+| The converted library has empty bins | Count before PR2; no bin is filled |
+| FR-2 changes values near glycines for downstream users | Own commit and changelog note; revert that commit to roll back |
+| FR-1 changes public signatures | All callers are in this workspace; build with `--all-targets`; changelog note |
+| Clean-room contamination through a report or shared disk | Operator staging, fresh sessions, a checker, sealed directory; described, not enforced |
+| v3 still fails | Report it as failed; no bound changes |
+| Cost on larger structures is unknown | S2's reference run on 1CRN took 41 s; the operator times the seen structures; above 10 minutes total, move to titanix with the same pins |
+| Converted library leaks into the repository | It lives only in the staging directory; never staged in git |
 
 ## Design decisions
 
-- **D1. Raise in `cache_residue`.** The error fires where the data is first known to be missing, as the project rules require. The checks in `crowdedness` and `compute_freedom` guard caches built by hand.
-- **D2. Attribution before reading source.** A clean-side black-box run is cheap and may remove most of the question.
-- **D3. A new harness file for v3.** Editing the shared v2 module would change what v2 means.
-- **D4. Two broken variants.** A synthetic one shows the gate can see a parameter change; a historical one shows it can see a real defect.
-- **D5. Both libraries gated.** Gating only the fixed library would narrow the claim v2 made.
+- **D1. Raise in `cache_residue`.** The error fires where the data is first known to be missing.
+- **D2. Attribution before reading source.** A black-box run is cheap and may remove most of the question.
+- **D3. A new harness file for v3.** Editing the v2 module would change what v2 means.
+- **D4. Freeze the design now, build it later.** Nobody can then fit the gate to the attribution numbers.
+- **D5. Pin the existing binary for attribution.** The question is why v2 failed, and a rebuild might not reproduce what v2 ran.
 
 ## Deferred (with triggers)
 
 | Deferred item | Reopen when |
 |---|---|
 | CA-CB length (debt 1916) | v3 has a recorded outcome |
-| A writer for `rotlib.bin` so the reference can read the Dunbrack library | PM and PD differences remain unexplained and the owner wants a two-sided split |
-| Enforced separation with bathos clean-room read-deny | The owner picks it under O5 |
-| Dihedral output from `confind` | A parity claim about omega is wanted |
+| FR-5 and its fixes (PR4) | Next sprint, after the latest attribution record |
+| v3 harness, rebuild and run (PR5) | PR4 is settled |
+| New debt: v3 pre-registration and run, including the chain-break removal | PR4 is recorded |
+| New debt: glycine reports 0 without rotamers | 1(a) is not taken or the citation fails; reopen when a citation is found |
+| New debt: converter or library defect | The bin count finds bad bins |
+| New debts for listed rows still open after PR3 | PR3 closes with open rows |
+| A writer for `rotlib.bin` | The library split stays unexplained and the owner wants two sides |
+| Enforced separation with bathos read-deny | The owner picks it in decision 5 |
 
 ## Fixer Tasks
 
-The owner answers O1 to O4 before the first attribution run, so the gated library is not chosen after seeing which passes. Order is task 1, task 2 (pre-fix run), task 3, task 2 (post-fix run and audit), the FR-5 step, then task 4. Only one Rust build runs at a time. No agent in tasks 1 to 4 opens Mosaist source, `proxide-rotlib-mosaist` source, any divergence notes, or `/tmp/mosaist_scratch`. Cargo runs are narrow (`-p`), and attribution and parity runs never exceed the limits in Risks. Spec `.praxia/docs/specs/261102_...` is edited by tasks 1 and 3 only, one after the other.
+Decisions 1 to 3 are needed before Task 2. Task 1 needs none. Only one Rust build runs at a time. No clean agent opens Mosaist source, `proxide-rotlib-mosaist` source, any divergence notes or `/tmp/mosaist_scratch`.
 
-### Task 1: Typed errors for missing rotamer data (FR-1)
+Debts close as follows. 3225 closes with PR1. 3227 closes with PR3 only if no row is open; without PR3, only if the owner approves glycine as by design. 3223 stays open to PR4, and its re-check lands with PR5. 3255 stays open to PR5.
+
+### Task 1: PR1, typed errors for missing rotamer data (FR-1)
 
 **Files**: `crates/proxide-confind/src/cache.rs`, `crates/proxide-confind/src/freedom.rs`, `crates/proxide-confind/src/confind.rs`, `crates/proxide-confind/src/error.rs`, `crates/proxide-confind/tests/test_empty_library.rs`, `crates/proxide-confind/tests/test_freedom.rs`, `crates/proxide-confind/tests/test_options.rs`, `crates/proxide-confind/tests/test_options_kernel.rs`, `.praxia/docs/specs/261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer.md`
 **Gate**: `cargo test -p proxide-confind && cargo build -p proxide-confind --all-targets`
-**Scope estimate**: ~200
+**Scope estimate**: ~220
 
-1. Write failing tests: one empty amino-acid bin, `n_surviving > n_library`, `omega_i > omega_lib`, a NaN weight, and a fully pruned residue that still gives 1.
-2. Add the error variants and the checks. Remove both clamps and the `saturating_sub`.
-3. Update the tests that assert the zero convention (`test_freedom.rs:39`, the unit test in `freedom.rs`). At `test_options_kernel.rs:253`, assert `Ok(0.0)` for residue name GLY and an error for any other name with no candidates.
-4. Amend the spec sections and commit.
+1. Write tests that fail on the parent commit: one empty amino-acid bin, `n_surviving > n_library`, `omega_i > omega_lib`, a NaN weight. Keep a fully pruned residue giving 1.
+2. Add the error variants and checks. Remove both clamps and the `saturating_sub`.
+3. `test_options_kernel.rs:253` uses residue name LEU, so it now expects an error. Test the glycine zero through `cache_residue`. Update `test_freedom.rs:39` and the unit test in `freedom.rs`.
+4. Amend the 261102 spec and commit.
 
-### Task 2: Attribution script and two pre-registered runs (FR-3, FR-4)
+### Task 2: PR2 first half, operator staging (FR-7)
 
-**Files**: `scripts/validation/confind_attribution.py`, `scripts/validation/confind_attribution_prefix.py`, `scripts/validation/confind_attribution_prefix.bth.toml`, `scripts/validation/confind_attribution_postfix.py`, `scripts/validation/confind_attribution_postfix.bth.toml`, `scripts/validation/check_confind_records.py`, `tests/validation/test_confind_attribution.py`, `.praxia/docs/audits/261222_confind-3227-attribution.md`
-**Gate**: `uv run --no-sync pytest tests/validation/test_confind_attribution.py`
-**Scope estimate**: ~350
-
-1. Take every binary, library, input and output location as an argument or environment variable, with no default.
-2. Test the labelling and pair classes on synthetic tables, including one that must be `neither`.
-3. Commit both entry scripts and sidecars. Run the pre-fix pair at the commit after task 1 (numbers unchanged from today) and record the run id.
-4. After task 3, run the post-fix pair, record the run id and write the attribution audit.
-
-### Task 3: Full rotamer set at glycine positions (FR-2)
-
-**Files**: `crates/proxide-confind/src/cache.rs`, `crates/proxide-confind/tests/test_glycine_positions.rs`, `crates/proxide-confind/tests/test_options_kernel.rs`, `crates/proxide-confind/README.md`, `.praxia/docs/specs/261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer.md`
-**Gate**: `cargo test -p proxide-confind`
+**Files**: `scripts/validation/confind_library_count.py`, `.praxia/docs/audits/261222_confind-reference-build.md`
+**Gate**: the `reference-staging` record lists three hashes and the count reports no bad bin
 **Scope estimate**: ~80
 
-1. Start only after the owner answers O1 and the citation is confirmed, and after the pre-fix run of task 2.
-2. Test that a glycine and an alanine at the same backbone give the same library count and the same crowdedness on a synthetic helix.
-3. Remove the `NativeGlycine` state, make `test_options_kernel.rs:253` expect an error for every name, update `README.md:79` and spec §3.3, and commit alone.
+1. A dirty-side operator does this task and no clean implementation later.
+2. Build and run `parse_master`, stage the three files outside the reference checkout, and record hashes.
+3. Count bins in the converted library. Stop on any bad bin.
+4. Time the three seen structures. Record reference flags and source commit as unknown.
+5. Check whether the bathos history ties hash `93f942d4...` to the v2 run, and record the answer.
 
-### Task 4: Parity v3 script, sidecar and run (FR-6, FR-7, FR-8, FR-9, FR-10, FR-11)
+### Task 3: PR2 second half, frozen design, attribution tooling and pre-fix run (FR-3, FR-4, FR-6)
 
-**Files**: `scripts/validation/confind_blackbox_parity_v3.py`, `scripts/validation/confind_blackbox_parity_v3.bth.toml`, `scripts/validation/confind_reference_repeat.py`, `scripts/validation/confind_reference_repeat.bth.toml`, `tests/validation/test_confind_blackbox_parity_v3.py`, `.praxia/docs/audits/261222_confind-reference-build.md`
-**Gate**: `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py tests/validation/test_confind_blackbox_parity_harness.py`
+**Files**: `scripts/validation/confind_attribution.py`, `scripts/validation/confind_attribution_prefix.py`, `scripts/validation/confind_attribution_prefix.bth.toml`, `scripts/validation/check_confind_records.py`, `tests/validation/test_confind_attribution.py`, `.praxia/docs/audits/261222_confind-3227-attribution.md`
+**Gate**: `uv run --no-sync pytest tests/validation/test_confind_attribution.py` and the `attribution-prefix` record
+**Scope estimate**: ~400
+
+1. Commit and push this spec with the FR-6 to FR-11 text before anything runs.
+2. Take every location as an argument or environment variable, with no default.
+3. Test the labels, pair classes and the three outcomes on synthetic tables, including a `neither` row and an incomplete table.
+4. Test that attribution refuses to run on a hash mismatch.
+5. Commit and push the sidecar. Tag and push the commit before FR-2, because variant two is built from it. Run from a clean detached checkout.
+6. Always create the attribution audit with a run section: run ids, reruns with reasons, and hashes. PR3 fills in the dispositions, or this task does if PR3 is dropped.
+
+### Task 4: PR3 precondition, the glycine citation record (FR-2)
+
+**Files**: `.praxia/docs/research/261222_confind-glycine-citation.md`
+**Gate**: both quotes, for contact degree and for freedom, are present with their locations and a checker's verdict
+**Scope estimate**: ~40
+
+1. A research agent writes the record. A separate reviewer agent checks it. Neither implements PR3.
+2. Check the author initial. If either quote is missing, say so and skip Task 5.
+
+### Task 5: PR3, full rotamers at glycine and the post-fix run (FR-2, FR-3, FR-4)
+
+**Files**: `crates/proxide-confind/src/cache.rs`, `crates/proxide-confind/tests/test_glycine_positions.rs`, `crates/proxide-confind/tests/test_options_kernel.rs`, `crates/proxide-confind/README.md`, `.praxia/docs/specs/261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer.md`, `scripts/validation/confind_attribution_postfix.py`, `scripts/validation/confind_attribution_postfix.bth.toml`
+**Gate**: `cargo test -p proxide-confind` and the `attribution-postfix` record
+**Scope estimate**: ~150
+
+1. Start only with 1(a), a checked citation record and the pre-fix record. Otherwise skip the task.
+2. Add a test that fails on PR2's commit: glycine and alanine at the same backbone give equal library counts and crowdedness.
+3. Remove `NativeGlycine`, update `README.md:79` and spec §3.3, and commit the change alone.
+4. Report `endpoint_n_eligible` on 1CRN and 1UBQ from proxide output.
+5. Run the post-fix pair and finish the audit.
+
+### Task 6: PR4, analyst report and clean fixes (FR-5), next sprint
+
+**Files**: `.praxia/docs/audits/261222_confind-3223-cause.md`
+**Gate**: `cargo test -p proxide-confind` and the `cause` record, then rerun attribution
+**Scope estimate**: unknown until the report passes
+
+1. Run only if the FR-5 trigger holds.
+2. Dispatch analyst, then checker, under the reporting rules.
+3. List the source files to change from the passed report before dispatching the clean implementer.
+
+### Task 7: PR5, rebuild, v3 harness, sidecar and run (FR-6, FR-7, FR-8, FR-9, FR-10, FR-11), next sprint
+
+**Files**: `scripts/validation/confind_blackbox_parity_v3.py`, `scripts/validation/confind_blackbox_parity_v3.bth.toml`, `scripts/validation/confind_reference_repeat.py`, `scripts/validation/confind_reference_repeat.bth.toml`, `scripts/validation/check_confind_records.py`, `tests/validation/test_confind_blackbox_parity_v3.py`, `.praxia/docs/audits/261222_confind-reference-build.md`, `.praxia/docs/audits/261222_confind-parity-v3-runs.md`
+**Gate**: `uv run --no-sync pytest tests/validation/test_confind_blackbox_parity_v3.py tests/validation/test_confind_blackbox_parity_harness.py` and the `parity-v3` record
 **Scope estimate**: ~600
 
-1. Start after the FR-5 record exists.
-2. Write the harness. Test the outcome partition with a missing metric, a crashed unit and each broken variant.
-3. Have the dirty-side operator rebuild the reference and write its record. Then run the reference repeat measurement, calibrate variant one, and fill in the basis text.
-4. Push the proxide commit, build binaries, record hashes, commit and push the sidecar.
+1. Operator rebuilds the reference and compares old and new on 1CRN.
+2. Write the harness to the frozen text. Test a missing metric, a crashed unit, a comparison exception and each broken variant.
+3. Run the repeat measurement and the variant calibration.
+4. Push the proxide commit, build `confind`, take the operator's hashes, commit and push the sidecar.
 5. Run once through `bth`, then check `outcome` with `bth sql`.
 
 ## Diagram
 
 ```mermaid
 flowchart TD
-  A[Error on missing rotamer data, FR-1] --> B[Attribution run before the glycine fix, FR-3 FR-4]
-  B --> C[Full rotamers at glycine positions, FR-2]
-  C --> D[Attribution run after the fix, FR-3 FR-4]
-  D --> E{Anything left?}
-  E -->|yes| F[Analyst report, checked, then clean fix, FR-5]
-  E -->|no| G[Record that nothing is left, FR-5]
-  F --> H[Commit v3 pins, inputs, bounds and controls, FR-6 FR-7 FR-8 FR-9 FR-10 FR-11]
-  G --> H
-  H --> I[One tracked v3 run]
+  A[Error on missing rotamer data, FR-1] --> B[Freeze v3 design and stage reference files, FR-6 FR-7]
+  B --> C[Attribution run before glycine fix, FR-3 FR-4]
+  C --> D{Owner picked full set and citation passed?}
+  D -->|yes| E[Glycine rotamers and second run, FR-2 FR-4]
+  D -->|no| F[Audit from first run, FR-3]
+  E --> G[Analyst, checker, clean fix if needed, FR-5]
+  F --> G
+  G --> H[Rebuild, inputs, bounds, controls, record, FR-7 FR-8 FR-9 FR-10 FR-11]
+  H --> I[One tracked v3 run, FR-6]
 ```
 
 ## Revision log
 
 - r0: Initial draft.
+- r1: Applied the adversarial adjudication (rulings C1 to C17, new points N1 to N5).
+  - N1: v3 design frozen before attribution; dated amendments after.
+  - N2, N3: Goal now names the two-chain failures; three hypotheses plus a glycine term; a refuted term is `fail`.
+  - N4, N5: endpoint count checked before v3; `NativeGlycine` set only in `cache_residue`.
+  - C1: chain-break value reported, not gated. C2: bounds equal v2's; repeat runs must be identical.
+  - C3 to C6: labels, pair sets, converter wording and bin count, outcomes and the full term list.
+  - C7, C8: operator staging, analyst reporting rules, fix tests.
+  - C9: existing binary pinned for attribution; rebuild before v3.
+  - C10: split into PR1 to PR5. C11: two-part citation record.
+  - C12 to C16: conditional acceptance, record checker, control ladder, crash handling, spec lines.
+  - C17: prior looks disclosed; "fixed library only" removed as an option.
+- Amendments to the frozen v3 design: none.
 
 ## Decisions for the owner
 
-- **O1. Glycine positions.** (a) Recommended: place the full 18-amino-acid set, after the citation is confirmed. (b) Keep zero and document it as by design; v3 will very likely fail on freedom. (c) Print "not applicable" for glycine; this changes the output format and still differs from the reference.
-- **O2. Where file:line for debt 3223 goes.** (a) Recommended: only in the sealed record outside the repo, with a behaviour-only report committed. (b) Both codebases' file:line in the repo; this exposes the clean side. Please also name the directory for the sealed record.
-- **O3. Reference binary.** (a) Recommended: rebuild from a clean clone with recorded flags and compare with the old binary. (b) Pin the existing binary by hash and state that flags and source commit are unknown.
-- **O4. Which library v3 gates.** (a) Recommended: both. (b) Fixed library only, which narrows the claim. (c) Shipped library only, which again mixes library and implementation.
-- **O5. Separation enforcement for FR-5.** (a) Recommended: fresh sessions and a checker, marked described, not enforced. (b) Install bathos 0.24.0 and use its clean-room read-deny policy; its fit has not been tested here.
+Background in two lines. `confind` scores how residues in a protein can touch. Our version and the original program disagreed in the last comparison, and these choices set what we do next.
 
-### What changes if O1 is not (a)
+**Decision 1, open, needed before the next investigation run: what should our program do at glycine?** Glycine is the amino acid with no side chain. The measure asks what side chains could fit at each position, whatever is there now. We place none at glycine positions; the original program does. You would be choosing after seeing this on one test protein, and the record will say so.
 
-- **(b), or the A7 citation fails.** Task 3 is skipped and `NativeGlycine` stays, documented. The post-fix attribution run is skipped. Broken variant two becomes `--dclash 3.5` (FR-10). Glycine rows stay graded, and GLY and non-GLY strata are reported. Expect `fail`.
-- **(c).** Task 3 is replaced by printing `NA` for glycine values in `bin/confind.rs`, and the v3 parser counts `NA` as missing. The gate then fails unless the owner excludes glycine rows, which narrows the claim. Variant two changes as in (b).
+- (a) Recommended: try all 18 side chains at glycine, but only if someone finds the published text that supports it and a second person checks the quote.
+- (b) Keep reporting zero, call it intentional, and file a follow-up item. The next comparison will very likely fail.
+- (c) Report "not applicable" instead of zero. This changes the output format and needs extra work not planned here.
+
+**Decision 2, open, needed before the next investigation run: which copy of the original program do we use to find the cause?** We have a compiled copy. We do not know which source version or build settings made it.
+
+- (a) Recommended: use the existing copy now, identified by its fingerprint, and rebuild it cleanly before the next formal comparison. If the two differ, the investigation is repeated.
+- (b) Rebuild first. The history is cleaner, but it costs more now and may not behave like the copy that was used last time.
+- (c) Never rebuild, and say in the final report that its origin is unknown.
+
+**Decision 3, open, needed before the next investigation run: do you approve fixing the rules of the next comparison now?** The test proteins, pass limits and controls are written here before the cause is known. Later changes would need your dated approval. One old check, on a protein with a gap in its chain, can only pass today because of the glycine behaviour.
+
+- (a) Recommended: approve; judge both rotamer libraries (the lists of side-chain shapes: the original's, and the one we ship); report the gap check without judging it.
+- (b) Approve with both libraries, but keep the gap check as pass or fail. After the glycine change it would probably fail for a reason unrelated to the gap.
+
+Approving also approves one fallback control used only if glycine is left unchanged: we deliberately mis-set a clash distance (3.5, then 4.0, then 4.5) until the typical crowding difference exceeds 0.06, to show the comparison can fail.
+
+**Decision 4, open, needed only before next sprint: where may exact source locations of the original program be written down?** An old task asks for them for both programs. Writing them in our repository would show them to the people who must not see the original code.
+
+- (a) Recommended: only in a sealed folder outside the repository, with a description of behaviour in the repository. Please name the folder. The old task's completion rule changes to match.
+- (b) Write both in the repository.
+
+**Decision 5, open, needed only before next sprint: how strictly is the person reading the original code kept apart from the person writing ours?**
+
+- (a) Recommended: separate fresh sessions plus a third checker, and say openly that this relies on instructions, not on a technical block.
+- (b) Also install a newer version of the experiment tool that can block file reads. We have not tested that it fits.
