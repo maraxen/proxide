@@ -305,7 +305,7 @@ The `sp_fr8_` tests and the gate tests of `sp_c3_` call `run()`. `CharmmIdeals` 
 
 ### If PR 1 runs over
 
-Tasks 1, 2 and 3 can ship first as a preparatory PR, gated on `sp_fr9_` 4, `sp_fr4_` 7, `sp_fr6_` 9 and the whole-crate tests. This delays both owner decisions, so it needs the owner's agreement.
+Tasks 0, 1, 2 and 3 can ship first as a preparatory PR, gated on `sp_fr9_` 4, `sp_fr4_` 7, `sp_fr6_` 9 and the whole-crate tests. This delays both owner decisions, so it needs the owner's agreement.
 
 ## Diagram
 
@@ -353,4 +353,4 @@ All seven are open. The spec assumes the recommended option in each. Decisions 1
    - Return an error.
 7. What if PR 1 runs over the sprint? Open. Changes PR 1's size.
    - Keep PR 1 whole and let it run into the next sprint. Recommended.
-   - Ship Tasks 1, 2 and 3 first. PR 1 gets smaller, but both decisions already made move to a later PR.
+   - Ship Tasks 0, 1, 2 and 3 first. PR 1 gets smaller, but both decisions already made move to a later PR.
