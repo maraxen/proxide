@@ -105,10 +105,20 @@ impl Drop for RunDir {
 pub(crate) fn is_available(command: &PropkaCommand) -> bool {
     let program = std::path::Path::new(&command.program);
     if program.components().count() > 1 {
-        return program.is_file();
+        return is_program_file(program, std::env::consts::EXE_SUFFIX);
     }
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths)
+            .any(|dir| is_program_file(&dir.join(program), std::env::consts::EXE_SUFFIX))
+    })
+}
+
+/// Whether `path`, or `path` with the platform's executable suffix, is a file.
+/// Windows finds `propka3.exe` when asked to run `propka3`.
+fn is_program_file(path: &std::path::Path, suffix: &str) -> bool {
+    let mut with_suffix = path.as_os_str().to_owned();
+    with_suffix.push(suffix);
+    path.is_file() || std::path::Path::new(&with_suffix).is_file()
 }
 
 /// Run PROPKA on `pdb_text` at the given pH and return its side-chain pKa rows.
@@ -379,6 +389,15 @@ Prediction done.
 
 #[cfg(test)]
 mod review_tests {
+    #[test]
+    fn review_program_is_found_with_the_executable_suffix() {
+        let run = super::RunDir::create().expect("run dir");
+        std::fs::write(run.0.join("propka3.exe"), "").expect("write");
+        let program = run.0.join("propka3");
+        assert!(super::is_program_file(&program, ".exe"));
+        assert!(!super::is_program_file(&program, ""));
+    }
+
     #[test]
     fn review_m8_run_directory_is_absolute_for_a_relative_base() {
         // TMPDIR may be relative. PROPKA runs with the run directory as its
