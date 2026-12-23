@@ -1,7 +1,7 @@
 ---
 title: 'Sprint 236 plan: correctness fixes, loader patch release, CHARMM spec, ConFind PR 2'
 description: Requirements, acceptance commands, assumptions, order and gates for the five tracks of sprint 236.
-status: draft
+status: active
 task_id: 261222_proxide-sprint
 date: '261223'
 ---
@@ -48,9 +48,9 @@ A public function `resolve_force_field_path(name)` in `loader.py` does the looku
 
 FR-9 to FR-12 are PR 2a and touch only `loader.py`, `tests/assets/test_forcefields.py` and `CHANGELOG.md`. FR-22 is PR 2c and touches the same three files. The rest are PR 2b.
 
-### Track 3: release 0.3.1 (backlog 7406, after PR 2a merges)
+### Track 3: release 0.3.1 (backlog 7406, after PR 2a and PR 2c merge)
 
-- FR-15: Branch `release/0.3.1`, cut from tag `v0.3.0`, contains the PR 2a loader change and tests, a CHANGELOG entry, and version changes only. The entry names the force fields that loaded the wrong file and the bare names that now raise. Versions are `0.3.1` in `pyproject.toml` and `0.3.1-alpha.1` in Cargo, with every path-dependency pin and both lock files moved to match.
+- FR-15: Branch `release/0.3.1`, cut from tag `v0.3.0`, contains the loader changes and tests of PR 2a and PR 2c, a CHANGELOG entry, and version changes only. The entry names the force fields that loaded the wrong file, the bare names that now raise, the ff19SB correction, and the add-on files that now raise. Versions are `0.3.1` in `pyproject.toml` and `0.3.1-alpha.1` in Cargo, with every path-dependency pin and both lock files moved to match.
 - FR-16: The owner approves before the tag is pushed. The request says that the push uploads to PyPI and cannot be undone, and that it also publishes nine crates to crates.io as `0.3.1-alpha.1` with no code change.
 - FR-20: Before that request, `ci.yml` and the `publish.yml` dry run pass on the branch, both started by hand because neither runs for a release branch. The tag predates `rust-toolchain.toml`, so these builds use the current stable compiler.
 - FR-21: After the release, a PR to main carries the CHANGELOG entry and the release record, and moves main past 0.3.1. Main is `0.3.1.dev0` today, which would sort below the released version.
@@ -142,7 +142,7 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 ## Order and gates
 
 1. Tracks 1, 2 and 4 start together, each in its own worktree with its own Cargo target directory. Rust builds run one at a time.
-2. PR 2a goes first, because Track 3 waits for it.
+2. PR 2a goes first, then PR 2c, because Track 3 waits for both.
 3. Tracks 1 and 2 both edit `CHANGELOG.md`. The second to merge takes a merge from main.
 4. PR 2b and PR 2c wait for PR 2a. PR 2c edits the same files, and FR-19 uses the new function.
 5. Each PR gets a review that runs the tests, then CI, then the owner's merge decision.
@@ -159,8 +159,8 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 
 ## Risks
 
-- FR-10 and FR-11 make some calls raise that used to return a file, in a patch release. The file they returned for a bare name depended on directory order. The owner confirms this with FR-16.
-- FR-22 makes add-on files raise that load today with invented values: `phosaa10`, the GLYCAM files and `charmm36_cgenff`. They hold atoms with no entry by type or class, so they cannot be used alone. FR-22 is not in 0.3.1 unless the owner adds it.
+- FR-10 and FR-11 make some calls raise that used to return a file, in a patch release. The file they returned for a bare name depended on directory order. The owner accepted this on 2026-12-23.
+- FR-22 makes add-on files raise that load today with invented values: `phosaa10`, the GLYCAM files and `charmm36_cgenff`. They hold atoms with no entry by type or class, so they cannot be used alone. The owner put FR-22 in 0.3.1 on 2026-12-23.
 - FR-2 makes more structures report incomplete when PROPKA is installed.
 - The CHARMM spec may find that Python has no place to carry NBFIX or Urey-Bradley terms, which would make the next sprint larger.
 
@@ -171,3 +171,4 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 - 2026-12-23, round 2 (Cursor, grok-4.7-high; Track 1 and Tracks 2 to 5 reviewed separately): Track 1 ACCEPT, no objections; Tracks 2 to 5 REVISE, 6 major. All 6 accepted after checking the code. Checking the polar-file objection also turned up FR-22, which no reviewer had raised.
 - 2026-12-23, round 3 (praxia's `cursor` surface, which now runs Grok Build; same model family): Track 1 REVISE, 1 major; Tracks 2 to 5 REVISE, 2 blocking and 4 major. Six accepted. One rejected: it said `ConFindError` should be `ParseError`, but the four variants are in `crates/proxide-confind/src/error.rs`; the plan now names them.
 - 2026-12-23, round 4 (convergence check of the round 3 changes, same surface): ACCEPT, no objections. The reviewers read the code and ran no tests.
+- 2026-12-23, owner rulings: FR-22 goes into 0.3.1; ambiguous bare names raise in 0.3.1; tracks 1, 2 and 4 start.
