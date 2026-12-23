@@ -22,23 +22,99 @@ pub enum PropkaError {
     Io(#[from] std::io::Error),
 }
 
-/// pKa table: (chain_id, res_id) -> pKa value
-pub type PkaTable = HashMap<(String, i32), f32>;
+/// One side-chain row of PROPKA's SUMMARY table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PkaRow {
+    /// The group label as PROPKA prints it, e.g. `ASP`.
+    pub group: String,
+    pub pka: f32,
+}
 
-/// Run propka3 on a PDB file at the given pH.
+/// pKa rows keyed by `(chain, res_id)` as written in the PDB given to PROPKA.
+/// Terminus rows (`N+`, `C-`) are not kept.
+pub type PkaTable = HashMap<(String, i32), PkaRow>;
+
+/// The program that runs PROPKA, and the arguments that come before the PDB path.
 ///
-/// This is a pure I/O boundary: it spawns propka3 as a subprocess,
-/// writes a temp PDB file, collects the output, parses the .pka file,
-/// and returns a table of pKa values indexed by (chain, res_id).
+/// The default is `propka3` on `PATH`. Tests pass a stand-in script instead,
+/// so no test changes `PATH`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropkaCommand {
+    pub program: std::ffi::OsString,
+    pub args: Vec<std::ffi::OsString>,
+}
+
+impl Default for PropkaCommand {
+    fn default() -> Self {
+        Self {
+            program: "propka3".into(),
+            args: Vec::new(),
+        }
+    }
+}
+
+/// The PDB file name inside a run's directory. PROPKA writes `input.pka` beside it.
+const INPUT_STEM: &str = "input";
+
+/// Groups PROPKA prints for side chains. Terminus groups are not in this list.
+pub const SIDE_CHAIN_GROUPS: [&str; 7] = ["ASP", "GLU", "HIS", "LYS", "ARG", "CYS", "TYR"];
+
+/// Every group that can start a SUMMARY row: the side chains and the termini.
+const ROW_GROUPS: [&str; 9] = ["ASP", "GLU", "HIS", "LYS", "ARG", "CYS", "TYR", "N+", "C-"];
+
+static RUN_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A fresh directory for one PROPKA run. It is removed on drop, on success and
+/// on failure, so nothing is left in the caller's working directory.
+struct RunDir(std::path::PathBuf);
+
+impl RunDir {
+    fn create() -> std::io::Result<Self> {
+        let base = std::env::temp_dir();
+        loop {
+            let n = RUN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = base.join(format!("proxide_propka_{}_{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for RunDir {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            log::warn!(
+                "could not remove PROPKA run directory {}: {e}",
+                self.0.display()
+            );
+        }
+    }
+}
+
+/// Run PROPKA on `pdb_text` at the given pH and return its side-chain pKa rows.
 ///
-/// Does NOT mutate any topology. Returns Err on any failure (spawn, non-zero exit, parse).
-/// Note: `ph` is not forwarded to propka3 (propka emits pKa independent of target pH);
-/// the caller thresholds pKa against pH in assign_by_pka.
-/// Only returns Ok(PkaTable) if propka3 succeeds and output is parseable.
-pub fn run_propka(pdb_path: &Path, _ph: f32) -> Result<PkaTable, PropkaError> {
-    // Try to spawn propka3
-    let output = Command::new("propka3")
-        .arg(pdb_path.to_string_lossy().as_ref())
+/// The PDB is written to a new directory and PROPKA runs with that directory as
+/// its working directory. The directory is removed before this returns, on
+/// success and on failure. The pH is not passed on: PROPKA's pKa values do not
+/// depend on it, and the caller thresholds them.
+///
+/// Returns Err on any failure (spawn, non-zero exit, missing output, parse).
+pub fn run_propka(
+    command: &PropkaCommand,
+    pdb_text: &str,
+    _ph: f32,
+) -> Result<PkaTable, PropkaError> {
+    let run = RunDir::create()?;
+    let input = run.0.join(format!("{INPUT_STEM}.pdb"));
+    std::fs::write(&input, pdb_text)?;
+
+    let output = Command::new(&command.program)
+        .args(&command.args)
+        .arg(&input)
+        .current_dir(&run.0)
         .output()
         .map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -48,109 +124,114 @@ pub fn run_propka(pdb_path: &Path, _ph: f32) -> Result<PkaTable, PropkaError> {
             }
         })?;
 
-    // Check exit status
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(PropkaError::NonZeroExit(stderr.to_string()));
     }
 
-    // propka3 writes <stem>.pka in the current working directory (or sometimes next to the input)
-    // Try to locate it
-    let pka_path = if let Some(stem) = pdb_path.file_stem() {
-        pdb_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(format!("{}.pka", stem.to_string_lossy()))
-    } else {
-        return Err(PropkaError::Parse(
-            "Cannot determine pKa output filename".to_string(),
-        ));
-    };
-
-    // Also try cwd just in case
-    let pka_path = if pka_path.exists() {
-        pka_path
-    } else {
-        let stem = pdb_path
-            .file_stem()
-            .ok_or_else(|| PropkaError::Parse("Cannot extract PDB filename stem".to_string()))?;
-        std::env::current_dir()
-            .ok()
-            .map(|cwd| cwd.join(format!("{}.pka", stem.to_string_lossy())))
-            .unwrap_or(pka_path)
-    };
-
-    // Read and parse the .pka file
-    let pka_content = std::fs::read_to_string(&pka_path).map_err(PropkaError::Io)?;
-
-    parse_pka_summary(&pka_content)
+    let pka_path = run.0.join(format!("{INPUT_STEM}.pka"));
+    let content = std::fs::read_to_string(&pka_path)
+        .map_err(|e| PropkaError::Parse(format!("PROPKA wrote no {INPUT_STEM}.pka: {e}")))?;
+    parse_pka_summary(&content)
 }
 
-/// Parse the SUMMARY section of a .pka file.
+/// Parse the SUMMARY section of a .pka file. The table ends at the first line
+/// that is not a row, a rule or a blank line.
 ///
-/// Expected format (example):
-/// ```text
-/// SUMMARY OF THIS PREDICTION
-///  Group                      pKa  model-pKa   ligand atom-type
-/// ...
-///  ASP    12 A                3.80       3.80      0.00    OD1
-/// ...
-/// ```
-///
-/// Returns a HashMap of (chain, res_id) -> pKa.
+/// Each row is a group label, the residue number, the chain and the pKa:
+/// `   ASP  43 A     3.66       3.80`. The label is the first three characters
+/// of the trimmed line, so a number of four digits (`ASP1000 A`) still parses.
+/// Rows for other groups (`N+`, `C-`) are skipped. A side-chain row whose pKa
+/// is not a finite number is an error.
 fn parse_pka_summary(content: &str) -> Result<PkaTable, PropkaError> {
     let mut table = PkaTable::new();
 
-    // Find the SUMMARY section
     let summary_start = content
         .find("SUMMARY OF THIS PREDICTION")
         .ok_or_else(|| PropkaError::Parse("No SUMMARY section found".to_string()))?;
+    let after_header = &content[summary_start..];
+    let mut lines = after_header.lines();
+    lines.next(); // the "SUMMARY OF THIS PREDICTION" line itself
 
-    let summary_end = content
-        .get(summary_start..)
-        .and_then(|s| s.find("\n\n"))
-        .map(|pos| summary_start + pos)
-        .unwrap_or(content.len());
-
-    let summary_section = &content[summary_start..summary_end];
-
-    for line in summary_section.lines() {
-        // Skip header lines
-        if line.contains("SUMMARY") || line.contains("Group") || line.contains("pKa") {
-            continue;
-        }
-
+    for line in lines {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.starts_with("---") || trimmed.contains("Group") {
             continue;
         }
-
-        // Parse format: "RES_NAME    RES_ID CHAIN_ID    pKa ..."
-        // Example: "ASP    12 A                3.80       3.80      0.00    OD1"
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() < 4 {
-            continue; // Skip malformed lines
+        let label: String = trimmed.chars().take(3).collect();
+        let label = label.trim().to_string();
+        if !ROW_GROUPS.contains(&label.as_str()) {
+            break; // the first line that is not a table row ends the table
         }
-
-        // parts[0] = residue name (ASP, GLU, HIS, etc.)
-        // parts[1] = residue number
-        // parts[2] = chain ID
-        // parts[3] = pKa value
-
-        let res_id_str = parts.get(1).copied().unwrap_or("");
-        let chain_id = parts.get(2).copied().unwrap_or("");
-        let pka_str = parts.get(3).copied().unwrap_or("");
-
-        if let (Ok(res_id), Ok(pka)) = (res_id_str.parse::<i32>(), pka_str.parse::<f32>()) {
-            table.insert((chain_id.to_string(), res_id), pka);
+        if !SIDE_CHAIN_GROUPS.contains(&label.as_str()) {
+            continue; // a terminus row
         }
+        let fields: Vec<String> = trimmed
+            .chars()
+            .skip(3)
+            .collect::<String>()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let (Some(res), Some(chain), Some(pka)) = (fields.first(), fields.get(1), fields.get(2))
+        else {
+            return Err(PropkaError::Parse(format!("malformed SUMMARY row: {line}")));
+        };
+        let res_id: i32 = res
+            .parse()
+            .map_err(|_| PropkaError::Parse(format!("bad residue number in: {line}")))?;
+        let pka: f32 = pka
+            .parse()
+            .ok()
+            .filter(|v: &f32| v.is_finite())
+            .ok_or_else(|| PropkaError::Parse(format!("bad pKa in: {line}")))?;
+        let key = (chain.clone(), res_id);
+        if table.contains_key(&key) {
+            return Err(PropkaError::Parse(format!(
+                "two SUMMARY rows for {chain} {res_id}"
+            )));
+        }
+        table.insert(key, PkaRow { group: label, pka });
     }
 
     Ok(table)
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::PropkaCommand;
+    use std::path::{Path, PathBuf};
+
+    fn data_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/propka_sp236")
+    }
+
+    /// A stand-in for propka3 that replays the capture `name` (a file in
+    /// `tests/data/propka_sp236`) and records its working directory in `marker`.
+    pub(crate) fn replay(name: &str, marker: &Path) -> PropkaCommand {
+        script_command("stand_in.sh", name, marker)
+    }
+
+    /// Like [`replay`], but exits non-zero after it has written its output.
+    pub(crate) fn replay_then_fail(name: &str, marker: &Path) -> PropkaCommand {
+        script_command("stand_in_fail.sh", name, marker)
+    }
+
+    fn script_command(script: &str, name: &str, marker: &Path) -> PropkaCommand {
+        PropkaCommand {
+            program: "sh".into(),
+            args: vec![
+                data_dir().join(script).into(),
+                data_dir().join(name).into(),
+                marker.into(),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support;
     use super::*;
 
     #[test]
@@ -168,9 +249,9 @@ Prediction done.
 
         let table = parse_pka_summary(pka_content).expect("parse failed");
         assert_eq!(table.len(), 3);
-        assert_eq!(table.get(&("A".to_string(), 12)), Some(&3.80));
-        assert_eq!(table.get(&("A".to_string(), 45)), Some(&4.50));
-        assert_eq!(table.get(&("B".to_string(), 67)), Some(&5.20));
+        assert_eq!(table.get(&("A".to_string(), 12)).map(|r| r.pka), Some(3.80));
+        assert_eq!(table.get(&("A".to_string(), 45)).map(|r| r.pka), Some(4.50));
+        assert_eq!(table.get(&("B".to_string(), 67)).map(|r| r.pka), Some(5.20));
     }
 
     #[test]
@@ -184,11 +265,96 @@ Prediction done.
     fn test_run_propka_not_installed() {
         // If propka3 is not on PATH, this should return NotInstalled
         // (test may be skipped in CI if propka3 is installed)
-        let result = run_propka(Path::new("/nonexistent/file.pdb"), 7.4);
+        let result = run_propka(&PropkaCommand::default(), "", 7.4);
         assert!(
             matches!(result, Err(PropkaError::NotInstalled)),
             "ENOENT must map to NotInstalled (propka3 absent in CI), got {:?}",
             result
+        );
+    }
+    /// Working-directory listing, to compare a directory before and after a run.
+    fn listing(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("readable directory")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn marker_path(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sp236_{tag}_{}.marker", std::process::id()))
+    }
+
+    #[test]
+    fn sp236_propka_terminus_rows_are_skipped() {
+        // The N+ row of residue 1 (pKa 7.77) must not become a pKa for the side
+        // chain of residue 1. The parser keeps side-chain groups only.
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/propka_sp236/1crn_res1_GLU.pka"
+        ))
+        .expect("fixture");
+        let table = parse_pka_summary(&text).expect("parse");
+        assert!(
+            table.get(&("A".to_string(), 1)).is_none(),
+            "N+ 1 A must not be keyed as a side chain"
+        );
+        assert!(
+            table.get(&("A".to_string(), 43)).is_some(),
+            "ASP 43 is kept"
+        );
+    }
+
+    #[test]
+    fn sp236_propka_no_files_left_on_success() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let before = listing(&cwd);
+        let marker = marker_path("success");
+        let command = test_support::replay("1crn_res1_GLU.pka", &marker);
+        run_propka(&command, "", 7.4).expect("replayed capture parses");
+        let run_dir = std::path::PathBuf::from(
+            std::fs::read_to_string(&marker)
+                .expect("stand-in ran")
+                .trim(),
+        );
+        assert!(
+            !run_dir.exists(),
+            "run directory {} was not removed",
+            run_dir.display()
+        );
+        assert_eq!(
+            listing(&cwd),
+            before,
+            "the caller's working directory changed"
+        );
+    }
+
+    #[test]
+    fn sp236_propka_no_files_left_on_failure() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let before = listing(&cwd);
+        let marker = marker_path("failure");
+        let command = test_support::replay_then_fail("1crn_res1_GLU.pka", &marker);
+        let result = run_propka(&command, "", 7.4);
+        assert!(
+            matches!(result, Err(PropkaError::NonZeroExit(_))),
+            "got {result:?}"
+        );
+        let run_dir = std::path::PathBuf::from(
+            std::fs::read_to_string(&marker)
+                .expect("stand-in ran")
+                .trim(),
+        );
+        assert!(
+            !run_dir.exists(),
+            "run directory {} was not removed",
+            run_dir.display()
+        );
+        assert_eq!(
+            listing(&cwd),
+            before,
+            "the caller's working directory changed"
         );
     }
 }

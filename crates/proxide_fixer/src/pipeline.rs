@@ -277,6 +277,9 @@ pub struct SystemPrepReport {
     pub geometry: Vec<GeometryCheck>,
     /// Consecutive protein residues `(upstream, downstream)` with no C-N bond.
     pub omitted_peptide_bonds: Vec<(ResidueRef, ResidueRef)>,
+    /// Titratable side chains PROPKA printed no pKa row for. They keep their
+    /// name and count as incomplete.
+    pub unassigned_titratable: Vec<ResidueRef>,
 }
 
 impl SystemPrepReport {
@@ -310,6 +313,8 @@ pub struct SystemPrep<'a> {
     ideals: &'a CharmmIdeals,
     lib: Option<&'a RotamerLibrary>,
     config: SystemPrepConfig,
+    /// The PROPKA program. `propka3` unless a test replaces it.
+    propka: crate::propka_wrap::PropkaCommand,
 }
 
 impl<'a> SystemPrep<'a> {
@@ -327,6 +332,7 @@ impl<'a> SystemPrep<'a> {
             ideals,
             lib,
             config,
+            propka: crate::propka_wrap::PropkaCommand::default(),
         }
     }
 
@@ -372,6 +378,14 @@ impl<'a> SystemPrep<'a> {
             if requested && !compiled {
                 return Err(SystemPrepError::FeatureDisabled { option, feature });
             }
+        }
+        // A non-finite pH is refused here, before any step changes the topology,
+        // whether or not PROPKA is installed.
+        #[cfg(feature = "protonation")]
+        if c.assign_protonation && !c.ph.is_finite() {
+            return Err(SystemPrepError::ProtonationStateError(
+                crate::protonation_state::ProtonationStateError::NonFinitePh { ph: c.ph },
+            ));
         }
         if c.solvate.as_ref().is_some_and(|s| s.build_solvation_box) {
             return Err(SystemPrepError::SolvationBoxUnsupported);
@@ -690,10 +704,12 @@ impl<'a> SystemPrep<'a> {
                 self.topology,
                 self.config.ph,
             )
+            .with_command(self.propka.clone())
             .run()?;
             report.record(PrepStep::Protonation, !done.renamed.is_empty());
             report.used_propka = Some(done.used_propka);
             report.protonation_renames = done.renamed;
+            report.unassigned_titratable = done.unassigned;
             return Ok(());
         }
         report.disabled(PrepStep::Protonation);
@@ -1547,6 +1563,56 @@ mod tests {
             .repack_neighbourhood(&[("A".to_string(), 1, ' ')], 8.0)
             .unwrap();
         assert_eq!(sg(&topology), before);
+    }
+
+    /// Crambin with residue 1 named `name`, and PROPKA replaced by `command`.
+    fn crambin_run_with_propka(
+        name: &str,
+        capture: &str,
+        marker: &std::path::Path,
+        config: SystemPrepConfig,
+    ) -> (Topology, Result<PreparedSystem, SystemPrepError>) {
+        let mut topology = crambin();
+        topology.chains[0].residues[0].name = name.to_string();
+        let lib = rotlib();
+        let ff = ff14sb();
+        let ideals = ideals();
+        let mut prep = SystemPrep::new(&mut topology, &ff, &ideals, Some(&lib), config);
+        prep.propka = crate::propka_wrap::test_support::replay(capture, marker);
+        let result = prep.run();
+        (topology, result)
+    }
+
+    #[test]
+    fn sp236_propka_no_row_makes_the_result_incomplete() {
+        let marker =
+            std::env::temp_dir().join(format!("sp236_pipeline_{}.marker", std::process::id()));
+        let config = SystemPrepConfig {
+            require_complete: false,
+            ..Default::default()
+        };
+        let (_, result) = crambin_run_with_propka("GLU", "1crn_res1_GLU.pka", &marker, config);
+        let system = result.expect("prepared");
+        assert_eq!(system.report.unassigned_titratable.len(), 1);
+        assert_eq!(system.report.unassigned_titratable[0].res_id, 1);
+        assert_eq!(system.incomplete_counts().unassigned_titratable, 1);
+        assert!(!system.is_complete());
+    }
+
+    #[test]
+    fn sp236_ph_finite_is_checked_before_propka_in_run() {
+        let marker =
+            std::env::temp_dir().join(format!("sp236_ph_run_{}.marker", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        for ph in [f32::NAN, f32::INFINITY] {
+            let config = SystemPrepConfig {
+                ph,
+                ..Default::default()
+            };
+            let (_, result) = crambin_run_with_propka("GLU", "1crn_res1_GLU.pka", &marker, config);
+            assert!(result.is_err(), "pH {ph} must be an error");
+            assert!(!marker.exists(), "PROPKA was run for pH {ph}");
+        }
     }
 
     fn crambin() -> Topology {

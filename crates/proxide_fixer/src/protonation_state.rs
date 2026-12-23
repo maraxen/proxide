@@ -1,5 +1,7 @@
-use crate::models::Topology;
-use crate::propka_wrap::{self, PropkaError};
+use crate::models::{Residue, Topology};
+use crate::prepared::ResidueRef;
+use crate::propka_wrap::{self, PkaTable, PropkaCommand, PropkaError, SIDE_CHAIN_GROUPS};
+use crate::repack::base_residue_name;
 use log::warn;
 use thiserror::Error;
 
@@ -9,8 +11,16 @@ pub enum ProtonationStateError {
     #[error("propka error: {0}")]
     Propka(#[from] PropkaError),
 
-    #[error("IO error during temp file handling: {0}")]
+    #[error("IO error during PROPKA run: {0}")]
     Io(#[from] std::io::Error),
+
+    /// The structure cannot be written in the fixed columns PROPKA reads.
+    #[error("structure does not fit the PDB columns PROPKA reads: {0}")]
+    TempPdb(String),
+
+    /// The pH is NaN or infinite. Checked before PROPKA3 is run.
+    #[error("pH {ph} is not a finite number")]
+    NonFinitePh { ph: f32 },
 
     /// PROPKA3 is not installed, so only the fixed pH-7.4 rules are available,
     /// and the requested pH is not 7.4.
@@ -31,6 +41,19 @@ pub struct ProtonationReport {
     pub renamed: Vec<(String, i32, String)>,
     /// Whether PROPKA3 was actually used (vs. fallback)
     pub used_propka: bool,
+    /// Titratable side chains PROPKA3 printed no pKa row for. They keep their
+    /// name. Empty when PROPKA3 was not used.
+    pub unassigned: Vec<ResidueRef>,
+}
+
+/// Chain letters used in the PDB written for PROPKA, one per chain in order.
+const TEMP_CHAIN_LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+/// The PDB written for PROPKA, and the key of each residue in PROPKA's table.
+struct TempStructure {
+    pdb: String,
+    /// `keys[chain][residue]` is `(chain letter, residue number)` in the PDB.
+    keys: Vec<Vec<(String, i32)>>,
 }
 
 /// Sanitizer for pH-dependent protonation state assignment.
@@ -40,202 +63,201 @@ pub struct ProtonationReport {
 pub struct ProtonationStateSanitizer<'a> {
     topology: &'a mut Topology,
     ph: f32,
+    command: PropkaCommand,
 }
 
 impl<'a> ProtonationStateSanitizer<'a> {
     /// Create a new protonation state sanitizer at the given pH.
     pub fn new(topology: &'a mut Topology, ph: f32) -> Self {
-        Self { topology, ph }
+        Self {
+            topology,
+            ph,
+            command: PropkaCommand::default(),
+        }
+    }
+
+    /// Run this program instead of `propka3`.
+    pub(crate) fn with_command(mut self, command: PropkaCommand) -> Self {
+        self.command = command;
+        self
     }
 
     /// Run protonation state assignment.
     ///
-    /// Writes topology to a temp PDB, calls PROPKA3 if available,
+    /// Writes the topology to PDB text, calls PROPKA3 if available,
     /// or falls back to fixed pH-7.4 rules. Returns a report of changes.
     pub fn run(&mut self) -> Result<ProtonationReport, ProtonationStateError> {
-        // Write topology to temp PDB
-        let temp_pdb = self.write_temp_pdb()?;
-        let temp_pdb_path = std::path::Path::new(&temp_pdb);
+        // Before PROPKA is run, and whether or not it is installed. `!(..)` also
+        // catches NaN, which compares false with everything.
+        if !self.ph.is_finite() {
+            return Err(ProtonationStateError::NonFinitePh { ph: self.ph });
+        }
 
-        // Try PROPKA3
-        match propka_wrap::run_propka(temp_pdb_path, self.ph) {
+        let structure = self.temp_structure()?;
+        match propka_wrap::run_propka(&self.command, &structure.pdb, self.ph) {
             Ok(pka_table) => {
-                // PROPKA3 succeeded; apply pH-based assignment
-                let renamed = self.assign_by_pka(&pka_table)?;
-
-                // Clean up temp file
-                let _ = std::fs::remove_file(temp_pdb_path);
-
+                let (renamed, unassigned) = self.assign_by_pka(&pka_table, &structure.keys);
                 Ok(ProtonationReport {
                     renamed,
                     used_propka: true,
+                    unassigned,
                 })
             }
             Err(PropkaError::NotInstalled) => {
                 // PROPKA3 not on PATH; the fixed rules are only valid at pH 7.4.
                 // Anything else would silently certify a pH that was never used.
-                // `!(..<= tol)` so a NaN pH is rejected rather than read as 7.4.
                 if !((self.ph - FALLBACK_PH).abs() <= 1e-6) {
-                    let _ = std::fs::remove_file(temp_pdb_path);
                     return Err(ProtonationStateError::PhNeedsPropka { ph: self.ph });
                 }
                 warn!("PROPKA3 not found; using fixed pH-7.4 protonation rules");
 
                 let renamed = self.assign_fixed_ph_7_4()?;
-
-                // Clean up temp file
-                let _ = std::fs::remove_file(temp_pdb_path);
-
                 Ok(ProtonationReport {
                     renamed,
                     used_propka: false,
+                    unassigned: Vec::new(),
                 })
             }
-            Err(e) => {
-                // PROPKA3 was found but failed; hard error
-                let _ = std::fs::remove_file(temp_pdb_path);
-                Err(ProtonationStateError::Propka(e))
-            }
+            // PROPKA3 was found but failed; hard error
+            Err(e) => Err(ProtonationStateError::Propka(e)),
         }
     }
 
-    /// Write topology to a minimal fixed-column PDB file.
-    fn write_temp_pdb(&self) -> Result<String, std::io::Error> {
-        use std::io::Write;
+    /// Write the topology as PDB text for PROPKA.
+    ///
+    /// Chain `i` gets the `i`-th letter of [`TEMP_CHAIN_LETTERS`], and residues
+    /// are numbered 1, 2, ... across all chains. Original chain ids, residue
+    /// numbers and insertion codes are not written, so any of them is accepted.
+    /// Residue numbers and atom serials must fit the PDB columns, else this is
+    /// an error.
+    fn temp_structure(&self) -> Result<TempStructure, ProtonationStateError> {
+        if self.topology.chains.len() > TEMP_CHAIN_LETTERS.len() {
+            return Err(ProtonationStateError::TempPdb(format!(
+                "{} chains, at most {} fit",
+                self.topology.chains.len(),
+                TEMP_CHAIN_LETTERS.len()
+            )));
+        }
+        let residues: usize = self.topology.chains.iter().map(|c| c.residues.len()).sum();
+        if residues > 9999 {
+            return Err(ProtonationStateError::TempPdb(format!(
+                "{residues} residues, at most 9999 fit"
+            )));
+        }
 
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-        let temp_dir = std::env::temp_dir();
-        let temp_file = temp_dir.join(format!(
-            "proxide_temp_{}_{}.pdb",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-
-        let mut file = std::fs::File::create(&temp_file)?;
-
-        // Write minimal PDB header
-        writeln!(file, "REMARK  Temporary PDB for PROPKA3 pKa prediction")?;
-
-        let mut serial = 1i32;
-        for chain in &self.topology.chains {
+        let mut pdb = String::from("REMARK  Temporary PDB for PROPKA3 pKa prediction\n");
+        let mut keys = Vec::with_capacity(self.topology.chains.len());
+        let mut serial: usize = 0;
+        let mut number: i32 = 0;
+        for (chain_index, chain) in self.topology.chains.iter().enumerate() {
+            let letter = (TEMP_CHAIN_LETTERS[chain_index] as char).to_string();
+            let mut chain_keys = Vec::with_capacity(chain.residues.len());
             for residue in &chain.residues {
+                number += 1;
+                chain_keys.push((letter.clone(), number));
                 for atom in &residue.atoms {
-                    // Fixed-column PDB ATOM line format
-                    let record = if atom.is_hetatm { "HETATM" } else { "ATOM  " };
-                    let atom_name = format!("{:>4}", atom.name); // Right-aligned, 4 chars
-                    let res_name = format!("{:<3}", residue.name); // Left-aligned, 3 chars
-                    let chain_id = &chain.id;
-                    let res_id = residue.res_id;
-                    let x = atom.coords[0];
-                    let y = atom.coords[1];
-                    let z = atom.coords[2];
-                    let occupancy = atom.occupancy;
-                    let b_factor = atom.b_factor;
-                    let element = format!("{:>2}", atom.element); // Right-aligned, 2 chars
-
-                    // PDB format: columns 1-6, 7-11, 13-16, 17, 18-20, 22, 23-26, 27, 31-38, 39-46, 47-54, 55-60, 61-66, 77-78
-                    // We use a simplified approach: write the essentials
-                    writeln!(
-                        file,
-                        "{:<6}{:>5} {:>4}{}{:<3} {}{:>4}    {:>8.3}{:>8.3}{:>8.3}{:>6.2}{:>6.2}          {:>2}",
-                        record,
-                        serial,
-                        atom_name,
-                        atom.alt_loc,
-                        res_name,
-                        chain_id,
-                        res_id,
-                        x,
-                        y,
-                        z,
-                        occupancy,
-                        b_factor,
-                        element
-                    )?;
-
-                    serial = serial.saturating_add(1);
+                    serial += 1;
+                    pdb.push_str(&pdb_atom_line(serial, atom, residue, &letter, number)?);
                 }
             }
-            writeln!(file, "TER")?;
+            keys.push(chain_keys);
+            pdb.push_str("TER\n");
         }
-        writeln!(file, "END")?;
-
-        Ok(temp_file.to_string_lossy().to_string())
+        pdb.push_str("END\n");
+        Ok(TempStructure { pdb, keys })
     }
 
-    /// Assign protonation states based on pKa table.
-    /// Residue is protonated if pH < pKa.
+    /// Assign protonation states from the pKa rows.
+    ///
+    /// A residue takes the row at its own key, and only when the row's group is
+    /// the residue's own group. A bonded cysteine (pKa 99.99) keeps its name. A
+    /// titratable side chain with no matching row keeps its name and is listed.
     fn assign_by_pka(
         &mut self,
-        pka_table: &propka_wrap::PkaTable,
-    ) -> Result<Vec<(String, i32, String)>, ProtonationStateError> {
+        pka_table: &PkaTable,
+        keys: &[Vec<(String, i32)>],
+    ) -> (Vec<(String, i32, String)>, Vec<ResidueRef>) {
         let mut renamed = Vec::new();
+        let mut unassigned = Vec::new();
 
-        for chain in &mut self.topology.chains {
-            for residue in &mut chain.residues {
-                if let Some(&pka) = pka_table.get(&(chain.id.clone(), residue.res_id)) {
-                    let protonated = self.ph < pka;
-                    let new_name = match residue.name.as_str() {
-                        "HIS" => {
-                            // pH < pKa => doubly-protonated HIP (+1). Neutral HIS defaults
-                            // to HIE (Nepsilon2-H, the more common neutral tautomer).
-                            // HID-vs-HIE selection needs PROPKA H-bond determinant analysis
-                            // (tracked as a follow-up).
-                            if protonated {
-                                "HIP".to_string()
-                            } else {
-                                "HIE".to_string()
-                            }
-                        }
-                        "ASP" => {
-                            if protonated {
-                                "ASH".to_string() // Protonated aspartic acid
-                            } else {
-                                "ASP".to_string()
-                            }
-                        }
-                        "GLU" => {
-                            if protonated {
-                                "GLH".to_string() // Protonated glutamic acid
-                            } else {
-                                "GLU".to_string()
-                            }
-                        }
-                        "LYS" => {
-                            if protonated {
-                                "LYS".to_string()
-                            } else {
-                                "LYN".to_string() // Neutral lysine
-                            }
-                        }
-                        "CYS" => {
-                            if protonated {
-                                "CYS".to_string()
-                            } else {
-                                "CYM".to_string() // Deprotonated cysteine
-                            }
-                        }
-                        "TYR" => {
-                            if protonated {
-                                "TYR".to_string()
-                            } else {
-                                "TYM".to_string() // Deprotonated tyrosine
-                            }
-                        }
-                        "ARG" => "ARG".to_string(), // Always protonated
-                        other => other.to_string(), // Keep unchanged
-                    };
-
-                    if new_name != residue.name {
-                        renamed.push((chain.id.clone(), residue.res_id, new_name.clone()));
-                        residue.name = new_name;
+        for (chain, chain_keys) in self.topology.chains.iter_mut().zip(keys) {
+            let chain_id = chain.id.clone();
+            for (residue, key) in chain.residues.iter_mut().zip(chain_keys) {
+                let group = base_residue_name(&residue.name);
+                let row = pka_table
+                    .get(key)
+                    .filter(|row| row.group == group && SIDE_CHAIN_GROUPS.contains(&group));
+                let Some(row) = row else {
+                    if is_titratable(&residue.name) {
+                        unassigned.push(ResidueRef::new(&chain_id, residue));
                     }
+                    continue;
+                };
+                // PROPKA prints 99.99 for a cysteine bonded to another SG. That
+                // row means bonded, not a pKa, and never a rename.
+                if residue.name == "CYS" && row.pka == 99.99 {
+                    continue;
+                }
+                let protonated = self.ph < row.pka;
+                let new_name = match residue.name.as_str() {
+                    "HIS" => {
+                        // pH < pKa => doubly-protonated HIP (+1). Neutral HIS defaults
+                        // to HIE (Nepsilon2-H, the more common neutral tautomer).
+                        // HID-vs-HIE selection needs PROPKA H-bond determinant analysis
+                        // (tracked as a follow-up).
+                        if protonated {
+                            "HIP".to_string()
+                        } else {
+                            "HIE".to_string()
+                        }
+                    }
+                    "ASP" => {
+                        if protonated {
+                            "ASH".to_string() // Protonated aspartic acid
+                        } else {
+                            "ASP".to_string()
+                        }
+                    }
+                    "GLU" => {
+                        if protonated {
+                            "GLH".to_string() // Protonated glutamic acid
+                        } else {
+                            "GLU".to_string()
+                        }
+                    }
+                    "LYS" => {
+                        if protonated {
+                            "LYS".to_string()
+                        } else {
+                            "LYN".to_string() // Neutral lysine
+                        }
+                    }
+                    "CYS" => {
+                        if protonated {
+                            "CYS".to_string()
+                        } else {
+                            "CYM".to_string() // Deprotonated cysteine
+                        }
+                    }
+                    "TYR" => {
+                        if protonated {
+                            "TYR".to_string()
+                        } else {
+                            "TYM".to_string() // Deprotonated tyrosine
+                        }
+                    }
+                    "ARG" => "ARG".to_string(), // Always protonated
+                    other => other.to_string(), // Keep unchanged
+                };
+
+                if new_name != residue.name {
+                    renamed.push((chain_id.clone(), residue.res_id, new_name.clone()));
+                    residue.name = new_name;
                 }
             }
         }
 
-        Ok(renamed)
+        (renamed, unassigned)
     }
 
     /// Assign protonation states using fixed pH-7.4 rules.
@@ -264,6 +286,61 @@ impl<'a> ProtonationStateSanitizer<'a> {
 
         Ok(renamed)
     }
+}
+
+/// Residues whose PROPKA row decides their protonation name.
+fn is_titratable(name: &str) -> bool {
+    matches!(name, "ASP" | "GLU" | "HIS" | "LYS" | "CYS" | "TYR")
+}
+
+/// One ATOM line in PDB fixed columns. A field that does not fit its columns is
+/// an error, since PROPKA would read the shifted columns as other data.
+fn pdb_atom_line(
+    serial: usize,
+    atom: &crate::models::Atom,
+    residue: &Residue,
+    chain: &str,
+    number: i32,
+) -> Result<String, ProtonationStateError> {
+    let fit = |what: &str, value: &str, width: usize| -> Result<(), ProtonationStateError> {
+        if value.len() > width {
+            Err(ProtonationStateError::TempPdb(format!(
+                "{what} '{value}' is wider than {width} columns"
+            )))
+        } else {
+            Ok(())
+        }
+    };
+    if serial > 99_999 {
+        return Err(ProtonationStateError::TempPdb(format!(
+            "atom serial {serial} is above 99999"
+        )));
+    }
+    fit("atom name", &atom.name, 4)?;
+    fit("residue name", &residue.name, 3)?;
+    fit("element", &atom.element, 2)?;
+    let coords: Vec<String> = atom.coords.iter().map(|c| format!("{c:.3}")).collect();
+    for c in &coords {
+        fit("coordinate", c, 8)?;
+    }
+    let occupancy = format!("{:.2}", atom.occupancy);
+    fit("occupancy", &occupancy, 6)?;
+    let b_factor = format!("{:.2}", atom.b_factor);
+    fit("B-factor", &b_factor, 6)?;
+
+    let record = if atom.is_hetatm { "HETATM" } else { "ATOM  " };
+    Ok(format!(
+        "{record:<6}{serial:>5} {name:>4}{alt}{res:<3} {chain}{number:>4}    {x:>8}{y:>8}{z:>8}{occ:>6}{b:>6}          {el:>2}\n",
+        name = atom.name,
+        alt = atom.alt_loc,
+        res = residue.name,
+        x = coords[0],
+        y = coords[1],
+        z = coords[2],
+        occ = occupancy,
+        b = b_factor,
+        el = atom.element,
+    ))
 }
 
 #[cfg(test)]
@@ -378,7 +455,7 @@ mod tests {
             assert!(
                 matches!(
                     sanitizer.run(),
-                    Err(ProtonationStateError::PhNeedsPropka { .. })
+                    Err(ProtonationStateError::NonFinitePh { .. })
                 ),
                 "pH {ph} must not be treated as 7.4"
             );
@@ -468,12 +545,15 @@ mod tests {
             }],
         };
         let mut table: crate::propka_wrap::PkaTable = std::collections::HashMap::new();
-        table.insert(("A".to_string(), 1), 8.0); // pKa 8.0 > pH 7.4 => protonated => HIP
-        table.insert(("A".to_string(), 2), 5.0); // pKa 5.0 < pH 7.4 => neutral  => HIE
+        let row = |pka| crate::propka_wrap::PkaRow {
+            group: "HIS".to_string(),
+            pka,
+        };
+        table.insert(("A".to_string(), 1), row(8.0)); // pKa 8.0 > pH 7.4 => protonated => HIP
+        table.insert(("A".to_string(), 2), row(5.0)); // pKa 5.0 < pH 7.4 => neutral  => HIE
+        let keys = vec![vec![("A".to_string(), 1), ("A".to_string(), 2)]];
         let mut sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
-        let renamed = sanitizer
-            .assign_by_pka(&table)
-            .expect("assign_by_pka failed");
+        let (renamed, _) = sanitizer.assign_by_pka(&table, &keys);
         assert!(
             renamed.iter().any(|r| r.1 == 1 && r.2 == "HIP"),
             "pH<pKa HIS -> HIP"
@@ -482,5 +562,187 @@ mod tests {
             renamed.iter().any(|r| r.1 == 2 && r.2 == "HIE"),
             "pH>pKa HIS -> HIE"
         );
+    }
+
+    /// Crambin with residue 1 renamed to `name`. PROPKA prints no side-chain row
+    /// for residue 1 in the captures, and a pKa row for N+ 1.
+    fn crambin_with_residue1(name: &str) -> Topology {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../proxide-io/tests/data/1CRN.pdb"
+        );
+        let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(path).expect("1CRN");
+        let mut topology = Topology::from_raw_atom_data(&raw);
+        topology.chains[0].residues[0].name = name.to_string();
+        topology
+    }
+
+    fn marker(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sp236_{tag}_{}.marker", std::process::id()))
+    }
+
+    #[test]
+    fn sp236_propka_terminus_does_not_rename_a_side_chain() {
+        // N+ 1 A has pKa 7.77 and pH is 7.4. The old code read it as residue 1's
+        // side-chain pKa and renamed GLU 1 to GLH.
+        let marker = marker("terminus");
+        let mut topology = crambin_with_residue1("GLU");
+        let command = crate::propka_wrap::test_support::replay("1crn_res1_GLU.pka", &marker);
+        ProtonationStateSanitizer::new(&mut topology, 7.4)
+            .with_command(command)
+            .run()
+            .expect("replayed capture");
+        assert_eq!(topology.chains[0].residues[0].name, "GLU");
+    }
+
+    #[test]
+    fn sp236_propka_no_row_lists_the_residue() {
+        for (name, capture) in [
+            ("GLU", "1crn_res1_GLU.pka"),
+            ("ASP", "1crn_res1_ASP.pka"),
+            ("HIS", "1crn_res1_HIS.pka"),
+        ] {
+            let marker = marker(&format!("norow_{name}"));
+            let mut topology = crambin_with_residue1(name);
+            let command = crate::propka_wrap::test_support::replay(capture, &marker);
+            let report = ProtonationStateSanitizer::new(&mut topology, 7.4)
+                .with_command(command)
+                .run()
+                .expect("replayed capture");
+            assert_eq!(
+                topology.chains[0].residues[0].name, name,
+                "{name} keeps its name"
+            );
+            assert_eq!(report.unassigned.len(), 1, "{name} is listed");
+            assert_eq!(report.unassigned[0].chain, "A");
+            assert_eq!(report.unassigned[0].res_id, 1);
+            assert_eq!(report.unassigned[0].name, name);
+        }
+    }
+
+    #[test]
+    fn sp236_propka_no_row_skips_variant_names() {
+        let marker = marker("variant");
+        let mut topology = crambin_with_residue1("HID");
+        let command = crate::propka_wrap::test_support::replay("1crn_res1_HIS.pka", &marker);
+        let report = ProtonationStateSanitizer::new(&mut topology, 7.4)
+            .with_command(command)
+            .run()
+            .expect("replayed capture");
+        assert_eq!(topology.chains[0].residues[0].name, "HID");
+        assert!(report.unassigned.is_empty(), "a variant name is not listed");
+    }
+
+    #[test]
+    fn sp236_propka_identity_uses_the_residue_not_its_number() {
+        // Chain QQ, insertion code B on TYR 29. Its pKa row is printed as
+        // residue 29 of chain A, so the old (chain, number) key found nothing.
+        // At pH 10.2, pKa 10.09 gives TYM and pKa 10.41 keeps TYR.
+        let marker = marker("identity");
+        let mut topology = crambin_with_residue1("GLU");
+        for chain in &mut topology.chains {
+            chain.id = "QQ".to_string();
+        }
+        let tyr29 = topology.chains[0]
+            .residues
+            .iter_mut()
+            .find(|r| r.res_id == 29)
+            .expect("residue 29");
+        tyr29.name = "TYR".to_string();
+        tyr29.insertion_code = 'B';
+        let command = crate::propka_wrap::test_support::replay("1crn_res1_GLU.pka", &marker);
+        ProtonationStateSanitizer::new(&mut topology, 10.2)
+            .with_command(command)
+            .run()
+            .expect("replayed capture");
+        let residues = &topology.chains[0].residues;
+        let tyr29 = residues
+            .iter()
+            .find(|r| r.res_id == 29)
+            .expect("residue 29");
+        assert_eq!(tyr29.name, "TYM");
+        let tyr44 = residues
+            .iter()
+            .find(|r| r.res_id == 44)
+            .expect("residue 44");
+        assert_eq!(tyr44.name, "TYR");
+    }
+
+    #[test]
+    fn sp236_ph_finite_is_checked_before_propka() {
+        for ph in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let marker = marker("ph_finite");
+            let _ = std::fs::remove_file(&marker);
+            let mut topology = crambin_with_residue1("GLU");
+            let command = crate::propka_wrap::test_support::replay("1crn_res1_GLU.pka", &marker);
+            let result = ProtonationStateSanitizer::new(&mut topology, ph)
+                .with_command(command)
+                .run();
+            assert!(
+                matches!(result, Err(ProtonationStateError::NonFinitePh { .. })),
+                "pH {ph}: got {result:?}"
+            );
+            assert!(!marker.exists(), "PROPKA was run for pH {ph}");
+            assert_eq!(topology.chains[0].residues[0].name, "GLU");
+        }
+    }
+
+    #[test]
+    fn sp236_propka_no_row_keeps_a_bonded_cysteine_unlisted() {
+        // PROPKA prints 99.99 for a bonded cysteine. CYS 3 has that row in the
+        // capture: it keeps its name and is not listed.
+        let marker = marker("bonded_cys");
+        let mut topology = crambin_with_residue1("GLU");
+        let command = crate::propka_wrap::test_support::replay("1crn_res1_GLU.pka", &marker);
+        let report = ProtonationStateSanitizer::new(&mut topology, 7.4)
+            .with_command(command)
+            .run()
+            .expect("replayed capture");
+        let cys3 = topology.chains[0]
+            .residues
+            .iter()
+            .find(|r| r.res_id == 3)
+            .expect("residue 3");
+        assert_eq!(cys3.name, "CYS");
+        assert!(report.unassigned.iter().all(|r| r.res_id != 3));
+    }
+
+    #[test]
+    fn sp236_propka_identity_numbers_are_unique() {
+        // Two chains, one with a two-letter id. Every residue gets its own key.
+        let mut topology = crambin_with_residue1("GLU");
+        let mut second = topology.chains[0].clone();
+        second.id = "QQ".to_string();
+        let tail = second.residues.split_off(23);
+        topology.chains[0].residues.truncate(23);
+        second.residues = tail;
+        topology.chains.push(second);
+        let sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
+        let structure = sanitizer.temp_structure().expect("fits the columns");
+        let mut keys: Vec<(String, i32)> = structure.keys.concat();
+        let total = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), total, "every residue has its own key");
+        assert_eq!(total, 46);
+        let numbers: Vec<i32> = structure
+            .pdb
+            .lines()
+            .filter(|l| l.starts_with("ATOM"))
+            .map(|l| l[22..26].trim().parse().unwrap())
+            .collect();
+        assert!(numbers.iter().all(|n| *n >= 1 && *n <= 9999));
+    }
+
+    #[test]
+    fn sp236_propka_identity_overflow_is_an_error() {
+        let mut topology = crambin_with_residue1("GLU");
+        let template = topology.chains[0].residues[0].clone();
+        topology.chains[0].residues = vec![template; 10_000];
+        let sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
+        assert!(matches!(
+            sanitizer.temp_structure(),
+            Err(ProtonationStateError::TempPdb(_))
+        ));
     }
 }
