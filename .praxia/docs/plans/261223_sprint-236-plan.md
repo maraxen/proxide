@@ -48,6 +48,11 @@ A public function `resolve_force_field_path(name)` in `loader.py` does the looku
 
 FR-9 to FR-12 are PR 2a and touch only `loader.py`, the package's `__init__.py` (to export the new function), `tests/assets/test_forcefields.py` and `CHANGELOG.md`. FR-22 is PR 2c and touches only `loader.py`, the tests and `CHANGELOG.md`. The rest are PR 2b.
 
+### Track 2b: OpenMM export (debts 4428 and 4429, one PR, main only)
+
+- FR-23: `Protein.to_openmm_system()` exports the energy proxide parameterized. For a parameterized `Protein`, each term (bonds, angles, torsions with impropers, nonbonded, CMAP) has the energy that OpenMM's `ForceField.createSystem` gives for the same file and coordinates. 1-2 and 1-3 pairs are excluded. 1-4 pairs come only from `pairs_14` and `exception_14_params`, which are already scaled, so passing `coulomb14scale` or `lj14scale` for such a `Protein` raises. It raises when the `Protein` has no force-field parameters, when `unparameterized_atoms` is not empty, and when it holds a term the export cannot write, such as Urey-Bradley terms or virtual sites. The error names the term. Implicit solvent is not exported, and the docstring says so.
+- FR-24: `AtomicSystem.to_openmm_system()` uses angles and phases as radians, which is the unit proxide stores. A pair gets one exception: 1-2 and 1-3 pairs win over 1-4, and a pair reached by two torsions counts once. If only some of charges, sigmas and epsilons are present it raises; if none is, the system has no `NonbondedForce`. It never fills in 0.0 or 0.3 nm. An unknown keyword raises. With box vectors the method is `CutoffPeriodic` and the box is set on the system. Without a box it is `NoCutoff`, or `CutoffNonPeriodic` when `nonbonded_cutoff` is given.
+
 ### Track 3: release 0.3.1 (backlog 7406, after PR 2a and PR 2c merge)
 
 - FR-15: Branch `release/0.3.1`, cut from tag `v0.3.0`, contains the loader changes and tests of PR 2a and PR 2c, a CHANGELOG entry, and version changes only. The entry names the force fields that loaded the wrong file, the bare names that now raise, the ff19SB correction, and the add-on and CHARMM files that now raise. Versions are `0.3.1` in `pyproject.toml` and `0.3.1-alpha.1` in Cargo, with every path-dependency pin and both lock files moved to match.
@@ -97,6 +102,8 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 - [FR-14] `uv run pytest tests/assets/test_force_field_docs.py`
 - [FR-22] `uv run pytest tests/assets/test_forcefields.py -k no_invented_lennard_jones`
 - [FR-19] `uv run pytest tests/ -k readme_force_field_example`
+- [FR-23] `uv run pytest tests/validation/test_openmm_export_parity.py -k protein_export`
+- [FR-24] `uv run pytest tests/validation/test_openmm_export_parity.py -k atomic_export`
 - [FR-15] `git diff --exit-code --name-only v0.3.0 release/0.3.1 -- . ":(exclude)src/proxide/physics/force_fields/loader.py" ":(exclude)src/proxide/physics/force_fields/__init__.py" ":(exclude)tests/assets/test_forcefields.py" ":(exclude)CHANGELOG.md" ":(exclude)pyproject.toml" ":(exclude)uv.lock" ":(exclude)Cargo.toml" ":(exclude)Cargo.lock" ":(exclude)crates/proxide-rotlib-mosaist/Cargo.toml" ":(exclude)crates/proxide-wasm/Cargo.toml"`
 - [FR-15] `uv run python scripts/check_versions.py`
 - [FR-16] `git ls-remote --exit-code --tags origin v0.3.1`
@@ -116,6 +123,8 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 - FR-14's docs test checks that `CHANGELOG.md` names the four `ConFindError` variants and lacks the old sentence, and that no file the assets README or `sync_forcefields.py` calls recommended or complete raises when loaded.
 - FR-22 compares every ff19SB atom with the value the XML gives for its type or class, read by the test itself. ff14SB, which is correct today, is the control. `amber/phosaa10.xml`, both `GLYCAM_06j-1.xml` copies and `charmm/charmm36_cgenff.xml` must each raise and name atoms.
 - FR-17 also needs a converged adversarial review.
+- FR-23 compares energies term by term with OpenMM on 1UBQ with hydrogens, for ff14SB and for ff19SB, which has CMAP. The reference is built from the XML by OpenMM, not from proxide's arrays. The tolerance is 0.01 kJ/mol plus 1e-5 of the term. Each refusal has its own test.
+- FR-24 is tested on the same structure through `AtomicSystem`, which has a ring where one pair is both 1-3 and 1-4 or is reached twice, and on small systems with an angle of 1.8242 rad.
 - The PROPKA wrapper takes the command to run as an argument inside the crate. Tests pass a stand-in script and never change `PATH`, so the existing tests of the no-PROPKA fallback keep working.
 - The stand-in writes its `.pka` file to its working directory, as real PROPKA does, on success and on failure. It replays output captured from PROPKA 3.5.1 on 1CRN with residue 1 mutated to GLU, ASP and HIS. The captured files are committed as fixtures with the command that made them.
 - FR-5 uses 1CRN prepared with hydrogens, then ARG10ALA. No bond is longer than 2.2 A, and every residue has all the hydrogens its template names. The unmutated structure is the control. A second case renames a neighbour of the mutation to TYM: its old hydrogens are gone and `is_complete()` is false.
@@ -137,6 +146,9 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 | A9 | The clean-room rules in the v3 spec are enough for a fresh session. | yes | verified | adversarial round 1 found order, roles and preconditions consistent |
 | A10 | Renumbering residues and changing the chain letter does not change PROPKA's pKa values. | yes | verified | three numberings of 1CRN gave equal tables; giving two residues one number changed ASP43 from 3.73 to 3.57 |
 | A12 | Seven shipped files that main still accepts load with default-filled Lennard-Jones values in Python. | yes | verified | 73 files loaded with proxide 0.3.0; ff19SB has 84 such atoms, all with real values by class |
+| A13 | proxide's arrays hold the right nonbonded values, so only the export is wrong. | yes | verified | throwaway probe on 1UBQ, 2026-12-23: a force built from `charges`, `sigmas`, `epsilons`, `pairs_14` and `exception_14_params` gives -10799.513 kJ/mol, OpenMM -10799.514 (ff14SB); equal to 0.001 for ff19SB |
+| A14 | Today `Protein.to_openmm_system()` gives one force with zero energy, and `AtomicSystem.to_openmm_system()` raises on 1UBQ because a pair gets two exceptions. | yes | verified | same probe |
+| A15 | The bond, angle, torsion, improper and CMAP arrays give OpenMM's energies once units are right. | yes | unverified | FR-23 tests it; if it fails, the implementer stops and reports |
 | A11 | The loader change applies to `v0.3.0` without other commits from main. | yes | verified | A5; `resolve_force_field_path` is new and self-contained |
 
 ## Order and gates
@@ -147,7 +159,8 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 4. PR 2b and PR 2c wait for PR 2a. PR 2c edits the same files, and FR-19 uses the new function.
 5. Each PR gets a review that runs the tests, then CI, then the owner's merge decision.
 6. The Track 4 spec goes through an adversarial review and then to the owner as a page.
-7. Track 5 starts when the owner opens the operator session. It shares no files with the other tracks.
+7. Track 2b starts now. It touches `projector.py`, `atomic_system.py`, `containers.py`, their tests and `CHANGELOG.md`, and does not go into 0.3.1.
+8. Track 5 starts when the owner opens the operator session. It shares no files with the other tracks.
 
 Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 and the Track 4 spec.
 
@@ -161,6 +174,7 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 
 - FR-10 and FR-11 make some calls raise that used to return a file, in a patch release. The file they returned for a bare name depended on directory order. The owner accepted this on 2026-12-23.
 - FR-22 makes add-on files raise that load today with invented values: `phosaa10`, the GLYCAM files and `charmm36_cgenff`. They hold atoms with no entry by type or class, so they cannot be used alone. The owner put FR-22 in 0.3.1 on 2026-12-23.
+- FR-23 and FR-24 make some export calls raise that used to return a system with zero or wrong energy.
 - FR-2 makes more structures report incomplete when PROPKA is installed.
 - The CHARMM spec may find that Python has no place to carry NBFIX or Urey-Bradley terms, which would make the next sprint larger.
 
@@ -173,3 +187,4 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 - 2026-12-23, round 4 (convergence check of the round 3 changes, same surface): ACCEPT, no objections. The reviewers read the code and ran no tests.
 - 2026-12-23, owner rulings: FR-22 goes into 0.3.1; ambiguous bare names raise in 0.3.1; tracks 1, 2 and 4 start.
 - 2026-12-23, from the PR review: on the 0.3.0 parser, FR-22 alone would load CHARMM files with zero Lennard-Jones energy. FR-22 now includes a guard, and `__init__.py` joins the FR-15 list.
+- 2026-12-23, owner rulings: merge PR 127 (done); add debts 4428 and 4429 to this sprint, main only. FR-23 and FR-24 added from a probe, which showed both defects are larger than the debts say.
