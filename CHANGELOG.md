@@ -33,6 +33,9 @@ they exist only in source builds that opt in.
   - A document that yields no supported parameters or templates raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
 - A force-field file with a `<LennardJonesForce>` block now raises. proxide does not read that block, so these files loaded with zero Lennard-Jones epsilon on every atom. 24 shipped files are affected: the CHARMM36 protein, full and water/ion files and `charmm_polar_2019.xml` and `charmm_polar_2023.xml`.
 - Rust: `ParseError` has three new variants, `UnsupportedInclude`, `EmptyForceField` and `UnsupportedLennardJonesForce`.
+- **Changed (behaviour)**: impropers in parameterized systems match OpenMM's `PeriodicTorsionGenerator` for the same force-field file (FR-25, debt 4378). Before, `parse_structure` missed most backbone carbonyl impropers that OpenMM creates, because the outer atoms were matched greedily, and it stored the centre at index 1 where OpenMM uses index 2. Each quad now also follows OpenMM's `ordering`. Energies and forces change for every structure parameterized with one of the 45 shipped files that declare impropers in `<PeriodicTorsionForce>` and load today: 37 with `ordering="amber"` and 8 with none (`default`). Only `parse_structure` with `parameterize_md` is affected; the topology-only output is unchanged.
+  - A `<PeriodicTorsionForce ordering=...>` value other than `default`, `amber` or no attribute raises `ParseError::UnsupportedImproperOrdering`, which names the value. No shipped file uses another value.
+  - Rust: `ImproperTorsionParam` has a new field `ordering: ImproperOrdering`. Code that builds the struct must set it.
 
 ### Changed
 - **Changed (behaviour)**: `proxide_fixer` backbone and geometry gates now run inside `SystemPrep::run()`. `SystemPrep::new` requires `&CharmmIdeals`.

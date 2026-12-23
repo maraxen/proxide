@@ -35,6 +35,12 @@ pub enum ParseError {
     NotImplemented(String),
 
     #[error(
+        "<PeriodicTorsionForce ordering=\"{0}\"> is not supported: only \"default\" (or no \
+         attribute) and \"amber\" are implemented"
+    )]
+    UnsupportedImproperOrdering(String),
+
+    #[error(
         "<Include> is not supported: the force field includes [{}], which would not be loaded",
         .0.join(", ")
     )]
@@ -155,7 +161,10 @@ fn parse_sections(document: &[u8], name: String) -> Result<ForceField, ParseErro
                 b"Residues" => parse_residues(&mut xml_reader, &mut ff)?,
                 b"HarmonicBondForce" => parse_harmonic_bonds(&mut xml_reader, &mut ff)?,
                 b"HarmonicAngleForce" => parse_harmonic_angles(&mut xml_reader, &mut ff)?,
-                b"PeriodicTorsionForce" => parse_periodic_torsions(&mut xml_reader, &mut ff)?,
+                b"PeriodicTorsionForce" => {
+                    let ordering = improper_ordering_attr(e)?;
+                    parse_periodic_torsions(&mut xml_reader, &mut ff, ordering)?
+                }
                 b"NonbondedForce" => parse_nonbonded(&mut xml_reader, &mut ff, e)?,
                 b"GBSAOBCForce" => parse_gbsa_obc(&mut xml_reader, &mut ff)?,
                 b"CMAPTorsionForce" => parse_cmap(&mut xml_reader, &mut ff)?,
@@ -503,10 +512,23 @@ fn parse_harmonic_angles<R: std::io::BufRead>(
     Ok(())
 }
 
+/// Read the `ordering` attribute of a `<PeriodicTorsionForce>` start tag.
+///
+/// OpenMM applies this attribute to every `<Improper>` in the element. Any value other than
+/// `default` or `amber` is an error that names the value; it is never read as a default.
+fn improper_ordering_attr(e: &BytesStart) -> Result<ImproperOrdering, ParseError> {
+    match get_attr_opt(e, b"ordering").as_deref() {
+        None | Some("default") => Ok(ImproperOrdering::Default),
+        Some("amber") => Ok(ImproperOrdering::Amber),
+        Some(other) => Err(ParseError::UnsupportedImproperOrdering(other.to_string())),
+    }
+}
+
 /// Parse <PeriodicTorsionForce> section
 fn parse_periodic_torsions<R: std::io::BufRead>(
     reader: &mut Reader<R>,
     ff: &mut ForceField,
+    improper_ordering: ImproperOrdering,
 ) -> Result<(), ParseError> {
     let mut buf = Vec::new();
 
@@ -531,6 +553,7 @@ fn parse_periodic_torsions<R: std::io::BufRead>(
                         class3: torsion.2,
                         class4: torsion.3,
                         terms: torsion.4,
+                        ordering: improper_ordering,
                     });
                 }
                 _ => {}
