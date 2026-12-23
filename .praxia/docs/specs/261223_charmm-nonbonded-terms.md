@@ -25,7 +25,8 @@ A file is **CHARMM-format** when it has a top-level `<LennardJonesForce>`, or wh
 - Passing more than one force-field file at a time. `<Include>` is the only merge.
 - Cutoff, PME, switching, dispersion correction, constraints and rigid water. These are simulation settings, not force-field terms.
 - Implicit solvent for CHARMM.
-- Certifying nucleic acids, lipids, carbohydrates or D-amino acids. The large files hold them and the same rules apply, but no test compares them.
+- Certifying nucleic acids, lipids or carbohydrates. The large files hold them and the same rules apply, but no test compares them.
+- D-amino acids. No shipped CHARMM file has a template for one (FR-11).
 - Changing how Amber files are matched or parameterized.
 
 ## Functional requirements
@@ -57,7 +58,25 @@ Refusal rules, checked in this order on the parsed document, before anything is 
 1. Any file with `<DrudeForce>` is refused. This also refuses `openmm_bundled/swm4ndp.xml`, which loads today with its Drude term dropped (decision 6).
 2. A CHARMM-format file with a `<VirtualSite>` is refused. Amber files with virtual sites are unchanged.
 3. A file with `<Patches>` that is not CHARMM-format is refused. `charmm36_cgenff.xml` is the only such shipped file.
-4. In a CHARMM-format file, a root child, section child or attribute that changes energy and is not handled by this spec is refused. The root allow list is `Info`, `AtomTypes`, `Residues`, `Patches`, `Include`, `HarmonicBondForce`, `HarmonicAngleForce`, `AmoebaUreyBradleyForce`, `PeriodicTorsionForce`, `CustomTorsionForce`, `CMAPTorsionForce`, `NonbondedForce`, `LennardJonesForce`, `Script`, `InitializationScript`. A number that does not parse is an error, not a skipped entry.
+4. In a CHARMM-format file, any element or attribute outside the table below is refused. The contents of `<Info>` are ignored. A number that does not parse is an error, not a skipped entry.
+
+| Element | Attributes | Child elements |
+|---|---|---|
+| `AtomTypes` / `Type` | `name`, `class`, `element`, `mass` | |
+| `Residues` / `Residue` | `name`, `override` | `Atom`(`name`, `type`, `charge`), `Bond`(`atomName1`, `atomName2`), `ExternalBond`(`atomName`), `AllowPatch`(`name`) |
+| `Patches` / `Patch` | `name`, `residues` | `AddAtom` and `ChangeAtom`(`name`, `type`, `charge`), `RemoveAtom`(`name`), `AddBond` and `RemoveBond`(`atomName1`, `atomName2`), `AddExternalBond` and `RemoveExternalBond`(`atomName`), `ApplyToResidue`(`name`) |
+| `HarmonicBondForce` / `Bond` | `type1-2`, `class1-2`, `length`, `k` | |
+| `HarmonicAngleForce` / `Angle` | `type1-3`, `class1-3`, `angle`, `k` | |
+| `AmoebaUreyBradleyForce` / `UreyBradley` | `type1-3`, `class1-3`, `d`, `k` | |
+| `PeriodicTorsionForce` / `Proper`, `Improper` | `ordering`, `type1-4`, `class1-4`, `periodicityN`, `phaseN`, `kN` | |
+| `CustomTorsionForce` | `energy`, `ordering` | `PerTorsionParameter`(`name`), `Improper`(`type1-4`, `class1-4`, `k`, `theta0`) |
+| `CMAPTorsionForce` | | `Map`, `Torsion`(`map`, `type1-5`, `class1-5`) |
+| `NonbondedForce` | `coulomb14scale`, `lj14scale`, `useDispersionCorrection` | `UseAttributeFromResidue`(`name`), `Atom`(`type`, `class`, `sigma`, `epsilon`) |
+| `LennardJonesForce` | `lj14scale`, `useDispersionCorrection` | `Atom`(`type`, `class`, `sigma`, `epsilon`, `sigma14`, `epsilon14`), `NBFixPair`(`type1-2`, `class1-2`, `sigma`, `epsilon`) |
+| `Include` | `file` | |
+| `Script`, `InitializationScript` | | |
+
+`useDispersionCorrection` is accepted and ignored: it is a simulation setting (Non-goals). `override` and `AddExternalBond` follow OpenMM and are listed although the loading files do not use them.
 5. `<Script>` and `<InitializationScript>` are never executed. Each is accepted only when the SHA-256 of its text is in a checked-in list. The two `Script` hashes are `64705293d089a2562354df112d99825212eeafc3a2a94b090ebbae13677d13ec` (protein) and `dc73c8d12f0f488019b7f1930aa7c19349fa3d971cead0ad6b878848af68b771` (nowaters and 2024). The `InitializationScript` texts are the version checks, with two distinct hashes (prefixes `d38f234ece4e` and `dc31474e2889`). Any other text is refused.
 
 - FR-2: `<Include>` is resolved for CHARMM-format files.
@@ -88,7 +107,7 @@ Entries apply in document order to every type their selector names, and a later 
 
 - FR-8: Urey-Bradley terms are read from `<AmoebaUreyBradleyForce>`.
 
-A definition matches an angle `i-j-k` in either direction, and the term acts between `i` and `k` (`amoebaforces.py:1394-1422`). The file value gives `E = k (r - d)^2`; OpenMM adds a harmonic bond with `2k`. proxide stores `k_stored = 2k`, so the convention is `E = k_stored/2 (r - d)^2`, the same as `bond_params`. The harmonic bond energy and the Urey-Bradley energy stay in separate arrays.
+The first definition that matches an angle `i-j-k` in either direction is used (`amoebaforces.py:196-198`), and the term acts between `i` and `k` (`amoebaforces.py:1394-1422`). The file value gives `E = k (r - d)^2`; OpenMM adds a harmonic bond with `2k`. proxide stores `k_stored = 2k`, so the convention is `E = k_stored/2 (r - d)^2`, the same as `bond_params`. The harmonic bond energy and the Urey-Bradley energy stay in separate arrays.
 
 - FR-9: CMAP terms are matched over every chain of five bonded atoms.
 
@@ -96,11 +115,11 @@ Five atoms match a definition forwards or backwards, specific before wildcard, a
 
 - FR-10: Impropers are read from all three places, with their own energy forms and atom orders.
 
-(a) `<PeriodicTorsionForce><Improper>`: periodic, matched with `ordering="default"` as in `_matchImproper` (`forcefield.py:2065`).
+(a) `<PeriodicTorsionForce><Improper>`: periodic, matched by `_matchImproper` (`forcefield.py:2065`) with the element's `ordering` attribute, else OpenMM's default for this force, `default`. No shipped CHARMM file sets `ordering`.
 
-(b) `<CustomTorsionForce>`: accepted only with energy `k*(theta-theta0)^2` and per-torsion parameters `k`, `theta0`; any other expression is refused. Matched with `ordering="charmm"` (`forcefield.py:3087`).
+(b) `<CustomTorsionForce>`: accepted only with energy `k*(theta-theta0)^2` and per-torsion parameters `k`, `theta0`; any other expression is refused. Matched with the element's `ordering` attribute, else OpenMM's default for this force, `charmm` (`forcefield.py:3087`).
 
-(c) `<Script>`: the dict literals are read by a literal-only parser (strings, numbers, tuples, dicts, `None`). The script's algorithm is reproduced in Rust: residue and patch names come from the matched template name; improper lists are ordered by `residue_order` and `patch_order`; `delete_impropers` is applied; atoms are found by template atom name at residue offsets -1, 0 and +1; an improper is skipped when an atom is missing or neither end atom is bonded to the other three; the lookup by class tries no wildcard first, then each combination of `None` wildcards in increasing number; exactly one of the periodic and harmonic tables must match, else an error. Periodic matches join the periodic impropers. Harmonic matches use `E = k * min(dθ, 2π - dθ)^2`, `dθ = |θ - θ0|`.
+(c) `<Script>`: the dict literals are read by a literal-only parser (strings, numbers, tuples, dicts, `None`). The script's algorithm is reproduced in Rust: residue and patch names come from the matched template name; improper lists are ordered by `residue_order` and `patch_order`; `delete_impropers` is applied; atoms are found by template atom name at residue offsets -1, 0 and +1; an improper is skipped when an atom is missing or neither end atom is bonded to the other three; the lookup by class tries no wildcard first, then `None` wildcards in increasing number, in `itertools.combinations` order within one number, with no reversed lookup; exactly one of the periodic and harmonic tables must match, else an error. Periodic matches join the periodic impropers. Harmonic matches use `E = k * min(dθ, 2π - dθ)^2`, `dθ = |θ - θ0|`.
 
 Harmonic impropers are stored as `[theta0, k]` with `E = k * wrap(θ - θ0)^2`. For (b), OpenMM does not wrap. The two forms differ only when `θ0 = π`, which is 2 of 188 entries in `openmm_bundled/charmm36.xml` (decision 5). The existing `lookup_improper` is not used for CHARMM; its centre-atom position differs from OpenMM's (recorded in the comment above the function in `md_params.rs`).
 
@@ -109,6 +128,8 @@ Harmonic impropers are stored as `[theta0, k]` with `E = k * wrap(θ - θ0)^2`. 
 - FR-11: Residue templates are matched by element and bond graph, with patches applied.
 
 `<Patches>` are read, not refused. The protein files have no `NALA`-style terminal templates, so without patches no chain end can be parameterized. Matching follows OpenMM: a residue matches a template when elements, internal bonds and external bond count agree. Single-residue patch combinations allowed by `AllowPatch` or `ApplyToResidue` are generated, then multi-residue patches such as `DISU` (`forcefield.py:845`, `1615`, `1752`). Patched templates are generated only for element compositions present in the input. When several templates match, they must give identical parameters to every atom, else the error lists them (`forcefield.py:1009-1060`). Among symmetry-equivalent atoms the assignment must be the one OpenMM makes, because Script impropers refer to atoms by template name.
+
+On the shipped files an L residue has one match: a throwaway probe assigned every residue of 1CRN and 1UBQ to the L template (cysteines in disulfides through the `DISU` patch). No shipped CHARMM file has a D-amino-acid template; the residue names that start with `D` are lipids and small molecules. Graph matching also ignores chirality, so a D residue would get the L template and the L CMAP, as in OpenMM. proxide raises when an input residue name is the component code of a D-amino acid (decision 8).
 
 Intra-residue bonds are the matched template's. Bonds between residues, including disulfides, come from the inferred topology. A wrong inferred bond makes a residue fail to match, which is an error.
 
@@ -150,13 +171,14 @@ Unit conversions happen once, at the `py_parsers.rs` boundary, with the `proxide
 Inside the repository:
 
 - `Protein.to_openmm_system`, and any other conversion from a `Protein` to an `AtomicSystem`, raises when `required_terms` is not empty. `AtomicSystem` has no field for these terms, so the check is made before the conversion.
+- `_convert_rust_dict_to_system` in `io/parsing/backend.py` builds an `AtomicSystem` from a parse result and has no caller in `src/`. Task 4 deletes it, or makes it raise if a caller is found.
 - The Lennard-Jones features in `physics/features.py` raise when `nbfix` is required.
 - The chain filter in `io/parsing/backend.py` slices `lj_type_index`, keeps the NBFIX table and `required_terms`, and sets the bonded term arrays to `None`, as it does for bonds.
 - The padding and slicing transforms in `ops/transforms.py` raise when `required_terms` is not empty.
 
 - FR-15: Rust consumers that cannot carry the terms refuse a CHARMM force field.
 
-`proxide_fixer` `check_force_field` returns `UnsupportedForceField` naming the term kinds, so `SystemPrep` and `PreparedSystem::to_atomic_system()` never see them. `load_force_field()` in `loader.py` raises and tells the caller to use `parse_structure`. `proxide-gaff` refuses a CHARMM `ForceField` passed to it. `parse_bonded_geometry_only_xml` keeps working on `charmm36_protein.xml`, which `proxide-rotlib` uses. The Rust `_proxider.load_forcefield` binding returns every raw section, so no section is absent from `ForceFieldData`; its `nonbonded_params` carry the Lennard-Jones values, never the placeholders.
+`proxide_fixer` `check_force_field` returns `UnsupportedForceField` naming the term kinds, so `SystemPrep` and `PreparedSystem::to_atomic_system()` never see them. This spec therefore does not carry CMAP in `proxide_fixer`: debt 4369 stays open. Lifting the refusal needs `PreparedSystem` fields for the LJ type index, the NBFIX table, Urey-Bradley terms, CMAP torsions and grids, harmonic impropers and `required_terms`. `load_force_field()` in `loader.py` raises and tells the caller to use `parse_structure`. `proxide-gaff` refuses a CHARMM `ForceField` passed to it. `parse_bonded_geometry_only_xml` keeps working on `charmm36_protein.xml`, which `proxide-rotlib` uses. The Rust `_proxider.load_forcefield` binding returns every raw section, so no section is absent from `ForceFieldData`; its `nonbonded_params` carry the Lennard-Jones values, never the placeholders.
 
 No intermediate state on `main` may load a CHARMM file whose terms are not all applied. The public parser keeps raising for CHARMM until the last task.
 
@@ -174,7 +196,7 @@ Fixtures are committed PDB files with explicit hydrogens, written once by a comm
 | S2 | 1UBQ, three copies with His as HSD, HSE, HSP | same three | the His forms, Lys, Met, both acid groups |
 | S3 | 5awl with TIP3 water, sodium and chloride | `charmm/charmm36.xml` | `<Include>`, water and ions, water-file NBFIX |
 
-The S3 generator rejects a fixture with two non-bonded atoms closer than 0.2 nm, and requires a sodium within 0.35 nm of a carboxylate oxygen.
+The S3 generator computes, with the reference system, the Lennard-Jones energy of every non-excluded pair and rejects a fixture in which any pair exceeds 50 kJ/mol. A distance floor cannot be used, because hydrogen pairs sit closer than 0.2 nm in correct structures. The generator also computes the reference Lennard-Jones energy with and without the water-file NBFIX rows and rejects a fixture whose shift is 0.1 kJ/mol or less. A throwaway probe measured -0.082 kJ/mol for two sodium ions 0.3 nm from carboxylate oxygens, on a fixture that also had clashes, so the ions must be placed closer or added. If no clash-free placement passes 0.1, the system is redesigned before the sidecar is committed.
 
 The reference side is `ForceField(file).createSystem(..., nonbondedMethod=NoCutoff, constraints=None, rigidWater=False, removeCMMotion=False)` on the Reference platform. The proxide side builds one OpenMM force per term from the `Protein` arrays, converting back with the FR-13 constants, and uses the same settings.
 
@@ -188,7 +210,7 @@ Urey-Bradley and bonds share `HarmonicBondForce` in OpenMM. The script splits th
 
 The tolerance is fixed here. Both sides run in double precision on the Reference platform, so the expected difference is the float32 storage of proxide's parameters and coordinates. A throwaway probe on S1 with OpenMM on both sides (unrecorded, not evidence for any claim) rounded all parameters, then all coordinates, to float32 and moved each term by less than `0.001 kJ/mol`. `0.01` leaves about a factor of ten for the larger systems and the unit round trip, and is several hundred times smaller than the smallest dropped-term effect the probe saw on S1 (NBFIX, 4.5 kJ/mol).
 
-Controls, each of which must fail check 3 for the run to pass. The script removes one term from the proxide-built system and records the energy shift:
+Controls, each of which must fail check 3 for the run to pass. The script removes one term from the proxide-built system and records the energy shift. The S1 controls run with `charmm36_protein.xml`, and the S3 control with `charmm/charmm36.xml`:
 
 | Control | System | Probe shift, kJ/mol (unrecorded) |
 |---|---|---|
@@ -197,7 +219,7 @@ Controls, each of which must fail check 3 for the run to pass. The script remove
 | Urey-Bradley left out | S1 | -33 |
 | CMAP left out | S1 | -45 |
 | harmonic impropers left out | S1 | -17.5 |
-| water-file NBFIX left out | S3 | not measured; must exceed 0.1 |
+| water-file NBFIX left out | S3 | -0.082 on a clashing fixture; the generator requires more than 0.1 |
 
 Outcomes: `pass` needs checks 1 to 3 on every system and force field and all six controls failing. Any other result is `fail`. A control that does not fail makes the run invalid. No system exercises a periodic improper (the script's periodic table is for non-protein classes), and no claim covers it.
 
@@ -245,9 +267,10 @@ The FR-16 command is judged by the run record: `outcome` is `pass` and its paths
 | A10 | `prolix` uses `0.5*k*(r-d)^2` for Urey-Bradley with rows `[d, k]` | yes | verified | read: prolix src/prolix/physics/bonded.py `make_bond_energy_fn`, system.py:151-156 |
 | A11 | `prolix` reads the CMAP grid with the same axis order as FR-9 | yes | unverified | not read; the grid is passed through unchanged, as for ff19SB today |
 | A12 | proxide's inferred bonds are right for the three fixtures | yes | unverified | FR-16 check 1 tests it |
-| A13 | Every bond, angle and proper torsion of the three fixtures has a definition, so strict mode does not raise | yes | unverified | OpenMM skips an undefined one without an error, so A1 does not show this; task 3 tests it |
+| A13 | Every bond, angle and proper torsion of 1CRN and 1UBQ has a definition in `charmm36_protein.xml` and `openmm_bundled/charmm36.xml`, so strict mode does not raise | yes | verified | throwaway probe on 261223 listing undefined terms against OpenMM's generators: 0 of 652 bonds, 1183 angles, 1747 propers (1CRN); 0 of 1237, 2257, 3293 (1UBQ) |
+| A18 | The same holds for `charmm36_2024.xml` and for S3 | yes | unverified | not probed; task 3 tests it |
 | A14 | OpenMM's assignment among symmetry-equivalent atoms can be reproduced from `compiled.pyx` | yes | unverified | the source was not read; task 2 reads it and tests Asp, Arg, Asn impropers |
-| A15 | OpenMM's Urey-Bradley and bond lookups take the first matching row | no | unverified | `_findMatchingParams` was not read; shipped files have no duplicate proper keys, bond and UB duplicates were not checked |
+| A15 | OpenMM's Urey-Bradley and bond lookups take the first matching row | no | verified | read: openmm amoebaforces.py:196-199; forcefield.py `HarmonicBondGenerator.createForce` stops at the first match |
 | A16 | The 2024 file can be matched in seconds by generating only needed patched templates | no | unverified | OpenMM took about 139 s on this box (unrecorded); task 2 profiles it |
 | A17 | `charmm/charmm36.xml` loads in OpenMM with both includes | yes | unverified | A5 only; the fixture generator for S3 tests it |
 
@@ -330,3 +353,4 @@ Files: `scripts/validation/charmm_openmm_energy_parity.py` and its `.bth.toml`, 
 5. **Harmonic impropers with θ0 = π (FR-10).** Recommendation: wrap the angle difference in all cases. The alternative copies OpenMM's unwrapped `<CustomTorsionForce>`, which gives a large energy for a near-planar angle just past -π. It affects 2 of 188 entries of one file. Both use type `CAP`, which in that file appears only in pyridine-like residues such as `PYR1` and `3CAP`, in no amino acid and in no patch.
 6. **Refuse `swm4ndp.xml` (FR-1 rule 1).** Recommendation: yes. It loads today with its Drude term dropped. It is not a CHARMM file, so this is a visible change outside CHARMM.
 7. **Uncertified molecule classes.** Nucleic acids, lipids and carbohydrates in the large files follow the same rules but no run compares them. Recommendation: allow them and say so in the docs; the alternative is a residue allow list that must be kept by hand.
+8. **D-amino acids with CHARMM.** Recommendation: refuse by residue name. Graph matching cannot see chirality, and the L CMAP on a D residue is wrong. Coordinates named as L but D in shape are not detected. Supporting D residues needs mirrored CMAP grids and a validation of its own.
