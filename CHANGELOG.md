@@ -20,6 +20,8 @@ they exist only in source builds that opt in.
 ### Changed
 - **Changed (behaviour)**: `proxide_fixer` backbone and geometry gates now run inside `SystemPrep::run()`. `SystemPrep::new` requires `&CharmmIdeals`.
 - **Changed (behaviour)**: a requested step that cannot run is now an error instead of a warning: mutations without a rotamer library; a mutated residue left without its side chain; `model_loops` without `seqres` or with more than one loop; a sanitizer flag whose feature is not compiled in; `build_solvation_box`; and a force field with CMAP torsions or GBSA entries.
+- **Changed (behaviour)**: `ProtonationStateSanitizer` and `SystemPrep` return `ProtonationStateError::PhNeedsPropka` when PROPKA3 is not installed and the requested `ph` is not 7.4. The rule-based fallback only implements pH 7.4; before, any `ph` passed and produced the same names. `SystemPrepReport` now records `used_propka` (`None` if the step did not run) and `protonation_renames`.
+- **Changed (behaviour)**: `proxide_fixer::mutate::Mutator::apply` no longer renames every unpaired CYM, CYH or CYX in the structure to CYS. It renames to CYX any pair it finds by SG-SG distance, and resets to CYS only a CYX whose disulfide partner was the mutated residue and which is no longer bonded. Every cysteine rename is listed in the new `MutationReport::cysteine_renames`.
 - **Changed (behaviour)**: input that carries terminal caps (ACE, NME, NHE, NH2) is an error, as is a structure with no protein residue or with a missing backbone atom.
 - **Changed (behaviour)**: a chain break is an error under the default config, because capping a break is not supported yet. Set `cap_breaks = false`; the missing peptide bond is then listed.
 - **Changed (behaviour)**: `proxide-physics` parameterization gives a template atom to the exact atom name before the `H`/`H1` alias, and reports a second atom claiming it as unparameterized. Output for input without such duplicates is unchanged.
@@ -28,6 +30,7 @@ they exist only in source builds that opt in.
 
 ### Fixed
 - `proxide_fixer` no longer adds duplicate OXT or N-terminal hydrogens, gives proline H2 and H3 only, ignores trailing waters when choosing chain ends, distinguishes insertion codes in disulfide pairing, and leaves a bonded SG in place when repacking.
+- `SystemPrep::run()` repack: a side chain whose rebuilt SG lands within 2.5 Å of another cysteine's SG now has that pair renamed to CYX, as step 1 does, before hydrogens are placed. Before, both stayed CYS with no bond and the result still reported complete. Skipped when `detect_disulfides` is false.
 
 ## [0.3.0] - 2026-11-24
 

@@ -27,6 +27,9 @@ pub struct MutationReport {
     pub applied: Vec<(String, i32, String, String)>, // chain, res_id, from_aa, to_aa
     pub neighbourhood_repacked: usize,
     pub disulfides_reevaluated: usize, // count of disulfide bonds found
+    /// Cysteine renames made by disulfide re-evaluation:
+    /// `(chain, res_id, from, to)`. Empty when none were needed.
+    pub cysteine_renames: Vec<(String, i32, String, String)>,
 }
 
 #[derive(Error, Debug)]
@@ -70,84 +73,94 @@ impl<'a> Mutator<'a> {
         }
     }
 
-    /// Re-evaluate CYS↔CYX based on SG–SG distance.
-    /// SG–SG ≤ 2.5 Å → rename both to CYX (disulfide bond).
-    /// SG–SG > 2.5 Å (or SG atom missing) → ensure residue is CYS (free thiol).
-    /// Returns count of disulfide bonds formed.
-    fn reevaluate_disulfides(&mut self) -> usize {
+    /// Disulfide pairs by SG-SG distance: any two Cys-family residues with
+    /// SG-SG <= 2.5 A, paired greedily closest first, each residue at most once.
+    /// Returns `((chain, residue), (chain, residue))` index pairs.
+    fn disulfide_pairs(&self) -> Vec<((usize, usize), (usize, usize))> {
         const THRESHOLD: f32 = 2.5;
 
-        // Step 1: Collect all CYS/CYX residues with their SG atom coordinates
         let mut sg_residues = Vec::new();
         for (chain_idx, chain) in self.topology.chains.iter().enumerate() {
             for (res_idx, residue) in chain.residues.iter().enumerate() {
-                let is_cys_variant = residue.name == "CYS"
-                    || residue.name == "CYH"
-                    || residue.name == "CYM"
-                    || residue.name == "CYX";
-
+                let is_cys_variant = matches!(residue.name.as_str(), "CYS" | "CYH" | "CYM" | "CYX");
                 if is_cys_variant {
                     if let Some(sg_atom) = residue.atoms.iter().find(|a| a.name == "SG") {
-                        sg_residues.push((chain_idx, res_idx, sg_atom.coords));
+                        sg_residues.push(((chain_idx, res_idx), sg_atom.coords));
                     }
                 }
             }
         }
 
-        // Step 2: Compute pairwise distances and collect candidates
         let mut candidates = Vec::new();
         for i in 0..sg_residues.len() {
             for j in (i + 1)..sg_residues.len() {
-                let (chain_i, res_i, coords_i) = sg_residues[i];
-                let (chain_j, res_j, coords_j) = sg_residues[j];
-
-                let distance = euclidean_distance(&coords_i, &coords_j);
+                let distance = euclidean_distance(&sg_residues[i].1, &sg_residues[j].1);
                 if distance <= THRESHOLD {
-                    candidates.push(((chain_i, res_i), (chain_j, res_j), distance));
+                    candidates.push((sg_residues[i].0, sg_residues[j].0, distance));
                 }
             }
         }
-
-        // Step 3: Greedy 1:1 pairing (sort by distance, pair closest first)
         candidates.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
-        let mut bonded_residues = std::collections::HashSet::new();
-        let mut disulfide_pairs = Vec::new();
 
-        for ((chain_i, res_i), (chain_j, res_j), _distance) in candidates {
-            let key_i = (chain_i, res_i);
-            let key_j = (chain_j, res_j);
-
-            if !bonded_residues.contains(&key_i) && !bonded_residues.contains(&key_j) {
-                bonded_residues.insert(key_i);
-                bonded_residues.insert(key_j);
-                disulfide_pairs.push((chain_i, res_i, chain_j, res_j));
+        let mut bonded = std::collections::HashSet::new();
+        let mut pairs = Vec::new();
+        for (key_i, key_j, _) in candidates {
+            if !bonded.contains(&key_i) && !bonded.contains(&key_j) {
+                bonded.insert(key_i);
+                bonded.insert(key_j);
+                pairs.push((key_i, key_j));
             }
         }
+        pairs
+    }
 
-        // Step 4: Rename bonded pairs to CYX
-        for (chain_i, res_i, chain_j, res_j) in &disulfide_pairs {
-            self.topology.chains[*chain_i].residues[*res_i].name = "CYX".to_string();
-            self.topology.chains[*chain_j].residues[*res_j].name = "CYX".to_string();
-        }
+    /// Re-evaluate disulfides after a mutation.
+    ///
+    /// SG-SG <= 2.5 A renames both residues to CYX. The only residue renamed
+    /// back to CYS is a CYX in `orphan_candidates` (the former partner of a
+    /// mutated residue) that is no longer bonded. An unpaired CYM, CYH or CYX
+    /// elsewhere is left alone: its name is the caller's choice, not ours.
+    /// Returns the bond count and every rename as `(chain, res_id, from, to)`.
+    fn reevaluate_disulfides(
+        &mut self,
+        orphan_candidates: &[(usize, usize)],
+    ) -> (usize, Vec<(String, i32, String, String)>) {
+        let pairs = self.disulfide_pairs();
+        let mut renames = Vec::new();
+        let mut bonded = std::collections::HashSet::new();
 
-        // Step 5: Rename unpaired CYX/CYH/CYM back to CYS (free thiol)
-        for (chain_idx, chain) in self.topology.chains.iter_mut().enumerate() {
-            for (res_idx, residue) in chain.residues.iter_mut().enumerate() {
-                let is_cys_variant = residue.name == "CYS"
-                    || residue.name == "CYH"
-                    || residue.name == "CYM"
-                    || residue.name == "CYX";
-
-                if is_cys_variant && residue.name != "CYS" {
-                    let key = (chain_idx, res_idx);
-                    if !bonded_residues.contains(&key) {
-                        residue.name = "CYS".to_string();
-                    }
+        for (key_i, key_j) in &pairs {
+            for key in [key_i, key_j] {
+                bonded.insert(*key);
+                let chain = &mut self.topology.chains[key.0];
+                let residue = &mut chain.residues[key.1];
+                if residue.name != "CYX" {
+                    renames.push((
+                        chain.id.clone(),
+                        residue.res_id,
+                        residue.name.clone(),
+                        "CYX".to_string(),
+                    ));
+                    residue.name = "CYX".to_string();
                 }
             }
         }
 
-        disulfide_pairs.len()
+        for key in orphan_candidates {
+            let chain = &mut self.topology.chains[key.0];
+            let residue = &mut chain.residues[key.1];
+            if residue.name == "CYX" && !bonded.contains(key) {
+                renames.push((
+                    chain.id.clone(),
+                    residue.res_id,
+                    "CYX".to_string(),
+                    "CYS".to_string(),
+                ));
+                residue.name = "CYS".to_string();
+            }
+        }
+
+        (pairs.len(), renames)
     }
 
     pub fn apply(&mut self, requests: &[MutationRequest]) -> Result<MutationReport, MutationError> {
@@ -157,6 +170,7 @@ impl<'a> Mutator<'a> {
                 applied: vec![],
                 neighbourhood_repacked: 0,
                 disulfides_reevaluated: 0,
+                cysteine_renames: vec![],
             });
         }
 
@@ -218,6 +232,21 @@ impl<'a> Mutator<'a> {
             validated_mutations.push((req.clone(), chain_idx, res_idx));
         }
 
+        // Disulfide partners of the residues about to change. If the partner
+        // is not bonded again afterwards, it is a CYX with no bond.
+        let before_pairs = self.disulfide_pairs();
+        let mut orphan_candidates = Vec::new();
+        for (_, chain_idx, res_idx) in &validated_mutations {
+            let key = (*chain_idx, *res_idx);
+            for (a, b) in &before_pairs {
+                if *a == key {
+                    orphan_candidates.push(*b);
+                } else if *b == key {
+                    orphan_candidates.push(*a);
+                }
+            }
+        }
+
         // Step 2: apply name changes
         let mut applied_log = Vec::new();
         for (req, chain_idx, res_idx) in &validated_mutations {
@@ -248,13 +277,14 @@ impl<'a> Mutator<'a> {
         repacker.repack_neighbourhood(&targets, self.shell_radius)?;
 
         // Step 5: re-evaluate disulfides via SG-SG distance
-        let disulfides_found = self.reevaluate_disulfides();
+        let (disulfides_found, cysteine_renames) = self.reevaluate_disulfides(&orphan_candidates);
 
         // Step 6: build report
         Ok(MutationReport {
             applied: applied_log,
             neighbourhood_repacked: neighbourhood_count,
             disulfides_reevaluated: disulfides_found,
+            cysteine_renames,
         })
     }
 }
@@ -758,7 +788,7 @@ mod tests {
 
         let lib = require_rotlib();
         let mut mutator = Mutator::new(&mut topology, lib);
-        let count = mutator.reevaluate_disulfides();
+        let (count, _renames) = mutator.reevaluate_disulfides(&[]);
 
         // Should have found 1 disulfide bond
         assert_eq!(count, 1);
@@ -894,7 +924,7 @@ mod tests {
 
         let lib = require_rotlib();
         let mut mutator = Mutator::new(&mut topology, lib);
-        let count = mutator.reevaluate_disulfides();
+        let (count, _renames) = mutator.reevaluate_disulfides(&[]);
 
         // Should have found 0 disulfide bonds
         assert_eq!(count, 0);
@@ -904,8 +934,9 @@ mod tests {
     }
 
     #[test]
-    fn unpaired_cyx_renamed_to_cys() {
-        // One CYX residue alone (no partner within 2.5 Å) → renamed to CYS
+    fn unpaired_orphaned_cyx_renamed_to_cys() {
+        // One CYX residue alone (no partner within 2.5 Å) that the caller names as
+        // having lost its partner → renamed to CYS and the rename is reported
         let mut topology = Topology {
             chains: vec![Chain {
                 id: "A".to_string(),
@@ -971,12 +1002,16 @@ mod tests {
 
         let lib = require_rotlib();
         let mut mutator = Mutator::new(&mut topology, lib);
-        let count = mutator.reevaluate_disulfides();
+        let (count, renames) = mutator.reevaluate_disulfides(&[(0, 0)]);
 
         // Should have found 0 disulfide bonds
         assert_eq!(count, 0);
-        // Unpaired CYX should be renamed back to CYS
+        // The orphaned CYX is renamed back to CYS
         assert_eq!(topology.chains[0].residues[0].name, "CYS");
+        assert_eq!(
+            renames,
+            vec![("A".to_string(), 1, "CYX".to_string(), "CYS".to_string())]
+        );
     }
 
     #[test]
@@ -1038,11 +1073,85 @@ mod tests {
 
         let lib = require_rotlib();
         let mut mutator = Mutator::new(&mut topology, lib);
-        let count = mutator.reevaluate_disulfides();
+        let (count, _renames) = mutator.reevaluate_disulfides(&[]);
 
         // Should not panic and should find 0 disulfides
         assert_eq!(count, 0);
         // Residue should still be CYS
         assert_eq!(topology.chains[0].residues[0].name, "CYS");
+    }
+
+    /// Three-residue topology: A:1 CYX and A:2 CYS disulfide-bonded (SG 1.5 A
+    /// apart), A:3 `free_name` with a far-away SG. Residue 2 is mutated by tests.
+    fn cys_topology(free_name: &str) -> Topology {
+        let mut topology = make_test_topology();
+        let sg = |x: f32, y: f32| Atom {
+            name: "SG".to_string(),
+            element: "S".to_string(),
+            coords: [x, y, 0.0],
+            alt_loc: ' ',
+            serial: 99,
+            b_factor: 0.0,
+            occupancy: 1.0,
+            is_hetatm: false,
+        };
+        let mut third = topology.chains[0].residues[0].clone();
+        third.res_id = 3;
+        for atom in &mut third.atoms {
+            atom.coords[0] += 40.0;
+        }
+        third.name = free_name.to_string();
+        third.atoms.push(sg(40.0, 3.0));
+        let residues = &mut topology.chains[0].residues;
+        residues[0].name = "CYX".to_string();
+        residues[0].atoms.push(sg(3.0, 0.0));
+        residues[1].name = "CYS".to_string();
+        residues[1].atoms.push(sg(3.0, 1.5));
+        residues.push(third);
+        topology
+    }
+
+    fn mutate_res2_to_ala(topology: &mut Topology) -> MutationReport {
+        let lib = require_rotlib();
+        Mutator::new(topology, lib)
+            .apply(&[MutationRequest {
+                chain_id: "A".to_string(),
+                res_id: 2,
+                insertion_code: ' ',
+                target_aa: "ALA".to_string(),
+            }])
+            .expect("mutation")
+    }
+
+    #[test]
+    fn sp_fr7_mutation_leaves_unpaired_cym_alone() {
+        let mut topology = cys_topology("CYM");
+        let report = mutate_res2_to_ala(&mut topology);
+        let names: Vec<&str> = topology.chains[0]
+            .residues
+            .iter()
+            .map(|r| r.name.as_str())
+            .collect();
+        // The mutated partner is gone, so A:1 loses its bond and is reset; the
+        // thiolate A:3 is not ours to rename.
+        assert_eq!(names, ["CYS", "ALA", "CYM"]);
+        assert_eq!(
+            report.cysteine_renames,
+            vec![("A".to_string(), 1, "CYX".to_string(), "CYS".to_string())]
+        );
+    }
+
+    #[test]
+    fn sp_fr7_mutation_leaves_unrelated_cyx_and_cyh_alone() {
+        for name in ["CYX", "CYH"] {
+            let mut topology = cys_topology(name);
+            let report = mutate_res2_to_ala(&mut topology);
+            assert_eq!(topology.chains[0].residues[2].name, name);
+            assert!(
+                report.cysteine_renames.iter().all(|r| r.1 != 3),
+                "{:?}",
+                report.cysteine_renames
+            );
+        }
     }
 }

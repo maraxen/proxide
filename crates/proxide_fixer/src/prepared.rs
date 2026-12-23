@@ -829,6 +829,28 @@ mod tests {
     }
 
     #[test]
+    fn sp_atomic_omitted_bond_alone_makes_the_system_incomplete() {
+        // Every atom is parameterized; only the peptide bond 2-3 is omitted.
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        for atom in &mut topology.chains[0].residues[2].atoms {
+            atom.coords[0] += 20.0;
+        }
+        let system = run(&topology, &ff);
+        assert!(system
+            .atoms
+            .iter()
+            .all(|a| { a.charge.is_some() && a.sigma.is_some() && a.epsilon.is_some() }));
+        let counts = system.incomplete_counts();
+        assert_eq!(counts.omitted_peptide_bonds, 1);
+        assert_eq!(counts.unknown_atoms, 0);
+        match system.to_atomic_system() {
+            Err(SystemPrepError::Incomplete { counts: got }) => assert_eq!(got, counts),
+            other => panic!("expected Incomplete, got {:?}", other.map(|a| a.num_atoms)),
+        }
+    }
+
+    #[test]
     fn sp_atomic_residue_and_chain_indices_are_kept() {
         let ff = ff14sb();
         let mut topology = tripeptide(&ff);

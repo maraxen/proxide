@@ -264,6 +264,11 @@ pub struct SystemPrepReport {
     /// Atoms added by termini patching and hydrogen placement, and atoms added
     /// or moved by repacking. Their coordinates are approximate.
     pub approximate_atoms: Vec<AtomId>,
+    /// Whether PROPKA3 assigned the protonation states (`false`: the pH-7.4
+    /// rules did). `None` if the protonation step did not run.
+    pub used_propka: Option<bool>,
+    /// Residues the protonation step renamed: `(chain, res_id, new_name)`.
+    pub protonation_renames: Vec<(String, i32, String)>,
     /// Template hydrogens that could not be placed.
     pub unplaced_hydrogens: Vec<AtomId>,
     /// Residue names the hydrogen step found no template for.
@@ -561,6 +566,16 @@ impl<'a> SystemPrep<'a> {
                 report.approximate_atoms.retain(|id| !removed.contains(id));
             }
         }
+        // A rebuilt SG can land within bonding distance of another cysteine's SG.
+        // Step 1 renames such a pair to CYX; do the same here, before the
+        // hydrogens are placed, so neither half gets an HG.
+        if any_changed && self.config.detect_disulfides {
+            let found =
+                crate::sanitizers::disulfide::DisulfideSanitizer::new(self.topology).run()?;
+            if !found.is_empty() {
+                report.ran_after_all(PrepStep::Disulfides);
+            }
+        }
         if any_changed && self.config.place_hydrogens && self.place_hydrogens(report)? > 0 {
             report.ran_after_all(PrepStep::Hydrogens);
         }
@@ -677,6 +692,8 @@ impl<'a> SystemPrep<'a> {
             )
             .run()?;
             report.record(PrepStep::Protonation, !done.renamed.is_empty());
+            report.used_propka = Some(done.used_propka);
+            report.protonation_renames = done.renamed;
             return Ok(());
         }
         report.disabled(PrepStep::Protonation);
@@ -1060,6 +1077,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "capping")]
+    fn sp_fr3_require_complete_errors_when_only_a_bond_is_omitted() {
+        // Nothing but a peptide bond is missing: atoms, parameters, angles and
+        // template atoms are all complete, so this fails only if the
+        // `require_complete` gate itself looks at the omitted bond.
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        break_before(&mut topology, 2);
+        let config = SystemPrepConfig {
+            cap_breaks: false,
+            require_complete: true,
+            ..Default::default()
+        };
+        match run(&mut topology, config) {
+            Err(SystemPrepError::Incomplete { counts }) => assert_eq!(
+                counts,
+                crate::prepared::IncompleteCounts {
+                    omitted_peptide_bonds: 1,
+                    ..Default::default()
+                }
+            ),
+            other => panic!("expected Incomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn sp_fr3_one_four_of_an_unknown_atom_is_none() {
         let mut ff = ff14sb();
         let ala = ff
@@ -1348,6 +1391,71 @@ mod tests {
         ));
     }
 
+    /// propka3 is absent in CI (see `propka_wrap`'s ENOENT test). With it
+    /// installed the PROPKA path would answer instead, so skip then.
+    #[cfg(feature = "protonation")]
+    fn propka_installed() -> bool {
+        std::process::Command::new("propka3")
+            .arg("--version")
+            .output()
+            .is_ok()
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn sp_fr7_ph_other_than_7_4_without_propka_errors() {
+        if propka_installed() {
+            return;
+        }
+        let ff = ff14sb();
+        for ph in [2.0_f32, 6.5, 13.0] {
+            let mut topology = tripeptide(&ff);
+            let before = topology.clone();
+            let config = SystemPrepConfig {
+                ph,
+                ..Default::default()
+            };
+            match run(&mut topology, config) {
+                Err(SystemPrepError::ProtonationStateError(
+                    crate::protonation_state::ProtonationStateError::PhNeedsPropka { ph: got },
+                )) => assert_eq!(got, ph),
+                other => panic!("pH {ph}: expected PhNeedsPropka, got {other:?}"),
+            }
+            assert_eq!(
+                format!("{topology:?}"),
+                format!("{before:?}"),
+                "pH {ph}: nothing changed before the error"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn sp_fr7_report_records_fallback_and_renames() {
+        if propka_installed() {
+            return;
+        }
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        let mut his = residue(&ff, "HIE", 2, 3.8);
+        his.name = "HIS".to_string();
+        topology.chains[0].residues[1] = his;
+        let system = run(&mut topology, SystemPrepConfig::default()).unwrap();
+        assert_eq!(system.report.used_propka, Some(false));
+        assert_eq!(
+            system.report.protonation_renames,
+            vec![("A".to_string(), 2, "HIE".to_string())]
+        );
+        // Not run at all: no claim either way.
+        let config = SystemPrepConfig {
+            assign_protonation: false,
+            ..Default::default()
+        };
+        let mut topology = tripeptide(&ff);
+        let system = run(&mut topology, config).unwrap();
+        assert_eq!(system.report.used_propka, None);
+    }
+
     #[test]
     fn sp_fr7_failed_mutation_rebuild_errors() {
         let ff = ff14sb();
@@ -1550,6 +1658,46 @@ mod tests {
                 assert!(system.is_complete(), "{:?}", system.incomplete_counts());
             }
         }
+    }
+
+    #[test]
+    #[cfg(feature = "disulfide")]
+    fn sp_fr7_repack_bonds_a_rebuilt_sg_that_lands_on_another_cysteine() {
+        // Without its SG, CYS3 is rebuilt; the new SG lands near CYS40's SG.
+        let mut topology = crambin();
+        residue_mut(&mut topology, 3)
+            .atoms
+            .retain(|a| a.name != "SG");
+        let config = SystemPrepConfig {
+            repack_sidechains: true,
+            ..Default::default()
+        };
+        let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config).unwrap();
+        let residues = &system.topology.chains[0].residues;
+        let name = |id: i32| {
+            residues
+                .iter()
+                .find(|r| r.res_id == id)
+                .unwrap()
+                .name
+                .clone()
+        };
+        let sg = |id: i32| {
+            let residue = residues.iter().find(|r| r.res_id == id).unwrap();
+            residue
+                .atoms
+                .iter()
+                .find(|a| a.name == "SG")
+                .unwrap()
+                .coords
+        };
+        let (a, b) = (sg(3), sg(40));
+        let d: f32 = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+        assert!(d < 2.5, "rebuilt SG is {d} A from CYS40 SG");
+        assert_eq!(name(3), "CYX");
+        assert_eq!(name(40), "CYX");
+        assert!(system.is_complete(), "{:?}", system.incomplete_counts());
+        assert!(system.to_atomic_system().is_ok());
     }
 
     // --- feature off ---
