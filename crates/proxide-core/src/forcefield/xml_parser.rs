@@ -42,6 +42,12 @@ pub enum ParseError {
 
     #[error("Force field '{0}' is empty: no supported parameters or templates were parsed")]
     EmptyForceField(String),
+
+    #[error(
+        "<LennardJonesForce> is not supported: proxide does not read it, so the force field \
+         would load without its Lennard-Jones parameters"
+    )]
+    UnsupportedLennardJonesForce,
 }
 
 /// Parse a force field XML file
@@ -62,22 +68,77 @@ pub fn parse_forcefield_xml(path: &str) -> Result<ForceField, ParseError> {
 /// Parse from any reader
 ///
 /// `<Include>` is not resolved: it returns [`ParseError::UnsupportedInclude`]
-/// naming every included file. A document that yields no parameters or
-/// templates returns [`ParseError::EmptyForceField`].
+/// naming every included file. `<LennardJonesForce>` is not read: it returns
+/// [`ParseError::UnsupportedLennardJonesForce`]. A document that yields no
+/// parameters or templates returns [`ParseError::EmptyForceField`].
 pub fn parse_xml_reader<R: std::io::BufRead>(
-    mut reader: R,
+    reader: R,
     name: String,
 ) -> Result<ForceField, ParseError> {
-    // Buffered so that `<Include>` can be looked for at every depth first: the
-    // section parsers below skip elements they do not know.
-    let mut document = Vec::new();
-    reader.read_to_end(&mut document)?;
-    let includes = find_includes(&document)?;
-    if !includes.is_empty() {
-        return Err(ParseError::UnsupportedInclude(includes));
+    let (document, has_lennard_jones_force) = read_document(reader)?;
+    if has_lennard_jones_force {
+        return Err(ParseError::UnsupportedLennardJonesForce);
+    }
+    parse_sections(&document, name)
+}
+
+/// The bonded geometry of a force field: atom types, residue templates and
+/// harmonic bonds and angles. It carries no nonbonded or torsion parameters and
+/// cannot be turned into a [`ForceField`].
+#[derive(Debug)]
+pub struct BondedGeometry(ForceField);
+
+impl BondedGeometry {
+    /// Residue template by name
+    pub fn get_residue(&self, name: &str) -> Option<&ResidueTemplate> {
+        self.0.get_residue(name)
     }
 
-    let mut xml_reader = Reader::from_reader(document.as_slice());
+    /// Atom type by name
+    pub fn get_atom_type(&self, name: &str) -> Option<&AtomType> {
+        self.0.get_atom_type(name)
+    }
+
+    /// Harmonic bond parameters
+    pub fn harmonic_bonds(&self) -> &[HarmonicBondParam] {
+        &self.0.harmonic_bonds
+    }
+
+    /// Harmonic angle parameters
+    pub fn harmonic_angles(&self) -> &[HarmonicAngleParam] {
+        &self.0.harmonic_angles
+    }
+}
+
+/// Read only the bonded geometry from a force field XML file.
+///
+/// For callers that need ideal bond lengths and angles and nothing else. It
+/// accepts files with `<LennardJonesForce>`, which [`parse_forcefield_xml`]
+/// rejects. `<Include>` is still an error.
+pub fn parse_bonded_geometry_only_xml(path: &str) -> Result<BondedGeometry, ParseError> {
+    let path = Path::new(path);
+    let reader = BufReader::new(File::open(path)?);
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    parse_bonded_geometry_only_reader(reader, name)
+}
+
+/// [`parse_bonded_geometry_only_xml`] for any reader
+pub fn parse_bonded_geometry_only_reader<R: std::io::BufRead>(
+    reader: R,
+    name: String,
+) -> Result<BondedGeometry, ParseError> {
+    let (document, _) = read_document(reader)?;
+    parse_sections(&document, name).map(BondedGeometry)
+}
+
+/// Parse the supported sections of a document already checked by [`read_document`]
+fn parse_sections(document: &[u8], name: String) -> Result<ForceField, ParseError> {
+    let mut xml_reader = Reader::from_reader(document);
     xml_reader.trim_text(true);
 
     let mut ff = ForceField::new(name);
@@ -121,22 +182,37 @@ pub fn parse_xml_reader<R: std::io::BufRead>(
     Ok(ff)
 }
 
-/// The `file` of every `<Include>` element, at any depth
-fn find_includes(document: &[u8]) -> Result<Vec<String>, ParseError> {
-    let mut xml_reader = Reader::from_reader(document);
+/// Buffer a document and check every element, at any depth, because the section
+/// parsers skip elements they do not know.
+///
+/// Errors on `<Include>`. Returns the bytes and whether `<LennardJonesForce>`
+/// occurs, which each entry point handles itself.
+fn read_document<R: std::io::BufRead>(mut reader: R) -> Result<(Vec<u8>, bool), ParseError> {
+    let mut document = Vec::new();
+    reader.read_to_end(&mut document)?;
+
+    let mut xml_reader = Reader::from_reader(document.as_slice());
     let mut buf = Vec::new();
     let mut includes = Vec::new();
+    let mut has_lennard_jones_force = false;
 
     loop {
         match xml_reader.read_event_into(&mut buf)? {
-            Event::Start(ref e) | Event::Empty(ref e) if e.name().as_ref() == b"Include" => {
-                includes.push(get_attr(e, b"file")?);
-            }
-            Event::Eof => return Ok(includes),
+            Event::Start(ref e) | Event::Empty(ref e) => match e.name().as_ref() {
+                b"Include" => includes.push(get_attr(e, b"file")?),
+                b"LennardJonesForce" => has_lennard_jones_force = true,
+                _ => {}
+            },
+            Event::Eof => break,
             _ => {}
         }
         buf.clear();
     }
+
+    if !includes.is_empty() {
+        return Err(ParseError::UnsupportedInclude(includes));
+    }
+    Ok((document, has_lennard_jones_force))
 }
 
 /// True when no parameter or template collection received any entry
@@ -947,5 +1023,44 @@ mod tests {
         ] {
             assert_eq!(include_targets(&xml), ["x.xml"], "{xml}");
         }
+    }
+
+    const WITH_LJ: &str = r#"<ForceField>
+      <AtomTypes><Type name="C" class="C" element="C" mass="12.01"/></AtomTypes>
+      <Residues><Residue name="A"><Atom name="C1" type="C"/></Residue></Residues>
+      <HarmonicBondForce><Bond class1="C" class2="C" length="0.15" k="1.0"/></HarmonicBondForce>
+      <LennardJonesForce lj14scale="1.0"><Atom class="C" sigma="0.3" epsilon="0.4"/></LennardJonesForce>
+    </ForceField>"#;
+
+    #[test]
+    fn test_lennard_jones_force_errors_at_any_depth() {
+        let nested = r#"<ForceField><AtomTypes><LennardJonesForce/></AtomTypes></ForceField>"#;
+        for xml in [WITH_LJ, nested] {
+            let err = parse_xml_reader(xml.as_bytes(), "test".to_string()).unwrap_err();
+            assert!(
+                matches!(err, ParseError::UnsupportedLennardJonesForce),
+                "{err:?}"
+            );
+            assert!(err.to_string().contains("LennardJonesForce"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_bonded_geometry_only_reads_a_lennard_jones_file() {
+        let geometry = parse_bonded_geometry_only_reader(WITH_LJ.as_bytes(), "test".to_string())
+            .expect("geometry load");
+        assert_eq!(geometry.harmonic_bonds().len(), 1);
+        assert!(geometry.harmonic_angles().is_empty());
+        assert!(geometry.get_residue("A").is_some());
+        assert!(geometry.get_atom_type("C").is_some());
+    }
+
+    #[test]
+    fn test_bonded_geometry_only_still_rejects_include() {
+        let res = parse_bonded_geometry_only_reader(
+            r#"<ForceField><Include file="x.xml"/></ForceField>"#.as_bytes(),
+            "test".to_string(),
+        );
+        assert!(matches!(res, Err(ParseError::UnsupportedInclude(_))));
     }
 }

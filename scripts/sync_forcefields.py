@@ -321,7 +321,8 @@ assets/
 
 `charmm36.xml`, `opc_standard.xml` and `openmm_bundled/amber*-all.xml` only
 `<Include>` other files. proxide does not resolve includes and raises an error
-for them.
+for them. CHARMM files with a `<LennardJonesForce>` block (including
+`charmm36_protein.xml`) also raise an error: proxide does not read that block.
 
 ## Updating Assets
 

@@ -13,6 +13,7 @@ enum Kind {
     Empty,
     NotImplemented,
     MissingAttribute,
+    LennardJones,
 }
 
 const EXPECTED_ERRORS: &[(&str, Kind)] = &[
@@ -33,6 +34,51 @@ const EXPECTED_ERRORS: &[(&str, Kind)] = &[
     ("openmm_bundled/implicit/obc2.xml", Kind::Empty),
     ("openmm_bundled/pdbNames.xml", Kind::MissingAttribute),
     ("water/opc_standard.xml", Kind::Include),
+    ("charmm/charmm36_nowaters.xml", Kind::LennardJones),
+    ("charmm/charmm36_protein.xml", Kind::LennardJones),
+    ("charmm/waters_ions_default.xml", Kind::LennardJones),
+    ("charmm/waters_ions_tip3p_pme_b.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36/spce.xml", Kind::LennardJones),
+    (
+        "openmm_bundled/charmm36/tip3p-pme-b.xml",
+        Kind::LennardJones,
+    ),
+    (
+        "openmm_bundled/charmm36/tip3p-pme-f.xml",
+        Kind::LennardJones,
+    ),
+    ("openmm_bundled/charmm36/tip4p2005.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36/tip4pew.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36/tip5p.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36/tip5pew.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36/water.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36_2024.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm36_2024/spce.xml", Kind::LennardJones),
+    (
+        "openmm_bundled/charmm36_2024/tip3p-pme-b.xml",
+        Kind::LennardJones,
+    ),
+    (
+        "openmm_bundled/charmm36_2024/tip3p-pme-f.xml",
+        Kind::LennardJones,
+    ),
+    (
+        "openmm_bundled/charmm36_2024/tip4p2005.xml",
+        Kind::LennardJones,
+    ),
+    (
+        "openmm_bundled/charmm36_2024/tip4pew.xml",
+        Kind::LennardJones,
+    ),
+    ("openmm_bundled/charmm36_2024/tip5p.xml", Kind::LennardJones),
+    (
+        "openmm_bundled/charmm36_2024/tip5pew.xml",
+        Kind::LennardJones,
+    ),
+    ("openmm_bundled/charmm36_2024/water.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm_polar_2019.xml", Kind::LennardJones),
+    ("openmm_bundled/charmm_polar_2023.xml", Kind::LennardJones),
 ];
 
 fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -91,6 +137,7 @@ fn every_shipped_xml_loads_non_empty_or_errors() {
                     ParseError::EmptyForceField(_) => Kind::Empty,
                     ParseError::NotImplemented(_) => Kind::NotImplemented,
                     ParseError::MissingAttribute(_) => Kind::MissingAttribute,
+                    ParseError::UnsupportedLennardJonesForce => Kind::LennardJones,
                     other => panic!("{rel}: unexpected error {other}"),
                 };
                 errors.insert(rel, kind);

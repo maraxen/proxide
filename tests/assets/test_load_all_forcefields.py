@@ -17,6 +17,7 @@ ASSETS_DIR = Path(__file__).parent.parent.parent / "src" / "proxide" / "assets"
 _INCLUDE = "<Include> is not supported"
 _EMPTY = "is empty"
 _AMOEBA = "AmoebaVdwForce"
+_LJ = "<LennardJonesForce> is not supported"
 
 # Files the Rust parser rejects, keyed by path under ASSETS_DIR. The same set is
 # pinned in crates/proxide-core/tests/shipped_forcefield_xml.rs.
@@ -37,6 +38,30 @@ EXPECTED_ERRORS = {
     "openmm_bundled/implicit/hct.xml": _EMPTY,
     "openmm_bundled/implicit/obc1.xml": _EMPTY,
     "openmm_bundled/implicit/obc2.xml": _EMPTY,
+    "charmm/charmm36_nowaters.xml": _LJ,
+    "charmm/charmm36_protein.xml": _LJ,
+    "charmm/waters_ions_default.xml": _LJ,
+    "charmm/waters_ions_tip3p_pme_b.xml": _LJ,
+    "openmm_bundled/charmm36.xml": _LJ,
+    "openmm_bundled/charmm36/spce.xml": _LJ,
+    "openmm_bundled/charmm36/tip3p-pme-b.xml": _LJ,
+    "openmm_bundled/charmm36/tip3p-pme-f.xml": _LJ,
+    "openmm_bundled/charmm36/tip4p2005.xml": _LJ,
+    "openmm_bundled/charmm36/tip4pew.xml": _LJ,
+    "openmm_bundled/charmm36/tip5p.xml": _LJ,
+    "openmm_bundled/charmm36/tip5pew.xml": _LJ,
+    "openmm_bundled/charmm36/water.xml": _LJ,
+    "openmm_bundled/charmm36_2024.xml": _LJ,
+    "openmm_bundled/charmm36_2024/spce.xml": _LJ,
+    "openmm_bundled/charmm36_2024/tip3p-pme-b.xml": _LJ,
+    "openmm_bundled/charmm36_2024/tip3p-pme-f.xml": _LJ,
+    "openmm_bundled/charmm36_2024/tip4p2005.xml": _LJ,
+    "openmm_bundled/charmm36_2024/tip4pew.xml": _LJ,
+    "openmm_bundled/charmm36_2024/tip5p.xml": _LJ,
+    "openmm_bundled/charmm36_2024/tip5pew.xml": _LJ,
+    "openmm_bundled/charmm36_2024/water.xml": _LJ,
+    "openmm_bundled/charmm_polar_2019.xml": _LJ,
+    "openmm_bundled/charmm_polar_2023.xml": _LJ,
 }
 
 
