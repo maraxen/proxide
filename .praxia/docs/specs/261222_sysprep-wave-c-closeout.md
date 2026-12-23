@@ -72,7 +72,7 @@ The PR 1 lines come first. The last four lines are the PR 2 counts, which replac
 
 - [FR-1] `cargo test -p proxide_fixer --lib sp_fr1_ 2>&1 | grep -F "test result: ok. 3 passed"`
 - [FR-2] `cargo test -p proxide_fixer --lib sp_fr2_ 2>&1 | grep -F "test result: ok. 8 passed"`
-- [FR-3] `cargo test -p proxide_fixer --lib sp_fr3_ 2>&1 | grep -F "test result: ok. 7 passed"`
+- [FR-3] `cargo test -p proxide_fixer --lib sp_fr3_ 2>&1 | grep -F "test result: ok. 9 passed"`
 - [FR-4] `cargo test -p proxide-physics --lib sp_fr4_ 2>&1 | grep -F "test result: ok. 7 passed"`
 - [FR-5] `cargo test -p proxide_fixer --lib sp_fr5_ 2>&1 | grep -F "test result: ok. 7 passed"`
 - [FR-6] `cargo test -p proxide_fixer --lib sp_fr6_ 2>&1 | grep -F "test result: ok. 9 passed"`
@@ -199,7 +199,7 @@ PR 1 is Tasks 0 to 6, one commit per task. Tasks 1 and 2 can be edited in parall
 |---|---|---|
 | `sp_fr1_` | 3 | final topology; atom count; step statuses |
 | `sp_fr2_` | 8 | order kept; empty; non-finite; duplicate residue; duplicate atom; residue order; ATOM-record water is solvent; split chain errors |
-| `sp_fr3_` | 7 | ion is all `None`; TIP3P H epsilon is `Some(0.0)`; `require_complete` errors; 1-4 of an unknown atom is `None`; `atom_type` carried; no padding rows; CMAP and GBSA force fields error |
+| `sp_fr3_` | 9 | ion is all `None`; TIP3P H epsilon is `Some(0.0)`; `require_complete` errors; 1-4 of an unknown atom is `None`; `atom_type` carried; no padding rows; CMAP and GBSA force fields error; a single-residue chain lists its uncovered C terminus; unpatched ends without terminal templates are listed |
 | `sp_fr4_` | 7 | missing charge; missing nonbonded; missing bond or angle; unmatched proper; duplicate claim and missing template atom; terminal fallback; exact name beats alias |
 | `sp_fr5_` | 7 | template bonds and sorted terms; peptide bond present and absent across a break; disulfide bond and none between two CYS; water bonds with `params: None`; unbonded atom or template bond listed; omitted peptide bond listed; unpaired CYX listed |
 | `sp_fr6_` | 9 | trailing water; existing OXT; existing H1; proline N-terminus; no `H` beside `H1` to `H3`; `HN`/`H` renaming; insertion-code disulfide; unplaced H recorded; placed atoms listed as approximate |
@@ -265,7 +265,7 @@ The `sp_fr8_` tests and the gate tests of `sp_c3_` call `run()`. `CharmmIdeals` 
 ### Task 5: pipeline wiring (FR-1, FR-3, FR-7, FR-8, FR-9)
 
 **Files**: `crates/proxide_fixer/src/pipeline.rs`, `crates/proxide_fixer/src/repack.rs`
-**Gate**: `cargo test -p proxide_fixer --lib -- sp_fr1_ sp_fr3_ sp_fr7_ sp_fr8_ sp_c3_ 2>&1 | grep -F "test result: ok. 27 passed" && cargo test -p proxide_fixer --no-default-features --lib sp_nofeat_ 2>&1 | grep -F "test result: ok. 3 passed"`
+**Gate**: `cargo test -p proxide_fixer --lib -- sp_fr1_ sp_fr3_ sp_fr7_ sp_fr8_ sp_c3_ 2>&1 | grep -F "test result: ok. 29 passed" && cargo test -p proxide_fixer --no-default-features --lib sp_nofeat_ 2>&1 | grep -F "test result: ok. 3 passed"`
 **Scope estimate**: ~450 LOC
 
 1. Add `param_options` and `require_complete` to the config, `&CharmmIdeals` to `new`, and statuses, lists and gate results to the report.
@@ -358,3 +358,4 @@ All seven are open. The spec assumes the recommended option in each. Decisions 1
 7. What if PR 1 runs over the sprint? Open. Changes PR 1's size.
    - Keep PR 1 whole and let it run into the next sprint. Recommended.
    - Ship Tasks 0, 1, 2 and 3 first. PR 1 gets smaller, but both decisions already made move to a later PR.
+- 2026-12-22: sp_fr3_ count 7 to 9 and the combined Task gate 27 to 29. Review of PR #124 found two chain ends that reported complete with nothing listed; each fix added one test (head 17095cc, counts reproduced by the reviewer).
