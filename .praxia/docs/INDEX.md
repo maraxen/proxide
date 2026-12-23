@@ -1,4 +1,4 @@
-# 261123-pdb-writer-icode-hetero Internal Docs
+# proxide Internal Docs
 
 Superseded and archived docs: [HISTORY.md](HISTORY.md).
 
@@ -19,6 +19,10 @@ Superseded and archived docs: [HISTORY.md](HISTORY.md).
 - [260416_phase2-plan](plans/260416_phase2-plan.md)
 
 ## Specs
+- [261222_confind-correctness-parity-v3](specs/261222_confind-correctness-parity-v3.md) — Make confind fail on missing rotamer data, find why parity v2 failed, and freeze the v3 comparison before that answer is seen.
+- [261222_proxide-idea-001-should-openmm-style-for](specs/261222_proxide-idea-001-should-openmm-style-for.md)
+- [261222_sysprep-wave-c-closeout](specs/261222_sysprep-wave-c-closeout.md) — SystemPrep::run() parameterizes the structure, runs both input and geometry gates, and returns a PreparedSystem that never shows an unknown value as zero.
+- [261208_gaff2-bathos-v1-parity-record](specs/261208_gaff2-bathos-v1-parity-record.md) — Converged coherence specification aligning proxide Sprint 164 GAFF2 atom-typing, parm.dat/FFXML, and Rust parity with built and planned bathos and agentic-parity-paper standards.
 - [261123_pdb-writer-icode-hetero](specs/261123_pdb-writer-icode-hetero.md) — Debt #3583 rescoped: extend main's write_pdb/write_mmcif/write_npz with insertion codes and a per-atom hetero flag, behind per-call options, with an additive *_reported WriteReport (counts, coded findings, sha256), phase-boundary telemetry and an opt-in provenance sidecar; ports the archived aminx 095a49e0 PDB tests as acceptance tests
 - [261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer](specs/261102_clean-room-functional-specification-proxide-confind-proxide-rotlib-and-proxide_fixer.md) — Clean-room behavioral specification for proxide-confind, proxide-rotlib, and proxide_fixer under MIT license, covering mathematical formulas with citations, a typed configuration section (Cβ clash policy, crowdedness mode, freedom mode, scope, cutoffs), Option<f64> dihedrals (#1897), IUPAC omega (#1903), chain semantics (#1904), fixer repack tests (#1891), and CCD parser fallbacks (#1933).
 - [261102_design-utilities-placement](specs/261102_design-utilities-placement.md) — Engineering specification for Slice 1 and Slice 2 design-screening utilities in proxide: proxide.seqqc and proxide.geometry.contacts (contact analysis, Shrake-Rupley SASA, self-association screening, and alignment overlap), with exact API signatures, batching contracts, selftest gates, and bathos parity verification across 4 runs
@@ -38,9 +42,12 @@ Superseded and archived docs: [HISTORY.md](HISTORY.md).
 - [260602_proxide-master-spec](specs/260602_proxide-master-spec.md)
 - [260529_rotlib_testplan](specs/260529_rotlib_testplan.md) — Test plan for proxide-rotlib — 55 unit + 4 integration tests across 6 modules
 
+## Manifests
+
 ## Actuation Surfaces
 
 ## Audits
+- [261223_opus-review-of-sprint-233](audits/261223_opus-review-of-sprint-233.md) — Review of the Sonnet-authored work merged in PRs 119 to 125, with four defects reproduced in proxide_fixer, one in the released force-field loader, and the proposed next sprint.
 - [261103_crates-io-versions](audits/data/261103_crates-io-versions.jsonl)
 - [261102_mosaist-derivation-map](audits/261102_mosaist-derivation-map.md) — Module-level map of which proxide code derives from Mosaist, adapts it, or is independent, with what was verified against source and published crates.
 - [260824_ligand-reference-frame-final-review](audits/260824_ligand-reference-frame-final-review.md) — Final review verdict and disposition for the 10-task proxide-ligand-frame implementation plan (branch feat/ligand-reference-frame-spec)
@@ -71,8 +78,6 @@ Superseded and archived docs: [HISTORY.md](HISTORY.md).
 ## Roadmaps
 
 ## Archive
-
-## Residue cards
 
 ## Misc
 - [260630_jaccard-output-format-debt](misc/260630_jaccard-output-format-debt.md) — Tech debt — proxide-jaccard's dense symmetric .npy output is an MVP choice; revisit for memory/IO efficiency once matrix sizes and JAX consumption patterns are known
