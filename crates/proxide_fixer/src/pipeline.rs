@@ -1392,10 +1392,12 @@ mod tests {
     fn sp_c3_ideals_lacking_a_present_residue_errors() {
         let dir = std::env::temp_dir().join(format!("proxide_sp_c3_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("empty.xml");
+        let path = dir.join("no_ala.xml");
         std::fs::write(
             &path,
-            "<ForceField><AtomTypes></AtomTypes><Residues></Residues></ForceField>",
+            // Not empty (an empty force field is rejected) but without ALA.
+            "<ForceField><AtomTypes><Type name=\"C\" class=\"C\" element=\"C\" mass=\"12.01\"/>\
+             </AtomTypes><Residues></Residues></ForceField>",
         )
         .unwrap();
         let empty = load_charmm_ideals(path.to_str().unwrap()).unwrap();
