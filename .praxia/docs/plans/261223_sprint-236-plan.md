@@ -27,7 +27,7 @@ Fix the wrong-answer defects found by the review in `.praxia/docs/audits/261223_
 - FR-2: When PROPKA ran and printed no row for a titratable side chain, the residue keeps its name, is listed with its insertion code in a new report field, and counts in `IncompleteCounts`, so `is_complete()` is false. Titratable names are ASP, GLU, HIS, LYS, CYS and TYR. A residue that arrives with a variant name (HID, HIE, HIP, ASH, GLH, LYN, CYM, CYX, TYM) keeps it and is not listed. PROPKA prints 99.99 for a bonded cysteine; that row means bonded, and the residue is never renamed from it.
 - FR-3: Every residue gets its own pKa, whatever its chain id, residue number or insertion code. The temporary PDB numbers residues uniquely within one-letter chains and the wrapper maps results back. A structure that does not fit those columns is an error.
 - FR-4: A non-finite pH is an error before PROPKA is called, whether or not PROPKA is installed.
-- FR-5: After a mutation, hydrogens (except the backbone amide ones) are removed from every residue whose heavy atoms changed, neighbours included. The later hydrogen step places them again when `place_hydrogens` is set. Changed heavy atoms and new hydrogens are listed in `approximate_atoms`. With `place_hydrogens` off, the missing hydrogens make the result incomplete.
+- FR-5: After a mutation, hydrogens (except the backbone amide ones) are removed from every residue whose heavy atoms changed, neighbours included. The later hydrogen step places them again when `place_hydrogens` is set. Changed heavy atoms and new hydrogens are listed in `approximate_atoms`. With `place_hydrogens` off, the missing hydrogens make the result incomplete. The same holds for a residue whose final name has no force-field template, such as CYH or TYM in ff14SB: its hydrogens are not placed, and the result is incomplete. Old hydrogen positions are never kept to hide this.
 - FR-6: Mutation repacking looks up HID, HIE, HIP, ASH, GLH, LYN, CYM, CYH and TYM neighbours as their standard residue and keeps their names. CYH is added to `base_residue_name()`. A cysteine with a bonded SG partner is not moved, whatever its name.
 - FR-7: At the end of `run()`, `approximate_atoms` names only atoms in the returned structure, and `protonation_renames` gives each listed residue's final name and its insertion code.
 - FR-8: Each PROPKA run works in its own temporary directory and removes it, so nothing is left in the caller's working directory on success or failure.
@@ -40,8 +40,8 @@ A public function `resolve_force_field_path(name)` in `loader.py` does the looku
 - FR-10: Otherwise, a name with a directory is looked up only at that path under the assets folder, as written and then with `.xml` appended to the full name. If there is no such file, the call raises and does not search elsewhere.
 - FR-11: Otherwise, a bare name uses the file in the assets root if there is one, or the only match in subdirectories. Several matches raise an error that lists them. 21 shipped bare names, `tip3p` and `charmm36` among them, have several matches and no root file.
 - FR-12: A name never resolves to a directory.
-- FR-13: Python receives the missing-charge, missing-nonbonded, missing-bond and missing-angle lists that Rust `MDParameters` holds, with equal contents. They are fields of the `Protein` that `parse_structure` returns. The chain filter in `backend.py` remaps their atom indices, as it does for `unparameterized_atoms`.
-- FR-14: The items of debt 4406 are corrected: the geometry-only parser raises on a file with no bonds and angles; the Lennard-Jones and Include errors name the force-field file; `CHANGELOG.md` no longer says other unsupported sections are ignored without an error, and lists the four new `ConFindError` variants; `src/proxide/assets/README.md` and `scripts/sync_forcefields.py` no longer recommend files that raise.
+- FR-13: Python receives the missing-charge, missing-nonbonded, missing-bond and missing-angle lists that Rust `MDParameters` holds, with equal contents. They are fields of the `Protein` that `parse_structure` returns. The charge and nonbonded lists hold atom indices, and the chain filter in `backend.py` remaps them as it does `unparameterized_atoms`. The bond and angle lists index into `bonds` and `angles`, which the filter drops, so it sets those two lists to None, meaning not known. None is never replaced by an empty list.
+- FR-14: The items of debt 4406 are corrected: the geometry-only parser raises on a file with no bonds and angles; the Lennard-Jones and Include errors name the force-field file; `CHANGELOG.md` no longer says other unsupported sections are ignored without an error, and lists the four new `ConFindError` variants of the `proxide-confind` crate (`EmptyRotamerBin`, `InvalidRotamerWeight`, `InconsistentResidueCache`, `InvalidFreedomInput`); `src/proxide/assets/README.md` and `scripts/sync_forcefields.py` no longer recommend files that raise.
 - FR-19: The README and `OutputSpec` examples for `force_field` work as printed. `OutputSpec.force_field` opens a literal path, so `"protein.ff14SB.xml"` fails with "No such file" on 0.3.0. The examples pass the result of `resolve_force_field_path()`.
 
 - FR-22: `load_force_field` never invents Lennard-Jones values. It looks an atom up by type, then by class. If neither has an entry, it raises and names the atoms. `get_charge`, `get_lj_params` and `get_gbsa_params` raise for an atom the force field does not hold. Today the backbone N, CA and C of all 28 ff19SB amino-acid templates that use CMAP types get sigma 3.5 and epsilon 0.1, although the file gives real values by class. The Rust path used by `parse_structure` is correct.
@@ -59,10 +59,11 @@ FR-9 to FR-12 are PR 2a and touch only `loader.py`, `tests/assets/test_forcefiel
 
 - FR-17: A spec says how proxide reads the shipped CHARMM36 files correctly. It covers:
   - Lennard-Jones atom values and the separate 1-4 values, matched by type or by class;
+  - `<HarmonicBondForce>` and `<HarmonicAngleForce>`, keyed by class in `charmm36_protein.xml` and by type in `openmm_bundled/charmm36.xml`;
   - the placeholder epsilon of 0 in `<NonbondedForce>`, which must never be read as a real value;
   - `<UseAttributeFromResidue>` charges, and the 1-4 scales of 1.0;
   - `<NBFixPair>` overrides, which name atoms by class in some files and by type in others;
-  - Urey-Bradley terms, stored as `<AmoebaUreyBradleyForce>`; CMAP (debt 4369), which `prepare()` rejects today; `<PeriodicTorsionForce>` terms, by class and by type;
+  - Urey-Bradley terms, stored as `<AmoebaUreyBradleyForce>`; `<CMAPTorsionForce>` (debt 4369), which `prepare()` rejects today; `<PeriodicTorsionForce>` terms, by class and by type;
   - harmonic impropers, which are energy terms wherever they are stored: `<CustomTorsionForce>` in `charmm36.xml`, but Python code inside `<Script>` in `charmm36_protein.xml`, `charmm36_nowaters.xml` and `charmm36_2024.xml`. The spec reads them or refuses the file; it never drops them;
   - `<VirtualSite>` in the four- and five-point water files;
   - the three polar files (`charmm_polar_2013`, `_2019`, `_2023`), which are out of scope and refused by name because of `<DrudeForce>`. The 2013 file has no `<LennardJonesForce>`, so today's guard does not catch it;
@@ -109,13 +110,15 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 ## Test design
 
 - FR-16 is a gate, not a test. The tag is pushed only after the owner's approval is written in backlog 7406; the command then confirms the tag exists.
-- FR-13 is tested on the fields of the parsed `Protein`, once for a whole structure and once with a chain filter that changes the indices.
+- FR-13 is tested on the fields of the parsed `Protein`, once for a whole structure and once with a chain filter that changes the atom indices and leaves the bond and angle lists None.
+- FR-14's parser tests check that the Lennard-Jones and Include errors contain the path of the file, and that a file with no bonds and angles raises.
+- FR-19's test runs the README example and the `OutputSpec` docstring example in `backend.py`, both read from the files.
 - FR-14's docs test checks that `CHANGELOG.md` names the four `ConFindError` variants and lacks the old sentence, and that no file the assets README or `sync_forcefields.py` calls recommended or complete raises when loaded.
-- FR-22 compares every ff19SB atom with the value the XML gives for its type or class, read by the test itself. ff14SB, which is correct today, is the control. `amber/phosaa10.xml` must raise.
+- FR-22 compares every ff19SB atom with the value the XML gives for its type or class, read by the test itself. ff14SB, which is correct today, is the control. `amber/phosaa10.xml`, both `GLYCAM_06j-1.xml` copies and `charmm/charmm36_cgenff.xml` must each raise and name atoms.
 - FR-17 also needs a converged adversarial review.
 - The PROPKA wrapper takes the command to run as an argument inside the crate. Tests pass a stand-in script and never change `PATH`, so the existing tests of the no-PROPKA fallback keep working.
 - The stand-in writes its `.pka` file to its working directory, as real PROPKA does, on success and on failure. It replays output captured from PROPKA 3.5.1 on 1CRN with residue 1 mutated to GLU, ASP and HIS. The captured files are committed as fixtures with the command that made them.
-- FR-5 uses 1CRN prepared with hydrogens, then ARG10ALA. No bond is longer than 2.2 A, and every residue has all the hydrogens its template names. The unmutated structure is the control.
+- FR-5 uses 1CRN prepared with hydrogens, then ARG10ALA. No bond is longer than 2.2 A, and every residue has all the hydrogens its template names. The unmutated structure is the control. A second case renames a neighbour of the mutation to TYM: its old hydrogens are gone and `is_complete()` is false.
 - FR-9 checks the resolved path, not a successful load, because some listed files raise on purpose.
 - Existing `sp_fr3_require_complete` tests are updated for the new count in FR-2.
 
@@ -166,3 +169,4 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 - 2026-12-23: first draft, before adversarial review.
 - 2026-12-23, round 1 (Cursor, grok-4.7-high): REVISE, 20 objections, 6 blocking. Accepted O1 to O13, O15, O16, O18 to O20. O14 accepted in part: `OutputSpec.force_field` opens a literal path, so a listed name fails with an error and never loads a wrong file; FR-19 fixes the examples. O17 solved by passing the command in, not by isolating `PATH`. Added from our own checks: unique renumbering (A10), 99.99 rows, zero-match test filters, FR-20 and FR-21.
 - 2026-12-23, round 2 (Cursor, grok-4.7-high; Track 1 and Tracks 2 to 5 reviewed separately): Track 1 ACCEPT, no objections; Tracks 2 to 5 REVISE, 6 major. All 6 accepted after checking the code. Checking the polar-file objection also turned up FR-22, which no reviewer had raised.
+- 2026-12-23, round 3 (praxia's `cursor` surface, which now runs Grok Build; same model family): Track 1 REVISE, 1 major; Tracks 2 to 5 REVISE, 2 blocking and 4 major. Six accepted. One rejected: it said `ConFindError` should be `ParseError`, but the four variants are in `crates/proxide-confind/src/error.rs`; the plan now names them.
