@@ -47,6 +47,28 @@ def include_feature(feature_name: str, include_features: Sequence[str] | None) -
   return feature_name in include_features or "all" in include_features
 
 
+def _missing_template_pairs(value: Any) -> tuple[tuple[int, str], ...] | None:
+  """Parser output to Protein.missing_template_atoms: absent key stays None (unknown)."""
+  if value is None:
+    return None
+  return tuple((int(i), str(n)) for i, n in value)
+
+
+def _raise_missing_template_atoms(residue_names: Any, missing: tuple[tuple[int, str], ...]) -> None:
+  """Raise, naming the first few template atoms that the structure lacks, and the total."""
+  shown = []
+  for res_idx, atom_name in missing[:5]:
+    named = residue_names is not None and res_idx < len(residue_names)
+    res = f" ({residue_names[res_idx]})" if named else ""
+    shown.append(f"residue {res_idx}{res} atom {atom_name}")
+  total = len(missing)
+  raise ValueError(
+    f"Protein.to_openmm_system: {total} template atoms are missing from the structure, "
+    f"e.g. {'; '.join(shown)}. Hydrogens are missing if the file had none: add them with "
+    "the force field (OpenMM's Modeller.addHydrogens) and parse with add_hydrogens=False."
+  )
+
+
 def none_or_jnp(array: np.ndarray | None) -> jnp.ndarray | None:
   """Convert a numpy array to jnp array, or return None if input is None."""
   if array is None:
@@ -223,6 +245,13 @@ class Protein:
   unplaced_residues: tuple[tuple[int, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
+  # (res_idx, template atom name) for every template atom the structure lacks, from the
+  # parameterizer. None means unknown (not parameterized here, or an older file), which is
+  # not the same as () (parameterized, nothing missing). The OpenMM export refuses both
+  # a non-empty list and None; see Protein.to_openmm_system.
+  missing_template_atoms: tuple[tuple[int, str], ...] | None = struct.field(
+    default=None, pytree_node=False
+  )
 
   scale_matrix_vdw: Any | None = None
   scale_matrix_elec: Any | None = None
@@ -369,6 +398,17 @@ class Protein:
         f"Protein.to_openmm_system: unparameterized_atoms is not empty ({n_bad} atoms); "
         "refusing to export atoms without parameters"
       )
+    # Missing template atoms. Unknown (None) is refused, not read as "none missing": a
+    # Protein that did not come from the parameterizer, or from an older file, cannot show
+    # that its residues are complete. The export does not fill absent atoms; it refuses.
+    if self.missing_template_atoms is None:
+      raise ValueError(
+        "Protein.to_openmm_system: missing-atom status is unknown (the Protein was not "
+        "parameterized by proxide, or was read from an older file); re-parse with "
+        "parameterize_md=True to check for missing atoms"
+      )
+    if len(self.missing_template_atoms):
+      _raise_missing_template_atoms(self.residue_names, self.missing_template_atoms)
     if self.urey_bradley_bonds is not None and np.size(self.urey_bradley_bonds):
       raise ValueError(
         "Protein.to_openmm_system: urey_bradley_bonds present; "
@@ -673,6 +713,7 @@ class Protein:
         unplaced_residues=tuple((int(i), str(n)) for i, n in rust_dict["unplaced_residues"])
         if rust_dict.get("unplaced_residues") is not None
         else None,
+        missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
       )
 
     # Flat format (Full)
@@ -747,6 +788,7 @@ class Protein:
       unparameterized_atoms=convert(rust_dict.get("unparameterized_atoms"))
       if rust_dict.get("unparameterized_atoms") is not None
       else None,
+      missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
       bonds=convert(rust_dict["bonds"]) if rust_dict.get("bonds") is not None else None,
       bond_params=convert(rust_dict.get("bond_params"), dtype=np.float32)
       if rust_dict.get("bond_params") is not None

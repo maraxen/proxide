@@ -309,6 +309,9 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     lj14scale=getattr(obj, "lj14scale", None),
     unk_residues=_remap_residue_pairs(getattr(obj, "unk_residues", None), res_mask),
     unplaced_residues=_remap_residue_pairs(getattr(obj, "unplaced_residues", None), res_mask),
+    missing_template_atoms=_remap_residue_pairs(
+      getattr(obj, "missing_template_atoms", None), res_mask
+    ),
   )
 
 
