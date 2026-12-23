@@ -74,7 +74,8 @@ impl<'a> ProtonationStateSanitizer<'a> {
             Err(PropkaError::NotInstalled) => {
                 // PROPKA3 not on PATH; the fixed rules are only valid at pH 7.4.
                 // Anything else would silently certify a pH that was never used.
-                if (self.ph - FALLBACK_PH).abs() > 1e-6 {
+                // `!(..<= tol)` so a NaN pH is rejected rather than read as 7.4.
+                if !((self.ph - FALLBACK_PH).abs() <= 1e-6) {
                     let _ = std::fs::remove_file(temp_pdb_path);
                     return Err(ProtonationStateError::PhNeedsPropka { ph: self.ph });
                 }
@@ -367,6 +368,21 @@ mod tests {
             topology.chains[0].residues[0].name, before,
             "no rename on error"
         );
+    }
+
+    #[test]
+    fn sp_fr6_non_finite_ph_without_propka_is_an_error() {
+        let mut topology = make_test_topology();
+        for ph in [f32::NAN, f32::INFINITY] {
+            let mut sanitizer = ProtonationStateSanitizer::new(&mut topology, ph);
+            assert!(
+                matches!(
+                    sanitizer.run(),
+                    Err(ProtonationStateError::PhNeedsPropka { .. })
+                ),
+                "pH {ph} must not be treated as 7.4"
+            );
+        }
     }
 
     #[test]
