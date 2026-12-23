@@ -388,6 +388,8 @@ These close decisions 1 to 3 below. Decision 1: option (a), all 18 side chains a
 
 Glycine citation outcome (2026-12-22, later the same day): the condition on decision 1 is not met, so PR 3 (the glycine change) is on hold. Two passages were checked verbatim by a second reader: contact degree places "all possible rotamers (of all natural amino acids) at both positions" (doi 10.1002/pro.4280, section 4.1), and the residue freedom definition "considers all possible rotamers of all natural amino acids at a given position and its surroundings" (doi 10.1073/pnas.1908723117, SI section S2.1.1). Neither says what happens at a native glycine or proline. The owner ruled this not enough; revisit with the v3 attribution run, which measures whether glycine explains the disagreement.
 
+Sprint scope change (2026-12-22, owner ruling "Move to next sprint"): sprint 233 delivers PR1 only. PR2 (operator staging, attribution tooling, pre-fix run) moves to next sprint with PR4 and PR5. This replaces the "This sprint delivers" sentence under Goal. Debts 3223, 3227 and 3255 stay open.
+
 ## Decisions for the owner
 
 Background in two lines. `confind` scores how residues in a protein can touch. Our version and the original program disagreed in the last comparison, and these choices set what we do next.
