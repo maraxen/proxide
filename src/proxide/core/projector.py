@@ -474,7 +474,8 @@ def _build_openmm_system(
       # OpenMM's own default cutoff when none is given.
       cutoff = 1.0 if nonbonded_cutoff is None else nonbonded_cutoff
       nonbonded.setCutoffDistance(cutoff * u.nanometer)
-    nonbonded.setReactionFieldDielectric(78.5)
+    # The reaction-field dielectric is left at OpenMM's default, 78.3: a fresh NonbondedForce
+    # has it, and openmm/app/forcefield.py (createSystem) does not change it for these systems.
     for q, s, e in zip(charges, sigmas, epsilons, strict=True):
       nonbonded.addParticle(float(q), float(s) * _NM_PER_ANGSTROM * u.nanometer,
                             float(e) * _KJ_PER_KCAL * u.kilojoule_per_mole)

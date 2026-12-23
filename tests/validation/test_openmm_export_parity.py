@@ -267,6 +267,106 @@ def test_protein_export_bonds_without_params_raise(ubiquitin):
         flagged.to_openmm_system()
 
 
+def _nonbonded_energy_and_forces(system, positions):
+    """NonbondedForce energy (kJ/mol) and forces (kJ/mol/nm), keeping the system's own method."""
+    import openmm as mm
+    from openmm import unit as u
+
+    nb = [i for i, f in enumerate(system.getForces()) if isinstance(f, mm.NonbondedForce)][0]
+    for i, force in enumerate(system.getForces()):
+        force.setForceGroup(1 if i == nb else 0)
+    context = mm.Context(
+        system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference")
+    )
+    context.setPositions(positions)
+    state = context.getState(getEnergy=True, getForces=True, groups={1})
+    energy = state.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+    forces = np.asarray(
+        state.getForces(asNumpy=True).value_in_unit(u.kilojoule_per_mole / u.nanometer)
+    )
+    return energy, forces
+
+
+def _assert_nonbonded_matches(omm_system, ref_system, positions) -> None:
+    omm_e, omm_f = _nonbonded_energy_and_forces(omm_system, positions)
+    ref_e, ref_f = _nonbonded_energy_and_forces(ref_system, positions)
+    assert omm_e == pytest.approx(ref_e, abs=0.01 + 1e-5 * abs(ref_e)), (
+        f"NonbondedForce: proxide {omm_e:.4f} kJ/mol, OpenMM {ref_e:.4f} kJ/mol"
+    )
+    assert np.max(np.abs(omm_f - ref_f)) <= 0.01, "NonbondedForce forces differ from OpenMM"
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_cutoff_nonbonded_matches_openmm(ubiquitin):
+    """Reaction-field cutoff (1.0 nm, non-periodic): energy and forces match createSystem.
+
+    OpenMM's reaction-field dielectric is 78.3; a different value moves the energy by
+    about 0.15 kJ/mol on 1UBQ.
+    """
+    from openmm import app
+    from openmm import unit as u
+
+    pdb = app.PDBFile(ubiquitin["pdb"])
+    reference = app.ForceField(ubiquitin["path"]).createSystem(
+        pdb.topology,
+        nonbondedMethod=app.CutoffNonPeriodic,
+        nonbondedCutoff=1.0 * u.nanometer,
+        constraints=None,
+        rigidWater=False,
+        removeCMMotion=False,
+    )
+    protein = _parameterized_protein(ubiquitin)
+    omm = protein.to_openmm_system(nonbonded_cutoff=1.0)
+    _assert_nonbonded_matches(omm, reference, pdb.positions)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_periodic_nonbonded_matches_openmm(ubiquitin):
+    """AtomicSystem with a 6 nm periodic box, default cutoff (1.0 nm): matches createSystem."""
+    from openmm import app
+    from openmm import unit as u
+
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    pdb = app.PDBFile(ubiquitin["pdb"])
+    pdb.topology.setPeriodicBoxVectors(
+        [[6.0, 0, 0], [0, 6.0, 0], [0, 0, 6.0]] * u.nanometer
+    )
+    reference = app.ForceField(ubiquitin["path"]).createSystem(
+        pdb.topology,
+        nonbondedMethod=app.CutoffPeriodic,
+        nonbondedCutoff=1.0 * u.nanometer,
+        constraints=None,
+        rigidWater=False,
+        removeCMMotion=False,
+    )
+    protein = _parameterized_protein(ubiquitin)
+    system = AtomicSystem(
+        topology=MolecularTopology(
+            elements=protein.elements,
+            atom_names=protein.atom_names,
+            bonds=protein.bonds,
+            angles=protein.angles,
+            proper_dihedrals=protein.proper_dihedrals,
+        ),
+        state=AtomicState(
+            coordinates=jnp.asarray(np.asarray(protein.full_coordinates)),
+            box_vectors=jnp.asarray(np.diag([60.0, 60.0, 60.0])),  # Angstrom
+        ),
+        constants=AtomicConstants(
+            charges=protein.charges,
+            sigmas=protein.sigmas,
+            epsilons=protein.epsilons,
+            bond_params=protein.bond_params,
+            angle_params=protein.angle_params,
+            dihedral_params=protein.dihedral_params,
+        ),
+        atom_mask=protein.full_atom_mask,
+    )
+    omm = system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14)
+    _assert_nonbonded_matches(omm, reference, pdb.positions)
+
+
 # ---------------------------------------------------------------- atomic_export
 
 
