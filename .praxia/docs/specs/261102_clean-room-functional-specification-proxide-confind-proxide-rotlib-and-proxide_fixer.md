@@ -186,9 +186,9 @@ $$W^{\text{lib}}_i=\sum_{a}P(a)\!\!\sum_{r\in\mathcal R^{\text{lib}}_i(a)}\!\!P(
 **Crowdedness modes** (`CrowdednessMode`, §3.9):
 
 - `ProbabilityWeighted` (default): the pruned fraction of prior probability mass,
-  $$C(i)=1-\frac{W^{\text{surv}}_i}{W^{\text{lib}}_i}\qquad(W^{\text{lib}}_i=0\Rightarrow C(i)=0).$$
+  $$C(i)=1-\frac{W^{\text{surv}}_i}{W^{\text{lib}}_i}\qquad(W^{\text{lib}}_i\le 0\text{ is an error}).$$
 - `PrunedCountFraction`: the pruned fraction of rotamer count,
-  $$C(i)=1-\frac{N_{\text{surv}}(i)}{N_{\text{lib}}(i)}\qquad(N_{\text{lib}}(i)=0\Rightarrow C(i)=0).$$
+  $$C(i)=1-\frac{N_{\text{surv}}(i)}{N_{\text{lib}}(i)}\qquad(N_{\text{lib}}(i)=0\text{ is an error; native glycine: }C(i)=0\text{, see below}).$$
 
 **Properties (both modes):**
 - $C(i)\in[0,1]$; $C(i)=0$: no backbone occlusion; $C(i)=1$: no rotamer fits.
@@ -214,7 +214,7 @@ Uncontested rotamers ($P_{\text{coll}}=0$) are counted. Hence $0\le N_{\tau_{\te
 - `Rms` (default): $$F(i)=\frac{1}{N_{\text{lib}}(i)}\sqrt{\frac{N_{\tau_{\text{lo}}}(i)^2+N_{\tau_{\text{hi}}}(i)^2}{2}}$$
 - `SingleThreshold`: $$F^{(1)}(i)=\frac{N_{\tau_{\text{lo}}}(i)}{N_{\text{lib}}(i)}$$
 
-Both lie in $[0,1]$; $F^{(1)}(i)\le F(i)$. $N_{\text{lib}}(i)=0\Rightarrow F=0$ (convention; no error). The freedom modes have no effect on any quantity other than `ConFind::freedom`.
+Both lie in $[0,1]$; $F^{(1)}(i)\le F(i)$. $N_{\text{lib}}(i)=0$ is an error (a native glycine gives $F=0$, §3.3). The freedom modes have no effect on any quantity other than `ConFind::freedom`.
 
 ---
 
@@ -407,11 +407,11 @@ impl ConFind {
 /// Compute residue structural freedom (§2.5) from surviving-rotamer collision probabilities.
 ///
 /// - `p_coll`: P_coll of the *contested* surviving rotamers only (those with P_coll > 0).
-/// - uncontested = n_surviving.saturating_sub(p_coll.len())   (P_coll = 0 < tau for any tau > 0)
+/// - uncontested = n_surviving - p_coll.len()   (P_coll = 0 < tau for any tau > 0)
 /// - N_lo = uncontested + count(p < tau_lo);  N_hi = uncontested + count(p < tau_hi)
 /// - Rms:             sqrt((N_lo^2 + N_hi^2) / 2) / n_library
 /// - SingleThreshold: N_lo / n_library
-/// - n_library == 0 returns 0.0.
+/// - Errors: n_library == 0, n_surviving > n_library, p_coll.len() > n_surviving.
 pub fn compute_freedom(
     mode: FreedomMode,
     p_coll: &[f64],
@@ -419,7 +419,7 @@ pub fn compute_freedom(
     n_library: usize,
     tau_lo: f64,
     tau_hi: f64,
-) -> f64;
+) -> Result<f64, ConFindError>;
 ```
 
 #### Precondition Validation (`src/precondition.rs`)
@@ -511,6 +511,18 @@ pub enum ConFindError {
     #[error("invalid configuration: {0}")]
     InvalidConfig(#[from] ConfigError),
 
+    #[error("residue {residue:?}: the rotamer library has no {aa} rotamer for its backbone bin")]
+    EmptyRotamerBin { residue: ResidueIndex, aa: &'static str },
+
+    #[error("residue {residue:?}: {aa} rotamer {rot_idx} has weight {weight}; expected a finite number >= 0")]
+    InvalidRotamerWeight { residue: ResidueIndex, aa: &'static str, rot_idx: usize, weight: f64 },
+
+    #[error("residue {residue:?}: inconsistent rotamer data: {reason}")]
+    InconsistentResidueCache { residue: ResidueIndex, reason: String },
+
+    #[error("inconsistent freedom input: {0}")]
+    InvalidFreedomInput(String),
+
     #[error("rotamer library error: {0}")]
     RotlibError(#[from] proxide_rotlib::RotlibError),
 
@@ -519,6 +531,8 @@ pub enum ConFindError {
 }
 ```
 `ConfigError` is specified in §3.9.3.
+
+**Missing or inconsistent rotamer data** (debt 3225). `cache_residue` returns `EmptyRotamerBin` when any of the 18 amino acids has no rotamer for the residue's bin; `evaluate_candidates` returns `InvalidRotamerWeight` for a negative or non-finite $P(a)\,P(r)$; `ResidueCache::crowdedness` returns `InconsistentResidueCache` when $N_{\text{lib}}=0$, $N_{\text{surv}}>N_{\text{lib}}$, $W^{\text{surv}}>W^{\text{lib}}$, a mass is not finite, $W^{\text{surv}}<0$ or $W^{\text{lib}}\le 0$ (exact comparisons, no clamp); `compute_freedom` returns `InvalidFreedomInput`. The `confind` binary exits non-zero and writes no output file.
 
 ---
 
@@ -529,13 +543,13 @@ pub enum ConFindError {
    - Queries the backbone spatial index (`ProximityGrid`) for heavy-atom clashes $\le d_{\text{clash}}$ using $S_{\text{clash}}$ per `CbClashPolicy` (§2.4), excluding the own-residue backbone.
    - Accumulates $W^{\text{lib}}$, $W^{\text{surv}}$, $N_{\text{lib}}$, $N_{\text{surv}}$ (both crowdedness modes are derivable from the same cache) and the per-neighbour-residue interference masses $I(i,j)$ (§3.8.3).
    - Alanine: $C_\beta$ is in $S_{\text{cont}}$ via `counts_as_sidechain`. Under `AllResidues`, $C_\beta$ of every amino acid is additionally in $S_{\text{clash}}$.
-   - Glycine residue: zero sidechain atoms placed; crowdedness defined as $0.0$.
+   - Glycine residue: zero sidechain atoms placed; `cache_residue` alone marks the cache `ResidueState::NativeGlycine` (`evaluate_candidates` never does so from a residue name), for which crowdedness and `ConFind::freedom` are defined as $0.0$. Every other residue needs at least one rotamer for each of the 18 amino acids, else `EmptyRotamerBin`.
 2. **`src/parallel.rs`** (Phase B):
    - Evaluates pairwise contact degrees for all candidate pairs $(i,j)$ with $\|C\alpha_i-C\alpha_j\|\le D_{\text{cut}}$.
    - Parallelised across chunks using `orx-parallel` or `rayon`.
    - Accumulates cross-rotamer heavy-atom contacts ($S_{\text{cont}}$, $\le d_{\text{cont}}$) weighted by $P(a)P(b)P(r_a)P(r_b)$ and normalises by $\Omega_i\Omega_j$.
    - Short-circuits to $0.0$ if $\Omega_i=0$ or $\Omega_j=0$ (no float division).
-3. **`src/freedom.rs`** (Phase C): `compute_freedom` (§3.1) implementing §2.5 and §3.8.2. Returns $0.0$ if $n_{\text{library}}=0$.
+3. **`src/freedom.rs`** (Phase C): `compute_freedom` (§3.1) implementing §2.5 and §3.8.2. Returns an error if $n_{\text{library}}=0$, $n_{\text{surviving}}>n_{\text{library}}$ or there are more contested rotamers than survivors; no clamp.
 4. **`src/params.rs`**:
    - Public default constants `CLASH_DIST = 2.0`, `CONT_DIST = 3.0`, `DCUT = 25.0`, `LO_COLL_PROB_CUT = 0.5`, `HI_COLL_PROB_CUT = 2.0` (the defaults of `Cutoffs`).
    - `aa_propensity(aa: &str) -> f64` returning percentage values $P(a)\in[1.5,8.8]$ with citations to Zheng et al. (2015).
@@ -627,7 +641,7 @@ $F$ is count-based: every rotamer counts once, irrespective of $P(a)$ and $P(r\m
 **Output**: $F(i)\in[0,1]$.
 
 **Error / edge cases**
-- $N_{\text{lib}}(i)=0$: $F(i)=0$ by convention (no error).
+- $N_{\text{lib}}(i)=0$: error, not a value (a native glycine, §3.3, gives $F(i)=0$).
 - $N_{\text{surv}}(i)=0$: $N_\tau=0$, $F=0$.
 - $\mathcal N(i)=\emptyset$: every $P_{\text{coll}}=0$, $F(i)=N_{\text{surv}}/N_{\text{lib}}$ (= 1 − pruned count fraction) in both freedom modes.
 - A rotamer with $P_{\text{coll}}=\tau$ exactly is *not* counted for that $\tau$.
@@ -640,7 +654,7 @@ $F$ is count-based: every rotamer counts once, irrespective of $P(a)$ and $P(r\m
 1. $N_{\text{lib}}=4,\ N_{\text{surv}}=2$, no neighbours: $F=\sqrt{(2^2+2^2)/2}/4=0.5$; `SingleThreshold`: $F^{(1)}=0.5$.
 2. $N_{\text{lib}}=10,\ N_{\text{surv}}=8$; four rotamers have $P_{\text{coll}}=\{0.3,0.7,1.5,2.5\}$, four have none: $N_{\tau_{\text{lo}}}=5$, $N_{\tau_{\text{hi}}}=7$, $F=\sqrt{37}/10\approx0.6083$ (tolerance $10^{-9}$); `SingleThreshold`: $F^{(1)}=0.5$.
 3. Boundary: a rotamer with $P_{\text{coll}}=0.5$ is excluded from $N_{\tau_{\text{lo}}}$ but included in $N_{\tau_{\text{hi}}}$.
-4. $N_{\text{lib}}=0\Rightarrow F=0$; $N_{\text{surv}}=0\Rightarrow F=0$.
+4. $N_{\text{lib}}=0$ is an error; $N_{\text{surv}}=0\Rightarrow F=0$.
 5. Invariants over random inputs: $0\le F\le1$; $F$ is non-increasing when any $P_{\text{coll}}$ increases; $F\le N_{\text{surv}}/N_{\text{lib}}$; $F^{(1)}\le F$.
 6. Contact multiplicity: duplicating atoms of a rotamer pair that already touch does not change $P_{\text{coll}}$.
 7. Pair symmetry: $\operatorname{near}(S_{\text{cont}}(r),S_{\text{cont}}(s);d_{\text{cont}})$ is symmetric in $(r,s)$.
@@ -659,7 +673,7 @@ The result is the prior probability mass of rotamers of $i$ that are eliminated,
 
 **Output**: $I(i,j)\in[0,Z_i]$, with $Z_i\le\sum_a P(a)/100\approx0.8837$ when each conditional distribution sums to $\le1$.
 
-**Edge cases**: $j=i$ is undefined (excluded; return $0$ or reject the query, but never test own backbone); missing atoms in $B_j$ simply remove those atoms from the set; $B_j=\emptyset\Rightarrow I=0$; no library rotamers $\Rightarrow I=0$; library lookup failure is an error.
+**Edge cases**: $j=i$ is undefined (excluded; return $0$ or reject the query, but never test own backbone); missing atoms in $B_j$ simply remove those atoms from the set; $B_j=\emptyset\Rightarrow I=0$; native glycine (no rotamers) $\Rightarrow I=0$; an amino acid without a rotamer at any other residue is an error; library lookup failure is an error.
 
 **Acceptance tests** (kernel level; defaults unless stated)
 1. One amino acid with $P(a)=10$, three rotamers with $P=\{0.5,0.3,0.2\}$; rotamer 1 clashes (through a non-$C_\beta$ atom) only with $B_j$; rotamer 2 clashes (non-$C_\beta$ atoms) with $B_j$ and $B_k$; rotamer 3 clashes with nothing: $I(i,j)=0.1(0.5+0.3)=0.08$, $I(i,k)=0.1\cdot0.3=0.03$, $I(i,i)$ not evaluated.
@@ -715,7 +729,7 @@ $R_{\max}$ is computed from the loaded library at construction. $D_{\text{cut}}$
 4. $2\max_aR_{\max}(a)+3.0\le25.0$ for the shipped library (else load fails).
 5. Exactness: for random placed pairs with $\|C\alpha_i-C\alpha_j\|>D_{\text{cut}}^{\min}$, no rotamer pair has any atom pair within $3.0$ Å.
 
-Convention notes: $N_{\text{lib}}=0\Rightarrow F=0$ is a chosen convention; library-derived $R_{\max}$ is sufficient for exactness while $25.0$ Å is retained as a validated default.
+Convention notes: native glycine $\Rightarrow F=0$ is a chosen convention, while $N_{\text{lib}}=0$ is otherwise an error; library-derived $R_{\max}$ is sufficient for exactness while $25.0$ Å is retained as a validated default.
 
 ---
 
