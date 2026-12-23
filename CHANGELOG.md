@@ -12,7 +12,7 @@ they exist only in source builds that opt in.
 ## [Unreleased]
 
 ### Changed (behaviour)
-- The force-field XML parser (`load_forcefield`, `load_force_field`, `parse_forcefield_xml`, `OutputSpec.force_field`) now raises instead of returning an empty or partial force field:
+- The force-field XML parser (`load_forcefield`, `load_force_field`, `parse_forcefield_xml`, `OutputSpec.force_field`) now raises for files with `<Include>` and for documents where nothing was parsed, instead of returning success. Other unsupported sections (for example Urey-Bradley and NBFIX) are still ignored.
   - A file with `<Include>` raises an error naming the included files. Includes are not resolved. Shipped files affected: `charmm/charmm36.xml`, `water/opc_standard.xml`, `openmm_bundled/amber14-all.xml` and `openmm_bundled/amber19-all.xml`.
   - A document that yields no supported parameters or templates raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
 - Rust: `ParseError` has two new variants, `UnsupportedInclude` and `EmptyForceField`.

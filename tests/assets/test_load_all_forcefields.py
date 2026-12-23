@@ -82,7 +82,18 @@ class TestLoadAllForceFields:
                 _proxider.load_forcefield(str(xml_file))
             return
 
-        assert isinstance(_proxider.load_forcefield(str(xml_file)), dict)
+        result = _proxider.load_forcefield(str(xml_file))
+        collections = (
+            "atom_types",
+            "residue_templates",
+            "harmonic_bonds",
+            "harmonic_angles",
+            "proper_torsions",
+            "improper_torsions",
+            "nonbonded_params",
+            "gbsa_obc_params",
+        )
+        assert any(len(result.get(key, ())) for key in collections)
 
 
 class TestGaffXmlFiles:

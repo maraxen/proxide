@@ -73,7 +73,7 @@ let structure = ProcessedStructure::from_raw(raw);
 // Load an OpenMM XML force field
 let ff = parse_forcefield_xml("amber14/protein.ff14SB.xml")?;
 let template = ff.get_residue("ALA").expect("ALA not in force field");
-let atom_type = ff.get_atom_type("CT").expect("atom type not found");
+let atom_type = ff.get_atom_type("protein-CT").expect("atom type not found");
 
 // Control output format
 let spec = OutputSpec {
