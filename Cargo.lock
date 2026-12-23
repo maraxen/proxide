@@ -2988,6 +2988,7 @@ dependencies = [
  "proxide-io",
  "proxide-physics",
  "proxide-rotlib",
+ "proxide-units",
  "proxide_rs",
  "serde",
  "serde_json",

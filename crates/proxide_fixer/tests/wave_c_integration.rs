@@ -153,4 +153,11 @@ fn case_three_1crn_is_complete() {
         .count();
     assert_eq!(disulfides, 3);
     assert!(protein_charge(&system).abs() < 0.01);
+
+    let atomic = system.to_atomic_system().expect("complete");
+    let charges = atomic.charges.expect("charges");
+    assert_eq!(charges.len(), system.atoms.len());
+    for (charge, atom) in charges.iter().zip(&system.atoms) {
+        assert_eq!(Some(*charge), atom.charge);
+    }
 }
