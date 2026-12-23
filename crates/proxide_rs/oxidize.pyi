@@ -50,9 +50,9 @@ class AtomicSystem:
   # Minimal stub based on usage, refine as needed
   pass
 
-def parse_pdb(path: str, altloc: str = "occupancy") -> dict[str, Any]: ...
+def parse_pdb(path: str, altloc: str = "all") -> dict[str, Any]: ...
 def parse_mmcif(
-  path: str, numbering: str = "auth", altloc: str = "occupancy"
+  path: str, numbering: str = "auth", altloc: str = "all"
 ) -> dict[str, Any]: ...
 def _resolve_altlocs(
   atom_names: list[str],
@@ -76,6 +76,7 @@ def project_to_mpnn_batch(
   noise_seed: int = 0,
   compute_physics: bool = False,
   numbering: str = "auth",
+  modified_residue_typing: str = "parent_residue",
 ) -> dict[str, Any]: ...
 def load_forcefield(path: str) -> dict[str, Any]: ...
 def assign_gaff_atom_types(coordinates: Any, elements: list[str]) -> list[str | None]: ...

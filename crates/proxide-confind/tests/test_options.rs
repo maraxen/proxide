@@ -179,7 +179,9 @@ fn policy_matrix_all_combinations_run_and_stay_bounded() {
                         for (&(i, _), &v) in interf.pairs.iter().zip(&interf.degrees) {
                             let rc = cf.residue_cache(i).unwrap();
                             let z = rc.omega_lib / 100.0;
-                            let cw = rc.crowdedness(CrowdednessMode::ProbabilityWeighted);
+                            let cw = rc
+                                .crowdedness(CrowdednessMode::ProbabilityWeighted)
+                                .unwrap();
                             assert!(v >= 0.0 && v <= z * cw + 1e-12, "{ctx}: I = {v}");
                         }
                     }
@@ -268,7 +270,7 @@ fn cb_clash_policy_monotonicity() {
             assert!(b.n_surviving <= a.n_surviving, "{name} {r:?}");
             for mode in CROWD {
                 assert!(
-                    b.crowdedness(mode) >= a.crowdedness(mode) - 1e-12,
+                    b.crowdedness(mode).unwrap() >= a.crowdedness(mode).unwrap() - 1e-12,
                     "{name} {r:?} {mode}"
                 );
             }

@@ -2739,6 +2739,7 @@ dependencies = [
  "getrandom 0.2.17",
  "log",
  "orx-parallel",
+ "prost",
  "proxide-core",
  "proxide-geometry",
  "proxide-io",
