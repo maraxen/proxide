@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -331,7 +332,7 @@ def _assets_dir() -> Path:
   return Path(__file__).parent.parent.parent / "assets"
 
 
-def resolve_force_field_path(name: str) -> Path:
+def resolve_force_field_path(name: str | os.PathLike[str]) -> Path:
   """Resolve a force field name or path to the XML file it names.
 
   Rules, applied in order:
@@ -355,6 +356,7 @@ def resolve_force_field_path(name: str) -> Path:
   Raises:
     ValueError: If no file matches, or a bare name matches several files.
   """
+  name = os.fspath(name)
   candidate = Path(name)
   if candidate.is_file():
     return candidate
@@ -383,14 +385,15 @@ def resolve_force_field_path(name: str) -> Path:
   if not matches:
     raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
   listed = ", ".join(str(p.relative_to(asset_dir)) for p in matches)
+  example = matches[0].relative_to(asset_dir).with_suffix("").as_posix()
   raise ValueError(
     f"Force field name {name!r} is ambiguous: it matches {len(matches)} files ({listed}). "
-    "Pass the path under the assets folder, for example 'amber/...'."
+    f"Pass the path under the assets folder, for example '{example}'."
   )
 
 
 def load_force_field(
-  name_or_path: str,
+  name_or_path: str | os.PathLike[str],
 ) -> FullForceField:
   """Load force field from disk or assets. See ``resolve_force_field_path``.
 
