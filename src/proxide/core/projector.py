@@ -285,12 +285,22 @@ def _bond_angle_forces(topology: Any, constants: Any, n_atoms: int) -> list[Any]
     params = _finite("angle_params", np.asarray(constants.angle_params, dtype=float))
     if params.shape != (len(angles), 2):
       raise ValueError(f"angle_params: expected ({len(angles)}, 2), got {params.shape}")
-    bad_theta = (params[:, 0] <= 0.0) | (params[:, 0] > np.pi)
-    if np.any(bad_theta):
-      bad = int(np.flatnonzero(bad_theta)[0])
+    # The parser writes [0, 0] for an angle it could not parameterize (md_params.rs). Only that
+    # all-zero row is refused. theta0 = 0 with k > 0 is a real term. A linear reference angle
+    # is stored as float32 pi, which is slightly above np.pi, so the upper bound has a tolerance.
+    missing = (params[:, 0] == 0.0) & (params[:, 1] == 0.0)
+    if np.any(missing):
+      bad = int(np.flatnonzero(missing)[0])
       raise ValueError(
-        f"angle_params: angle {angles[bad].tolist()} has theta {params[bad, 0]} rad; a zero row "
-        "marks a missing parameter"
+        f"angle_params: angle {angles[bad].tolist()} has the all-zero row the parser writes for a "
+        "missing parameter"
+      )
+    out_of_range = (params[:, 0] < 0.0) | (params[:, 0] > np.pi + 1e-6)
+    if np.any(out_of_range):
+      bad = int(np.flatnonzero(out_of_range)[0])
+      raise ValueError(
+        f"angle_params: angle {angles[bad].tolist()} has theta {params[bad, 0]} rad, "
+        "outside [0, pi]"
       )
     force = HarmonicAngleForce()
     for (i, j, k_), (theta, k) in zip(angles, params, strict=True):

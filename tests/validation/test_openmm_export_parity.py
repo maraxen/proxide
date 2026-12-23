@@ -537,6 +537,51 @@ def test_atomic_export_zero_bond_row_raises():
         system.to_openmm_system()
 
 
+def _single_angle_system(theta: float, k: float, coords):
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    return AtomicSystem(
+        topology=MolecularTopology(
+            elements=["C", "C", "C"], angles=jnp.asarray([[0, 1, 2]], dtype=jnp.int32)
+        ),
+        state=AtomicState(coordinates=jnp.asarray(coords)),
+        constants=AtomicConstants(angle_params=jnp.asarray([[theta, k]])),
+        atom_mask=jnp.ones(3),
+    )
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_linear_angle_float32_pi_accepted():
+    """A linear reference angle, stored as float32 pi, is valid input (it is > np.pi as float64)."""
+    import openmm as mm
+
+    theta = float(np.float32(np.pi))
+    coords = np.array([[-1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])  # straight: angle pi
+    omm = _single_angle_system(theta, 50.0, coords).to_openmm_system()
+    assert any(isinstance(f, mm.HarmonicAngleForce) for f in omm.getForces())
+    energies = _energies_by_class(omm, coords * 0.1)
+    assert energies["HarmonicAngleForce"] == pytest.approx(0.0, abs=1e-6)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_zero_theta0_with_k_accepted():
+    """theta0 = 0 with k > 0 is a real term (the parser's missing marker is only all-zero)."""
+    k_kcal = 2.0
+    coords = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])  # 90 degrees
+    omm = _single_angle_system(0.0, k_kcal, coords).to_openmm_system()
+    energies = _energies_by_class(omm, coords * 0.1)
+    expected = 0.5 * k_kcal * 4.184 * (np.pi / 2) ** 2
+    assert energies["HarmonicAngleForce"] == pytest.approx(expected, rel=1e-6)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_zero_marker_angle_row_raises():
+    """The parser writes [0, 0] for an angle it could not parameterize; the export refuses it."""
+    coords = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    with pytest.raises(ValueError, match="missing parameter"):
+        _single_angle_system(0.0, 0.0, coords).to_openmm_system()
+
+
 @requires_optional("openmm", extra="openmm")
 def test_atomic_export_angle_is_read_as_radians():
     """FR-24: angle_params hold theta in radians. At theta0 + 0.1 rad the energy is 0.5 k (0.1)^2."""
