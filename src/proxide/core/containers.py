@@ -287,36 +287,136 @@ class Protein:
     """Return a new Protein instance with the specified fields replaced."""
     return dataclasses.replace(self, **kwargs)
 
-  def to_openmm_system(self, coulomb14scale: float = 1.0, lj14scale: float = 1.0) -> Any:
-    """Convert to OpenMM system."""
-    # Convert Protein to AtomicSystem or use its fields directly if possible
-    # Given the complexity of full conversion, we might need to be clever
-    # For now, let's assume we can create an AtomicSystem representation or access necessary fields.
-    # This is a simplification.
+  def to_openmm_system(
+    self,
+    coulomb14scale: float | None = None,
+    lj14scale: float | None = None,
+    nonbonded_cutoff: float | None = None,
+  ) -> Any:
+    """Export the parameterized Protein as an OpenMM System (sprint 236 FR-23).
+
+    Written: bonds, angles, torsions and impropers, nonbonded (charges, LJ,
+    exclusions and the 1-4 rows in ``pairs_14``/``exception_14_params``), and
+    CMAP when present (ff19SB). The 1-4 rows are already scaled, so the scale
+    arguments are refused. ``constrained_bonds`` stay in ``bonds``: the system
+    is unconstrained. Not exported: implicit solvent.
+
+    Known gap: the improper torsion term does not yet match OpenMM (sprint 236
+    A15); see tests/validation/test_openmm_export_parity.py.
+
+    Args:
+      coulomb14scale: Must be None; refused otherwise.
+      lj14scale: Must be None; refused otherwise.
+      nonbonded_cutoff: Cutoff in nm, or None for no cutoff.
+
+    Returns:
+      openmm.System.
+
+    Raises:
+      ValueError: no force-field parameters, unparameterized atoms, Urey-Bradley
+        terms or virtual sites present, a scale argument given, or a partial or
+        missing array the export needs.
+
+    """
     from proxide.core.atomic_system import (
+      AtomicConstants,
       AtomicState,
       AtomicSystem,
       MolecularTopology,
     )
-    from proxide.core.projector import OpenMMSpec, project_to_openmm_system
+    from proxide.core.projector import _build_openmm_system
 
-    # Ensure coordinates are not None
-    coords = self.full_coordinates if self.full_coordinates is not None else jnp.zeros((0, 3))
+    for name, value in (("coulomb14scale", coulomb14scale), ("lj14scale", lj14scale)):
+      if value is not None:
+        raise ValueError(
+          f"Protein.to_openmm_system: {name} is refused; the 1-4 pairs of a Protein are "
+          "already scaled (pairs_14, exception_14_params)"
+        )
 
-    # Attempt to extract fields
-    # Note: This is an incomplete conversion, but mimics the requested interface.
+    parameter_fields = (
+      self.charges,
+      self.sigmas,
+      self.epsilons,
+      self.bond_params,
+      self.angle_params,
+      self.dihedral_params,
+    )
+    if all(p is None for p in parameter_fields):
+      raise ValueError(
+        "Protein.to_openmm_system: the Protein has no force-field parameters; parse it with "
+        "parameterize_md=True and a force field"
+      )
+    if self.unparameterized_atoms is not None and np.size(self.unparameterized_atoms):
+      n_bad = np.size(self.unparameterized_atoms)
+      raise ValueError(
+        f"Protein.to_openmm_system: unparameterized_atoms is not empty ({n_bad} atoms); "
+        "refusing to export atoms without parameters"
+      )
+    if self.urey_bradley_bonds is not None and np.size(self.urey_bradley_bonds):
+      raise ValueError(
+        "Protein.to_openmm_system: urey_bradley_bonds present; "
+        "Urey-Bradley terms cannot be exported"
+      )
+    if self.virtual_site_def is not None and np.size(self.virtual_site_def):
+      raise ValueError(
+        "Protein.to_openmm_system: virtual_site_def present; "
+        "virtual sites cannot be exported"
+      )
+    if (self.pairs_14 is None) != (self.exception_14_params is None):
+      raise ValueError(
+        "Protein.to_openmm_system: pairs_14 and exception_14_params "
+        "must both be present or both absent"
+      )
+    if (
+      self.proper_dihedrals is not None
+      and np.size(self.proper_dihedrals)
+      and self.pairs_14 is None
+    ):
+      raise ValueError(
+        "Protein.to_openmm_system: proper dihedrals but no pairs_14 rows; "
+        "the 1-4 pairs cannot be written"
+      )
+    cmap_parts = (self.cmap_torsions, self.cmap_indices, self.cmap_energy_grids)
+    n_cmap = sum(p is not None for p in cmap_parts)
+    if 0 < n_cmap < len(cmap_parts):
+      raise ValueError("Protein.to_openmm_system: CMAP arrays are partial")
+    cmap = cmap_parts if n_cmap else None
+
+    n_atoms = len(self.elements) if self.elements is not None else 0
+    # Coordinates do not enter an OpenMM System; the shape placeholder is only for AtomicState.
+    coords = (
+      self.full_coordinates if self.full_coordinates is not None else np.zeros((n_atoms, 3))
+    )
     system = AtomicSystem(
-      # The Protein's own per-atom elements and names: this was an empty
-      # MolecularTopology(), so the projector treated every atom -- hydrogens
-      # included -- as carbon (review #8). Formats with no per-atom
-      # elements (Atom37/Atom14) now raise there instead.
-      topology=MolecularTopology(elements=self.elements, atom_names=self.atom_names),
+      topology=MolecularTopology(
+        elements=self.elements,
+        atom_names=self.atom_names,
+        bonds=self.bonds,
+        angles=self.angles,
+        proper_dihedrals=self.proper_dihedrals,
+        impropers=self.impropers,
+      ),
       state=AtomicState(coordinates=coords),
+      constants=AtomicConstants(
+        charges=self.charges,
+        sigmas=self.sigmas,
+        epsilons=self.epsilons,
+        bond_params=self.bond_params,
+        angle_params=self.angle_params,
+        dihedral_params=self.dihedral_params,
+        improper_params=self.improper_params,
+      ),
       atom_mask=self.full_atom_mask,
     )
-
-    spec = OpenMMSpec(coulomb14scale=coulomb14scale, lj14scale=lj14scale)
-    return project_to_openmm_system(system, spec)
+    return _build_openmm_system(
+      system,
+      coulomb14scale=None,
+      lj14scale=None,
+      nonbonded_cutoff=nonbonded_cutoff,
+      pairs_14=self.pairs_14,
+      exception_14_params=self.exception_14_params,
+      cmap=cmap,
+    )
 
   def to_openmm_topology(self) -> Any:
     """Convert to OpenMM topology."""

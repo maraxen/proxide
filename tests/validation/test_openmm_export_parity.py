@@ -1,0 +1,424 @@
+"""OpenMM export parity (sprint 236 FR-23 and FR-24).
+
+The reference is OpenMM's own ``ForceField.createSystem`` on the same file and
+coordinates, read from the force-field XML. Energies are compared per term on
+the Reference platform with ``NoCutoff``. Tolerance: 0.01 kJ/mol plus 1e-5 of
+the reference term.
+
+``protein_export`` tests go through ``Protein.to_openmm_system``; ``atomic_export``
+tests go through ``AtomicSystem.to_openmm_system``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from tests._optional import requires_optional
+
+UBIQUITIN_PDB = Path("crates/proxide-tmalign/tests/data/ubiquitin_1ubq_A.pdb")
+FORCE_FIELDS = ["protein.ff14SB.xml", "protein.ff19SB.xml"]
+# AMBER's 1-4 scaling, from the NonbondedForce element of both XML files.
+COULOMB14 = 0.8333333333333334
+LJ14 = 0.5
+TERM_CLASSES = (
+    "HarmonicBondForce",
+    "HarmonicAngleForce",
+    "NonbondedForce",
+    "CMAPTorsionForce",
+)
+# Reason recorded on the torsion-with-impropers xfail; see the report of sprint 236.
+IMPROPER_XFAIL = (
+    "A15 failed: proxide's improper list differs from OpenMM's (fewer terms, "
+    "different atom order), so torsions-with-impropers differ by about 27 kJ/mol "
+    "on 1UBQ. Fix the parser's improper list (Rust, out of scope for this change)."
+)
+
+
+def _energies_by_class(system, positions) -> dict[str, float]:
+    """Potential energy per force class (kJ/mol), each force in its own group."""
+    import openmm as mm
+    from openmm import unit as u
+
+    for i, force in enumerate(system.getForces()):
+        force.setForceGroup(i)
+        if isinstance(force, mm.NonbondedForce):
+            force.setNonbondedMethod(mm.NonbondedForce.NoCutoff)
+    context = mm.Context(
+        system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference")
+    )
+    context.setPositions(positions)
+    out: dict[str, float] = {}
+    for i, force in enumerate(system.getForces()):
+        name = type(force).__name__
+        state = context.getState(getEnergy=True, groups={i})
+        energy = state.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+        out[name] = out.get(name, 0.0) + energy
+    return out
+
+
+def _assert_parity(omm: dict[str, float], ref: dict[str, float], terms) -> None:
+    for term in terms:
+        assert term in omm, f"{term}: no force in the proxide system"
+        tol = 0.01 + 1e-5 * abs(ref[term])
+        assert omm[term] == pytest.approx(ref[term], abs=tol), (
+            f"{term}: proxide {omm[term]:.4f} kJ/mol, OpenMM {ref[term]:.4f} kJ/mol"
+        )
+
+
+@pytest.fixture(scope="module", params=FORCE_FIELDS)
+def ubiquitin(request, tmp_path_factory):
+    """1UBQ with hydrogens placed by OpenMM, the OpenMM reference system and its energies."""
+    from openmm import app
+
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    ff_name = request.param
+    ff_path = str(resolve_force_field_path(ff_name))
+    forcefield = app.ForceField(ff_path)
+    pdb = app.PDBFile(str(UBIQUITIN_PDB))
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    modeller.addHydrogens(forcefield)
+    out = tmp_path_factory.mktemp("openmm_parity") / f"ubq_{ff_name}.pdb"
+    with open(out, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
+    pdb = app.PDBFile(str(out))
+    reference = forcefield.createSystem(
+        pdb.topology,
+        nonbondedMethod=app.NoCutoff,
+        constraints=None,
+        rigidWater=False,
+        removeCMMotion=False,
+    )
+    return {
+        "name": ff_name,
+        "path": ff_path,
+        "pdb": str(out),
+        "positions": pdb.positions,
+        "atom_names": [a.name for a in pdb.topology.atoms()],
+        "reference": _energies_by_class(reference, pdb.positions),
+    }
+
+
+def _parameterized_protein(ubq):
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    spec = OutputSpec(
+        coord_format=CoordFormat.Full,
+        parameterize_md=True,
+        force_field=ubq["path"],
+        add_hydrogens=False,
+    )
+    return parse_structure(ubq["pdb"], spec)
+
+
+def _torsion_total(omm: dict[str, float]) -> float:
+    return omm.get("PeriodicTorsionForce", 0.0)
+
+
+# ---------------------------------------------------------------- protein_export
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_bonds_angles_nonbonded_cmap_match_openmm(ubiquitin):
+    """Every term except torsions-with-impropers: bonds, angles, nonbonded and CMAP."""
+    protein = _parameterized_protein(ubiquitin)
+    assert list(protein.atom_names) == ubiquitin["atom_names"]
+    omm = _energies_by_class(protein.to_openmm_system(), ubiquitin["positions"])
+    ref = ubiquitin["reference"]
+    # The export writes CMAP only when the force field has it (ff19SB).
+    assert ("CMAPTorsionForce" in omm) == ("CMAPTorsionForce" in ref)
+    _assert_parity(omm, ref, [t for t in TERM_CLASSES if t in ref])
+
+
+@requires_optional("openmm", extra="openmm")
+@pytest.mark.xfail(strict=True, reason=IMPROPER_XFAIL)
+def test_protein_export_torsions_with_impropers_match_openmm(ubiquitin):
+    """Torsions with impropers, summed over proxide's proper and improper forces."""
+    protein = _parameterized_protein(ubiquitin)
+    omm = _energies_by_class(protein.to_openmm_system(), ubiquitin["positions"])
+    ref = ubiquitin["reference"]
+    _assert_parity(
+        {"PeriodicTorsionForce": _torsion_total(omm)},
+        {"PeriodicTorsionForce": ref["PeriodicTorsionForce"]},
+        ["PeriodicTorsionForce"],
+    )
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_without_parameters_raises():
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    bare = parse_structure("tests/data/5awl.pdb", OutputSpec(coord_format=CoordFormat.Full))
+    with pytest.raises(ValueError, match="no force-field parameters"):
+        bare.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_unparameterized_atoms_raise(ubiquitin):
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(protein, unparameterized_atoms=np.array([0]))
+    with pytest.raises(ValueError, match="unparameterized_atoms"):
+        flagged.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_urey_bradley_raises(ubiquitin):
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(protein, urey_bradley_bonds=np.array([[0, 1, 2]]))
+    with pytest.raises(ValueError, match="urey_bradley"):
+        flagged.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_virtual_sites_raise(ubiquitin):
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(protein, virtual_site_def=np.array([[0, 1, 2, 3]]))
+    with pytest.raises(ValueError, match="virtual_site"):
+        flagged.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_coulomb14scale_argument_raises(ubiquitin):
+    protein = _parameterized_protein(ubiquitin)
+    with pytest.raises(ValueError, match="coulomb14scale"):
+        protein.to_openmm_system(coulomb14scale=COULOMB14)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_lj14scale_argument_raises(ubiquitin):
+    protein = _parameterized_protein(ubiquitin)
+    with pytest.raises(ValueError, match="lj14scale"):
+        protein.to_openmm_system(lj14scale=LJ14)
+
+
+# ---------------------------------------------------------------- atomic_export
+
+
+def _ring_system(n: int, *, angle_theta: float = 1.9, charges=None, sigmas=None, epsilons=None):
+    """An n-membered ring of carbons with every 1-2, 1-3 and 1-4 term listed once per path."""
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    bonds = [(i, (i + 1) % n) for i in range(n)]
+    angles = [((i - 1) % n, i, (i + 1) % n) for i in range(n)]
+    dihedrals = []
+    for i in range(n):
+        # Walk three bonds one way round the ring, both directions.
+        dihedrals.append((i, (i + 1) % n, (i + 2) % n, (i + 3) % n))
+        dihedrals.append((i, (i - 1) % n, (i - 2) % n, (i - 3) % n))
+    ones = np.ones(n)
+    constants = AtomicConstants(
+        charges=jnp.asarray(charges if charges is not None else ones * 0.1),
+        sigmas=jnp.asarray(sigmas if sigmas is not None else ones * 3.4),
+        epsilons=jnp.asarray(epsilons if epsilons is not None else ones * 0.1),
+        bond_params=jnp.asarray(np.tile([1.5, 300.0], (n, 1))),
+        angle_params=jnp.asarray(np.tile([angle_theta, 50.0], (n, 1))),
+        dihedral_params=jnp.asarray(np.tile([2.0, 0.0, 1.0], (len(dihedrals), 1))),
+    )
+    return AtomicSystem(
+        topology=MolecularTopology(
+            elements=["C"] * n,
+            atom_names=[f"C{i}" for i in range(n)],
+            bonds=jnp.asarray(bonds, dtype=jnp.int32),
+            angles=jnp.asarray(angles, dtype=jnp.int32),
+            proper_dihedrals=jnp.asarray(dihedrals, dtype=jnp.int32),
+        ),
+        state=AtomicState(coordinates=jnp.zeros((n, 3))),
+        constants=constants,
+        atom_mask=jnp.ones(n),
+    )
+
+
+def _plain(value) -> float:
+    """A float from an OpenMM Quantity in its own unit, or a plain float."""
+    return float(value.value_in_unit(value.unit)) if hasattr(value, "unit") else float(value)
+
+
+def _nonbonded_exceptions(omm_system) -> dict[tuple[int, int], tuple[float, float, float]]:
+    from openmm import NonbondedForce
+
+    nb = [f for f in omm_system.getForces() if isinstance(f, NonbondedForce)][0]
+    out = {}
+    for i in range(nb.getNumExceptions()):
+        a, b, q, s, e = nb.getExceptionParameters(i)
+        key = tuple(sorted((a, b)))
+        assert key not in out, f"pair {key} written twice"
+        out[key] = (_plain(q), _plain(s), _plain(e))
+    return out
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_1ubq_exceptions_match_protein_on_dihedral_pairs(ubiquitin):
+    """AtomicSystem takes its 1-4 pairs from proper-dihedral ends.
+
+    It must write exactly the Protein's exceptions for the 1-2, 1-3 pairs and the
+    1-4 pairs that have a dihedral, with the Protein's values. The Protein's 1-4
+    rows without a dihedral (zero-k torsions the Rust topology drops) are absent
+    from AtomicSystem; that gap is reported, not hidden.
+    """
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    protein = _parameterized_protein(ubiquitin)
+    system = AtomicSystem(
+        topology=MolecularTopology(
+            elements=protein.elements,
+            atom_names=protein.atom_names,
+            bonds=protein.bonds,
+            angles=protein.angles,
+            proper_dihedrals=protein.proper_dihedrals,
+            impropers=protein.impropers,
+        ),
+        state=AtomicState(coordinates=jnp.asarray(np.asarray(protein.full_coordinates))),
+        constants=AtomicConstants(
+            charges=protein.charges,
+            sigmas=protein.sigmas,
+            epsilons=protein.epsilons,
+            bond_params=protein.bond_params,
+            angle_params=protein.angle_params,
+            dihedral_params=protein.dihedral_params,
+            improper_params=protein.improper_params,
+        ),
+        atom_mask=protein.full_atom_mask,
+    )
+    from_protein = _nonbonded_exceptions(protein.to_openmm_system())
+    from_atoms = _nonbonded_exceptions(
+        system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14)
+    )
+    excluded = {
+        tuple(sorted((int(i), int(j)))) for i, j in np.asarray(protein.bonds)
+    } | {tuple(sorted((int(i), int(k)))) for i, _, k in np.asarray(protein.angles)}
+    dihedral_ends = {tuple(sorted((int(i), int(l)))) for i, _, _, l in np.asarray(protein.proper_dihedrals)}
+    expected = {pair for pair in from_protein if pair in excluded or pair in dihedral_ends}
+    assert set(from_atoms) == expected
+    for pair in expected:
+        assert from_atoms[pair] == pytest.approx(from_protein[pair], rel=1e-6, abs=1e-9), pair
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_angle_is_read_as_radians():
+    """FR-24: angle_params hold theta in radians. At theta0 + 0.1 rad the energy is 0.5 k (0.1)^2."""
+    import openmm as mm
+    from openmm import unit as u
+
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    theta0, k_kcal = 1.8242, 50.0
+    theta = theta0 + 0.1
+    coords = np.array(
+        [[np.cos(theta), np.sin(theta), 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
+    )
+    system = AtomicSystem(
+        topology=MolecularTopology(
+            elements=["C", "C", "C"], angles=jnp.asarray([[0, 1, 2]], dtype=jnp.int32)
+        ),
+        state=AtomicState(coordinates=jnp.asarray(coords)),
+        constants=AtomicConstants(angle_params=jnp.asarray([[theta0, k_kcal]])),
+        atom_mask=jnp.ones(3),
+    )
+    omm = system.to_openmm_system()
+    force = [f for f in omm.getForces() if isinstance(f, mm.HarmonicAngleForce)][0]
+    _, _, _, theta_omm, k_omm = force.getAngleParameters(0)
+    assert theta_omm.value_in_unit(u.radian) == pytest.approx(theta0, abs=1e-6)
+    assert k_omm.value_in_unit(u.kilojoule_per_mole / u.radian**2) == pytest.approx(k_kcal * 4.184)
+    energies = _energies_by_class(omm, coords * 0.1)
+    expected = 0.5 * k_kcal * 4.184 * 0.1**2
+    assert energies["HarmonicAngleForce"] == pytest.approx(expected, rel=1e-6)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_one_exception_per_pair_six_ring():
+    """6-ring: each 1-4 pair is reached by two dihedrals and no 1-4 pair is a 1-3 pair.
+
+    Expected exceptions: 6 (1-2) + 6 (1-3) + 3 (1-4, each once) = 15.
+    """
+    system = _ring_system(6)
+    omm = system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14)
+    exc = _nonbonded_exceptions(omm)
+    assert len(exc) == 15
+    q, sig, eps = exc[(0, 3)]
+    assert q == pytest.approx(0.1 * 0.1 * COULOMB14)
+    assert eps == pytest.approx(0.1 * LJ14 * 4.184)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_1_3_pair_wins_over_1_4_five_ring():
+    """5-ring: every 1-4 pair is also a 1-3 pair, so it is excluded and written once."""
+    system = _ring_system(5)
+    omm = system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14)
+    exc = _nonbonded_exceptions(omm)
+    assert len(exc) == 10  # 5 (1-2) + 5 (1-3)
+    for pair in [(0, 2), (1, 3), (2, 4), (0, 3), (1, 4)]:
+        assert exc[tuple(sorted(pair))][0] == 0.0
+        assert exc[tuple(sorted(pair))][2] == 0.0
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_partial_nonbonded_raises():
+    system = _ring_system(4)
+    system = dataclasses.replace(system, constants=dataclasses.replace(system.constants, sigmas=None))
+    with pytest.raises(ValueError, match="sigmas"):
+        system.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_no_nonbonded_force_without_nonbonded_params():
+    import openmm as mm
+
+    system = _ring_system(4)
+    system = dataclasses.replace(
+        system,
+        constants=dataclasses.replace(system.constants, charges=None, sigmas=None, epsilons=None),
+    )
+    omm = system.to_openmm_system()
+    assert not [f for f in omm.getForces() if isinstance(f, mm.NonbondedForce)]
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_unknown_keyword_raises():
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        _ring_system(4).to_openmm_system(not_a_keyword=1)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_box_gives_cutoff_periodic_with_box_set():
+    import openmm as mm
+    from openmm import unit as u
+
+    from proxide.core.atomic_system import AtomicState
+
+    system = _ring_system(4)
+    box = np.diag([30.0, 31.0, 32.0])  # Angstrom
+    system = dataclasses.replace(
+        system,
+        state=AtomicState(coordinates=system.state.coordinates, box_vectors=jnp.asarray(box)),
+    )
+    omm = system.to_openmm_system(nonbonded_cutoff=0.9)
+    nb = [f for f in omm.getForces() if isinstance(f, mm.NonbondedForce)][0]
+    assert nb.getNonbondedMethod() == mm.NonbondedForce.CutoffPeriodic
+    assert nb.getCutoffDistance().value_in_unit(u.nanometer) == pytest.approx(0.9)
+    vectors = omm.getDefaultPeriodicBoxVectors()
+    assert [v[i].value_in_unit(u.nanometer) for i, v in enumerate(vectors)] == pytest.approx(
+        [3.0, 3.1, 3.2]
+    )
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_no_box_is_no_cutoff_or_cutoff_non_periodic():
+    import openmm as mm
+    from openmm import unit as u
+
+    system = _ring_system(4)
+    nb = [f for f in system.to_openmm_system().getForces() if isinstance(f, mm.NonbondedForce)][0]
+    assert nb.getNonbondedMethod() == mm.NonbondedForce.NoCutoff
+    nb = [
+        f
+        for f in system.to_openmm_system(nonbonded_cutoff=1.2).getForces()
+        if isinstance(f, mm.NonbondedForce)
+    ][0]
+    assert nb.getNonbondedMethod() == mm.NonbondedForce.CutoffNonPeriodic
+    assert nb.getCutoffDistance().value_in_unit(u.nanometer) == pytest.approx(1.2)
+

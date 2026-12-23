@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol
 
+import numpy as np
 from flax.struct import dataclass
 
 if TYPE_CHECKING:
@@ -179,248 +180,356 @@ def _omm_element(symbol: str, index: int) -> Any:
     raise ValueError(f"atom {index}: unknown element symbol {symbol!r}") from e
 
 
+_KJ_PER_KCAL = 4.184
+_NM_PER_ANGSTROM = 0.1
+
+
+def _finite(name: str, arr: np.ndarray) -> np.ndarray:
+  if not np.all(np.isfinite(arr)):
+    raise ValueError(f"{name}: non-finite value; the OpenMM export does not fill unknowns")
+  return arr
+
+
+def _index_array(name: str, idx: Any, width: int, n_atoms: int) -> np.ndarray:
+  """Atom-index rows of a fixed width, each index inside the system."""
+  arr = np.asarray(idx, dtype=np.int64)
+  if arr.size == 0:
+    return arr.reshape(0, width)
+  if arr.ndim != 2 or arr.shape[1] != width:
+    raise ValueError(f"{name}: expected rows of {width} atom indices, got shape {arr.shape}")
+  if arr.min() < 0 or arr.max() >= n_atoms:
+    raise ValueError(f"{name}: atom index out of range for {n_atoms} atoms")
+  return arr
+
+
+def _per_row_terms(name: str, params: Any, n_rows: int) -> np.ndarray:
+  """Torsion parameters as (n_rows, n_terms, 3): periodicity, phase (rad), k (kcal/mol)."""
+  arr = _finite(name, np.asarray(params, dtype=float))
+  if arr.ndim == 2 and arr.shape == (n_rows, 3):
+    arr = arr[:, None, :]
+  if arr.ndim != 3 or arr.shape[0] != n_rows or arr.shape[2] != 3:
+    raise ValueError(
+      f"{name}: expected {n_rows} rows of (periodicity, phase, k), got shape {arr.shape}"
+    )
+  return arr
+
+
+def _torsion_force(name: str, idx: Any, params: Any, n_atoms: int) -> Any:
+  """PeriodicTorsionForce for one torsion list, or None when the list is empty."""
+  from openmm import PeriodicTorsionForce
+  from openmm import unit as u
+
+  if idx is None:
+    return None
+  atoms = _index_array(name, idx, 4, n_atoms)
+  if len(atoms) == 0:
+    return None
+  if params is None:
+    raise ValueError(f"{name}: {len(atoms)} torsions but no torsion parameters")
+  terms = _per_row_terms(f"{name} parameters", params, len(atoms))
+  force = PeriodicTorsionForce()
+  for row, row_terms in zip(atoms, terms, strict=True):
+    for periodicity, phase, k in row_terms:
+      if periodicity == 0.0 and phase == 0.0 and k == 0.0:
+        continue  # padding after the last real term of a row
+      if periodicity < 1.0 or periodicity != int(periodicity):
+        raise ValueError(
+          f"{name}: periodicity {periodicity} for atoms {row.tolist()} is not a positive integer"
+        )
+      a, b, c, d = (int(x) for x in row)
+      force.addTorsion(
+        a,
+        b,
+        c,
+        d,
+        int(periodicity),
+        float(phase) * u.radian,
+        float(k) * _KJ_PER_KCAL * u.kilojoule_per_mole,
+      )
+  return force if force.getNumTorsions() else None
+
+
+def _bond_angle_forces(topology: Any, constants: Any, n_atoms: int) -> list[Any]:
+  """HarmonicBondForce and HarmonicAngleForce. Units: bonds in Angstrom, angles in radians."""
+  from openmm import HarmonicAngleForce, HarmonicBondForce
+  from openmm import unit as u
+
+  out = []
+  if topology.bonds is not None and np.asarray(topology.bonds).size:
+    bonds = _index_array("bonds", topology.bonds, 2, n_atoms)
+    if constants is None or constants.bond_params is None:
+      raise ValueError(f"bonds: {len(bonds)} bonds but no bond_params")
+    params = _finite("bond_params", np.asarray(constants.bond_params, dtype=float))
+    if params.shape != (len(bonds), 2):
+      raise ValueError(f"bond_params: expected ({len(bonds)}, 2), got {params.shape}")
+    force = HarmonicBondForce()
+    for (i, j), (length, k) in zip(bonds, params, strict=True):
+      # length: Angstrom -> nm; k: kcal/mol/Angstrom^2 -> kJ/mol/nm^2
+      force.addBond(
+        int(i),
+        int(j),
+        float(length) * _NM_PER_ANGSTROM * u.nanometer,
+        float(k) * _KJ_PER_KCAL * 100.0 * u.kilojoule_per_mole / u.nanometer**2,
+      )
+    out.append(force)
+  if topology.angles is not None and np.asarray(topology.angles).size:
+    angles = _index_array("angles", topology.angles, 3, n_atoms)
+    if constants is None or constants.angle_params is None:
+      raise ValueError(f"angles: {len(angles)} angles but no angle_params")
+    params = _finite("angle_params", np.asarray(constants.angle_params, dtype=float))
+    if params.shape != (len(angles), 2):
+      raise ValueError(f"angle_params: expected ({len(angles)}, 2), got {params.shape}")
+    force = HarmonicAngleForce()
+    for (i, j, k_), (theta, k) in zip(angles, params, strict=True):
+      # theta: radians (as stored); k: kcal/mol/rad^2 -> kJ/mol/rad^2
+      force.addAngle(
+        int(i),
+        int(j),
+        int(k_),
+        float(theta) * u.radian,
+        float(k) * _KJ_PER_KCAL * u.kilojoule_per_mole / u.radian**2,
+      )
+    out.append(force)
+  return out
+
+
+def _cmap_force(cmap: tuple[Any, Any, Any], n_atoms: int) -> Any:
+  """CMAPTorsionForce from (torsions (M,5), map index (M,), grids (G,S,S) in kcal/mol).
+
+  Grids are written row-major, which is OpenMM's addMap layout; the conversion
+  to kJ/mol is the only change. Checked against OpenMM's own CMAP maps for ff19SB.
+  """
+  from openmm import CMAPTorsionForce
+
+  torsions, map_index, grids = cmap
+  grids = _finite("cmap_energy_grids", np.asarray(grids, dtype=float))
+  if grids.ndim != 3 or grids.shape[1] != grids.shape[2]:
+    raise ValueError(f"cmap_energy_grids: expected (G, S, S), got {grids.shape}")
+  atoms = _index_array("cmap_torsions", torsions, 5, n_atoms)
+  map_index = np.asarray(map_index, dtype=np.int64).reshape(-1)
+  if len(map_index) != len(atoms):
+    raise ValueError(f"cmap_indices: {len(map_index)} entries for {len(atoms)} CMAP torsions")
+  if len(map_index) and (map_index.min() < 0 or map_index.max() >= len(grids)):
+    raise ValueError(f"cmap_indices: map index outside the {len(grids)} grids")
+  force = CMAPTorsionForce()
+  for grid in grids:
+    force.addMap(grid.shape[0], [float(x) * _KJ_PER_KCAL for x in grid.reshape(-1)])
+  for m, (c0, n, ca, c, n1) in zip(map_index, atoms, strict=True):
+    # phi = (C-1, N, CA, C), psi = (N, CA, C, N+1)
+    force.addTorsion(int(m), int(c0), int(n), int(ca), int(c), int(n), int(ca), int(c), int(n1))
+  return force
+
+
+def _exclusions_and_14(
+  n_atoms: int,
+  topology: Any,
+  coulomb14scale: float | None,
+  lj14scale: float | None,
+  charges: np.ndarray,
+  sigmas: np.ndarray,
+  epsilons: np.ndarray,
+  pairs_14: Any,
+  exception_14_params: Any,
+) -> tuple[set[tuple[int, int]], dict[tuple[int, int], tuple[float, float, float]]]:
+  """One exception per pair: 1-2 and 1-3 pairs are excluded and win over any 1-4 pair.
+
+  1-4 pairs come from explicit rows (already scaled, Protein) or from proper
+  dihedral ends with the scales applied (AtomicSystem). A pair reached twice
+  is written once; two rows for one pair must agree.
+  """
+  excluded: set[tuple[int, int]] = set()
+  if topology.bonds is not None:
+    for i, j in _index_array("bonds", topology.bonds, 2, n_atoms):
+      excluded.add((min(i, j), max(i, j)))
+  if topology.angles is not None:
+    for i, _, k in _index_array("angles", topology.angles, 3, n_atoms):
+      excluded.add((min(i, k), max(i, k)))
+
+  fourteen: dict[tuple[int, int], tuple[float, float, float]] = {}
+
+  def _add(pair: tuple[int, int], value: tuple[float, float, float]) -> None:
+    if pair in excluded:
+      return
+    if pair in fourteen and not np.allclose(fourteen[pair], value, rtol=0.0, atol=0.0):
+      raise ValueError(f"1-4 pair {pair} has two different parameter rows")
+    fourteen[pair] = value
+
+  if pairs_14 is not None:
+    rows = _index_array("pairs_14", pairs_14, 2, n_atoms)
+    params = _finite("exception_14_params", np.asarray(exception_14_params, dtype=float))
+    if params.shape != (len(rows), 3):
+      raise ValueError(f"exception_14_params: expected ({len(rows)}, 3), got {params.shape}")
+    for (i, j), (qq, sig, eps) in zip(rows, params, strict=True):
+      # chargeProd (e^2), sigma (Angstrom), epsilon (kcal/mol) -> OpenMM units
+      _add(
+        (min(i, j), max(i, j)),
+        (float(qq), float(sig) * _NM_PER_ANGSTROM, float(eps) * _KJ_PER_KCAL),
+      )
+  elif topology.proper_dihedrals is not None:
+    cs = 1.0 if coulomb14scale is None else float(coulomb14scale)
+    ls = 1.0 if lj14scale is None else float(lj14scale)
+    for i, _, _, l_ in _index_array("proper_dihedrals", topology.proper_dihedrals, 4, n_atoms):
+      sig = 0.5 * (sigmas[i] + sigmas[l_]) * _NM_PER_ANGSTROM
+      eps = np.sqrt(epsilons[i] * epsilons[l_]) * ls * _KJ_PER_KCAL
+      _add((min(i, l_), max(i, l_)), (float(charges[i] * charges[l_] * cs), float(sig), float(eps)))
+  return excluded, fourteen
+
+
+def _build_openmm_system(
+  system: AtomicSystem,
+  *,
+  coulomb14scale: float | None,
+  lj14scale: float | None,
+  nonbonded_cutoff: float | None,
+  pairs_14: Any = None,
+  exception_14_params: Any = None,
+  cmap: tuple[Any, Any, Any] | None = None,
+) -> Any:
+  """Shared builder for AtomicSystem and Protein. Refuses rather than fills in values."""
+  from openmm import NonbondedForce, System, Vec3
+  from openmm import unit as u
+
+  if nonbonded_cutoff is not None and not (np.isfinite(nonbonded_cutoff) and nonbonded_cutoff > 0):
+    raise ValueError(f"nonbonded_cutoff must be a positive length in nm, got {nonbonded_cutoff!r}")
+
+  coords = np.asarray(system.state.coordinates)
+  if system.atom_mask is not None and not np.all(np.asarray(system.atom_mask) > 0.5):
+    raise ValueError("atom_mask has padding atoms; the OpenMM export needs every atom valid")
+  n_atoms = len(coords)
+  if n_atoms == 0:
+    raise ValueError("Cannot create OpenMM system with zero atoms")
+
+  topology = system.topology
+  omm_system = System()
+  # Element masses. Every atom needs a known element; see _require_elements.
+  for i, elem in enumerate(_require_elements(system, n_atoms, "project_to_openmm_system")):
+    omm_system.addParticle(_omm_element(elem, i).mass)
+
+  constants = system.constants
+  names = ("charges", "sigmas", "epsilons")
+  values = [getattr(constants, name, None) if constants is not None else None for name in names]
+  missing = [name for name, v in zip(names, values, strict=True) if v is None]
+  if missing and len(missing) < len(names):
+    raise ValueError(f"nonbonded parameters are partial: missing {', '.join(missing)}")
+
+  if not missing:
+    charges, sigmas, epsilons = (
+      _finite(name, np.asarray(v, dtype=float).reshape(-1))
+      for name, v in zip(names, values, strict=True)
+    )
+    for name, arr in zip(names, (charges, sigmas, epsilons), strict=True):
+      if len(arr) != n_atoms:
+        raise ValueError(f"{name}: {len(arr)} values for {n_atoms} atoms")
+    nonbonded = NonbondedForce()
+    if system.state.box_vectors is None and nonbonded_cutoff is None:
+      nonbonded.setNonbondedMethod(NonbondedForce.NoCutoff)
+    elif system.state.box_vectors is None:
+      nonbonded.setNonbondedMethod(NonbondedForce.CutoffNonPeriodic)
+      nonbonded.setCutoffDistance(nonbonded_cutoff * u.nanometer)
+    else:
+      nonbonded.setNonbondedMethod(NonbondedForce.CutoffPeriodic)
+      # OpenMM's own default cutoff when none is given.
+      cutoff = 1.0 if nonbonded_cutoff is None else nonbonded_cutoff
+      nonbonded.setCutoffDistance(cutoff * u.nanometer)
+    nonbonded.setReactionFieldDielectric(78.5)
+    for q, s, e in zip(charges, sigmas, epsilons, strict=True):
+      nonbonded.addParticle(float(q), float(s) * _NM_PER_ANGSTROM * u.nanometer,
+                            float(e) * _KJ_PER_KCAL * u.kilojoule_per_mole)
+    excluded, fourteen = _exclusions_and_14(
+      n_atoms, topology, coulomb14scale, lj14scale, charges, sigmas, epsilons,
+      pairs_14, exception_14_params,
+    )
+    for i, j in sorted(excluded):
+      nonbonded.addException(i, j, 0.0, 0.0, 0.0)
+    for (i, j), (qq, sig, eps) in sorted(fourteen.items()):
+      nonbonded.addException(i, j, qq, sig, eps)
+    omm_system.addForce(nonbonded)
+
+  box = system.state.box_vectors
+  if box is not None:
+    vectors = _finite("box_vectors", np.asarray(box, dtype=float))
+    if vectors.shape != (3, 3):
+      raise ValueError(f"box_vectors: expected (3, 3), got {vectors.shape}")
+    # Box vectors are in Angstrom, like the coordinates.
+    omm_system.setDefaultPeriodicBoxVectors(
+      *[Vec3(*(row * _NM_PER_ANGSTROM)) * u.nanometer for row in vectors]
+    )
+
+  for force in _bond_angle_forces(topology, constants, n_atoms):
+    omm_system.addForce(force)
+
+  # Torsion and improper params are radians (phase) and kcal/mol (k), as stored.
+  proper = _torsion_force(
+    "proper_dihedrals",
+    topology.proper_dihedrals,
+    None if constants is None else constants.dihedral_params,
+    n_atoms,
+  )
+  if proper is not None:
+    omm_system.addForce(proper)
+  improper = _torsion_force(
+    "impropers",
+    topology.impropers,
+    None if constants is None else constants.improper_params,
+    n_atoms,
+  )
+  if improper is not None:
+    omm_system.addForce(improper)
+
+  if cmap is not None and np.asarray(cmap[1]).size:
+    omm_system.addForce(_cmap_force(cmap, n_atoms))
+  return omm_system
+
+
 @register_projector("openmm")
 def project_to_openmm_system(
-    system: AtomicSystem, spec: OpenMMSpec | None = None, **kwargs: Any
+    system: AtomicSystem,
+    spec: OpenMMSpec | None = None,
+    *,
+    nonbonded_cutoff: float | None = None,
 ) -> Any:
-  """Project AtomicSystem to OpenMM System.
+  """Project AtomicSystem to an OpenMM System.
+
+  Units in: Angstrom (coordinates, box, sigmas, bond lengths), kcal/mol (epsilons,
+  bond and angle k, torsion k), radians (angles, phases), e (charges). Units out:
+  OpenMM's nm, kJ/mol, radians.
+
+  Nonbonded exceptions: 1-2 and 1-3 pairs are excluded; 1-4 pairs come from proper
+  dihedral ends and are scaled by ``spec.coulomb14scale`` and ``spec.lj14scale``.
+  A pair reached by more than one dihedral is written once. Charges, sigmas and
+  epsilons must all be present or all absent (no NonbondedForce).
+
+  Box: with ``state.box_vectors`` the method is CutoffPeriodic and the box is set;
+  without a box it is NoCutoff, or CutoffNonPeriodic when ``nonbonded_cutoff`` (nm) is given.
 
   Args:
     system: AtomicSystem with topology and constants.
-    spec: OpenMMSpec with scaling parameters.
-    **kwargs: Additional parameters for OpenMM system (e.g., nonbonded_cutoff).
+    spec: OpenMMSpec with the 1-4 scaling factors (default 1.0 each).
+    nonbonded_cutoff: Cutoff in nm, or None for no cutoff.
 
   Returns:
     openmm.System with forces configured.
 
+  Raises:
+    ValueError: a parameter is missing, partial, non-finite, or out of range.
+    TypeError: an unknown keyword argument.
+
   """
   try:
-    from openmm import (
-      HarmonicAngleForce,
-      HarmonicBondForce,
-      NonbondedForce,
-      PeriodicTorsionForce,
-      System,
-    )
-    from openmm import unit as u
+    import openmm  # noqa: F401
   except ImportError as e:
     raise ImportError(
       "OpenMM is required for MD parameterization. Install with: micromamba install openmm"
     ) from e
 
-  import numpy as np
-
   coulomb14scale = spec.coulomb14scale if spec is not None else 1.0
   lj14scale = spec.lj14scale if spec is not None else 1.0
-  cutoff = kwargs.get("nonbonded_cutoff", 1.0)
-
-  coords = np.asarray(system.state.coordinates)
-  mask = np.asarray(system.atom_mask) if system.atom_mask is not None else np.ones(len(coords))
-  mask = mask > 0.5
-  n_atoms = int(np.sum(mask))
-
-  if n_atoms == 0:
-    raise ValueError("Cannot create OpenMM system with zero atoms")
-
-  omm_system = System()
-
-  # Element masses. Every atom needs a known element: this used to default
-  # missing elements -- or ALL of them, when the topology had none, as for
-  # every Protein.to_openmm_system() call -- to carbon, and any element
-  # outside a 5-entry table to 12.011 amu (review #8, ledger A1).
-  for i, elem in enumerate(_require_elements(system, n_atoms, "project_to_openmm_system")):
-    omm_system.addParticle(_omm_element(elem, i).mass)
-
-  # Nonbonded force
-  nonbonded = NonbondedForce()
-  nonbonded.setNonbondedMethod(NonbondedForce.CutoffPeriodic)
-  nonbonded.setCutoffDistance(cutoff * u.nanometer)
-
-  charges = (
-    np.asarray(system.constants.charges)
-    if system.constants is not None and system.constants.charges is not None
-    else np.zeros(n_atoms)
+  return _build_openmm_system(
+    system,
+    coulomb14scale=coulomb14scale,
+    lj14scale=lj14scale,
+    nonbonded_cutoff=nonbonded_cutoff,
   )
-  sigmas = (
-    np.asarray(system.constants.sigmas)
-    if system.constants is not None and system.constants.sigmas is not None
-    else np.ones(n_atoms) * 0.3
-  )
-  epsilons = (
-    np.asarray(system.constants.epsilons)
-    if system.constants is not None and system.constants.epsilons is not None
-    else np.zeros(n_atoms)
-  )
-
-  # Convert units (assuming input in Angstrom/kcal/mol)
-  sigmas_nm = sigmas * 0.1
-  epsilons_kjmol = epsilons * 4.184
-
-  for i in range(n_atoms):
-    nonbonded.addParticle(
-        float(charges[i]),
-        float(sigmas_nm[i]) * u.nanometer,
-        float(epsilons_kjmol[i]) * u.kilojoule_per_mole,
-    )
-
-  # Exclusions and 1-4 scaling
-  if system.topology.bonds is not None:
-    bonds = np.asarray(system.topology.bonds)
-    # 1-2 exclusions
-    for b in bonds:
-      nonbonded.addException(int(b[0]), int(b[1]), 0.0, 0.0, 0.0)
-
-    # 1-3 exclusions
-    if system.topology.angles is not None:
-      for angle in np.asarray(system.topology.angles):
-        nonbonded.addException(int(angle[0]), int(angle[2]), 0.0, 0.0, 0.0)
-
-    # 1-4 scaling
-    if system.topology.proper_dihedrals is not None:
-      for dihedral in np.asarray(system.topology.proper_dihedrals):
-        idx_i, idx_l = int(dihedral[0]), int(dihedral[3])
-        # Calculate scaling values
-        charge_prod = float(charges[idx_i] * charges[idx_l] * coulomb14scale)
-        combined_sigma = 0.5 * (float(sigmas_nm[idx_i]) + float(sigmas_nm[idx_l]))
-        combined_epsilon = (
-            np.sqrt(float(epsilons_kjmol[idx_i]) * float(epsilons_kjmol[idx_l])) * lj14scale
-        )
-        nonbonded.addException(idx_i, idx_l, charge_prod, combined_sigma, combined_epsilon)
-
-  nonbonded.setReactionFieldDielectric(78.5)
-  omm_system.addForce(nonbonded)
-
-  # Bond force
-  if (
-    system.topology.bonds is not None
-    and system.constants
-    and system.constants.bond_params is not None
-  ):
-    bond_force = HarmonicBondForce()
-    bonds = np.asarray(system.topology.bonds)
-    bond_params = np.asarray(system.constants.bond_params)
-    for b_idx in range(len(bonds)):
-      i, j = int(bonds[b_idx, 0]), int(bonds[b_idx, 1])
-      if i < n_atoms and j < n_atoms:
-        length = float(bond_params[b_idx, 0]) * 0.1
-        k = float(bond_params[b_idx, 1]) * 4.184 * 100
-        bond_force.addBond(i, j, length * u.nanometer, k * u.kilojoule_per_mole / u.nanometer**2)
-    omm_system.addForce(bond_force)
-
-  # Angle force
-  if (
-    system.topology.angles is not None
-    and system.constants
-    and system.constants.angle_params is not None
-  ):
-    angle_force = HarmonicAngleForce()
-    angles = np.asarray(system.topology.angles)
-    angle_params = np.asarray(system.constants.angle_params)
-    for a_idx in range(len(angles)):
-      i, j, k = int(angles[a_idx, 0]), int(angles[a_idx, 1]), int(angles[a_idx, 2])
-      if i < n_atoms and j < n_atoms and k < n_atoms:
-        angle_rad = float(angle_params[a_idx, 0]) * np.pi / 180.0
-        k_angle = float(angle_params[a_idx, 1]) * 4.184
-        angle_force.addAngle(
-            i, j, k, angle_rad * u.radian, k_angle * u.kilojoule_per_mole / u.radian**2
-        )
-    omm_system.addForce(angle_force)
-
-  # Torsion force
-  if (
-      system.topology.proper_dihedrals is not None
-      and system.constants
-      and system.constants.dihedral_params is not None
-  ):
-    torsion_force = PeriodicTorsionForce()
-    dihedrals = np.asarray(system.topology.proper_dihedrals)
-    dihedral_params = np.asarray(system.constants.dihedral_params)
-    for d_idx in range(len(dihedrals)):
-      i_d, j_d, k_d, l_d = (
-          int(dihedrals[d_idx, 0]),
-          int(dihedrals[d_idx, 1]),
-          int(dihedrals[d_idx, 2]),
-          int(dihedrals[d_idx, 3]),
-      )
-      if i_d < n_atoms and j_d < n_atoms and k_d < n_atoms and l_d < n_atoms:
-        if dihedral_params.ndim == 3:
-          for term_idx in range(dihedral_params.shape[1]):
-            periodicity = int(dihedral_params[d_idx, term_idx, 0])
-            phase = float(dihedral_params[d_idx, term_idx, 1]) * np.pi / 180.0
-            k_torsion = float(dihedral_params[d_idx, term_idx, 2]) * 4.184
-            if abs(k_torsion) > 1e-6:
-              torsion_force.addTorsion(
-                  i_d,
-                  j_d,
-                  k_d,
-                  l_d,
-                  periodicity,
-                  phase * u.radian,
-                  k_torsion * u.kilojoule_per_mole,
-              )
-        else:
-          periodicity = int(dihedral_params[d_idx, 0])
-          phase = float(dihedral_params[d_idx, 1]) * np.pi / 180.0
-          k_torsion = float(dihedral_params[d_idx, 2]) * 4.184
-          torsion_force.addTorsion(
-              i_d,
-              j_d,
-              k_d,
-              l_d,
-              periodicity,
-              phase * u.radian,
-              k_torsion * u.kilojoule_per_mole,
-          )
-    omm_system.addForce(torsion_force)
-
-  # Improper force
-  if (
-      system.topology.impropers is not None
-      and system.constants
-      and system.constants.improper_params is not None
-  ):
-    improper_force = PeriodicTorsionForce()
-    impropers = np.asarray(system.topology.impropers)
-    improper_params = np.asarray(system.constants.improper_params)
-    for d_idx in range(len(impropers)):
-      i_d, j_d, k_d, l_d = (
-          int(impropers[d_idx, 0]),
-          int(impropers[d_idx, 1]),
-          int(impropers[d_idx, 2]),
-          int(impropers[d_idx, 3]),
-      )
-      if i_d < n_atoms and j_d < n_atoms and k_d < n_atoms and l_d < n_atoms:
-        if improper_params.ndim == 3:
-          for term_idx in range(improper_params.shape[1]):
-            periodicity = int(improper_params[d_idx, term_idx, 0])
-            phase = float(improper_params[d_idx, term_idx, 1]) * np.pi / 180.0
-            k_torsion = float(improper_params[d_idx, term_idx, 2]) * 4.184
-            if abs(k_torsion) > 1e-6:
-              improper_force.addTorsion(
-                  i_d,
-                  j_d,
-                  k_d,
-                  l_d,
-                  periodicity,
-                  phase * u.radian,
-                  k_torsion * u.kilojoule_per_mole,
-              )
-        else:
-          periodicity = int(improper_params[d_idx, 0])
-          phase = float(improper_params[d_idx, 1]) * np.pi / 180.0
-          k_torsion = float(improper_params[d_idx, 2]) * 4.184
-          improper_force.addTorsion(
-              i_d,
-              j_d,
-              k_d,
-              l_d,
-              periodicity,
-              phase * u.radian,
-              k_torsion * u.kilojoule_per_mole,
-          )
-    omm_system.addForce(improper_force)
-
-  return omm_system
 
 
 @register_projector("openmm_topology")

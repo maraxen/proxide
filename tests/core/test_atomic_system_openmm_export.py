@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -41,6 +43,10 @@ def test_openmm_exclusions_and_scaling():
         bonds=bonds,
         angles=angles,
         proper_dihedrals=dihedrals,
+        # Bonded parameters: bonds are written only with params (sprint 236 FR-24).
+        bond_params=jnp.array([[1.5, 300.0], [1.5, 300.0], [1.5, 300.0]]),
+        angle_params=jnp.array([[1.9, 50.0], [1.9, 50.0]]),  # radians, kcal/mol/rad^2
+        dihedral_params=jnp.array([[3.0, 0.0, 0.5]]),
     )
     
     # Use standard AMBER scaling
@@ -121,7 +127,7 @@ def test_openmm_projector_registry_points_at_project_to_openmm_system():
 
 
 @requires_optional("openmm", extra="openmm")
-def test_protein_openmm_masses_follow_its_elements_not_carbon():
+def test_protein_openmm_masses_follow_its_elements_not_carbon(tmp_path):
     """Review #8: Protein.to_openmm_system built an EMPTY topology, so the
     projector gave every atom carbon's 12.011 amu. Masses must follow the
     Protein's own elements; a system without elements must raise."""
@@ -130,7 +136,24 @@ def test_protein_openmm_masses_follow_its_elements_not_carbon():
 
     from proxide import CoordFormat, OutputSpec, parse_structure
 
-    protein = parse_structure("tests/data/5awl.pdb", OutputSpec(coord_format=CoordFormat.Full))
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    # Protein atoms only (ATOM records): a Protein with unparameterized atoms is refused
+    # (sprint 236 FR-23), and the 12 waters of the file have no ff14SB parameters.
+    atom_only = tmp_path / "5awl_protein.pdb"
+    atom_only.write_text("".join(
+        line for line in Path("tests/data/5awl.pdb").read_text().splitlines(keepends=True)
+        if line.startswith(("ATOM", "TER", "END"))
+    ))
+    protein = parse_structure(
+        atom_only,
+        OutputSpec(
+            coord_format=CoordFormat.Full,
+            parameterize_md=True,
+            force_field=str(resolve_force_field_path("protein.ff14SB.xml")),
+            add_hydrogens=False,
+        ),
+    )
     omm = protein.to_openmm_system()
     masses = [omm.getParticleMass(i).value_in_unit(u.dalton) for i in range(omm.getNumParticles())]
     expected = [Element.getBySymbol(e.capitalize()).mass.value_in_unit(u.dalton) for e in protein.elements]

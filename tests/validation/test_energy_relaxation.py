@@ -24,6 +24,39 @@ def get_forcefield_path(name):
         return str(matches[0].absolute())
     return None
 
+def openmm_prepared_protein(pdb_path: Path, ff_path: str, out_dir: Path):
+    """Parse a protein-only copy of ``pdb_path`` whose hydrogens OpenMM placed from the force field.
+
+    proxide's own hydrogen placement leaves atoms unparameterized (1uao: 43 hydrogens
+    on GLY, THR, PRO and others), and the OpenMM export refuses those (sprint 236
+    FR-23). The copy keeps the first model's ATOM records only: the waters of 5awl
+    have no ff14SB parameters.
+    """
+    from openmm import app
+
+    heavy = out_dir / pdb_path.name
+    kept = []
+    for line in pdb_path.read_text().splitlines(keepends=True):
+        if line.startswith("ENDMDL"):
+            break  # first model only: a second model repeats the residues
+        if line.startswith(("ATOM", "TER")):
+            kept.append(line)
+    heavy.write_text("".join(kept) + "END\n")
+    pdb = app.PDBFile(str(heavy))
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    modeller.addHydrogens(app.ForceField(ff_path))
+    prepared = out_dir / f"prepared_{pdb_path.name}"
+    with open(prepared, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
+    spec = OutputSpec(
+        coord_format=CoordFormat.Full,
+        parameterize_md=True,
+        force_field=ff_path,
+        add_hydrogens=False,
+    )
+    return parse_structure(prepared, spec, use_jax=False)
+
+
 def relax_structure(protein, tolerance_kjmol=100.0):
     """Helper to run OpenMM minimization and check energy decrease."""
     import openmm
@@ -97,7 +130,7 @@ def relax_structure(protein, tolerance_kjmol=100.0):
     "5awl.pdb",
     "1uao.pdb"
 ])
-def test_hydrogen_addition_and_relaxation(pdb_file):
+def test_hydrogen_addition_and_relaxation(pdb_file, tmp_path):
     """Test hydrogen addition and relaxation for various proteins."""
     pdb_path = TEST_DATA_DIR / pdb_file
     if not pdb_path.exists():
@@ -132,8 +165,11 @@ def test_hydrogen_addition_and_relaxation(pdb_file):
     assert h_count > 0, "No hydrogens found in structure"
     print(f"Added {h_count} hydrogens")
 
-    # Run relaxation
-    success, msg = relax_structure(protein)
+    # Run relaxation on a parameterized copy: the export refuses unparameterized atoms
+    # (sprint 236 FR-23), and proxide's own hydrogens leave some unparameterized.
+    prepared = openmm_prepared_protein(pdb_path, ff_path, tmp_path)
+    assert prepared.unparameterized_atoms is None or np.size(prepared.unparameterized_atoms) == 0
+    success, msg = relax_structure(prepared)
     assert success, f"Relaxation failed: {msg}"
 
 def test_gaff_integration_benzene():
