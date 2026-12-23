@@ -153,4 +153,57 @@ fn case_three_1crn_is_complete() {
         .count();
     assert_eq!(disulfides, 3);
     assert!(protein_charge(&system).abs() < 0.01);
+
+    let atomic = system.to_atomic_system().expect("complete");
+    let charges = atomic.charges.expect("charges");
+    assert_eq!(charges.len(), system.atoms.len());
+    for (charge, atom) in charges.iter().zip(&system.atoms) {
+        assert_eq!(Some(*charge), atom.charge);
+    }
+}
+
+#[test]
+fn case_two_1crn_mutated_and_solvated() {
+    let mut topology = load("crates/proxide-io/tests/data/1CRN.pdb");
+    let config = SystemPrepConfig {
+        mutations: vec![MutationRequest {
+            chain_id: "A".to_string(),
+            res_id: 10,
+            insertion_code: ' ',
+            target_aa: "ALA".to_string(),
+        }],
+        solvate: Some(SolvationConfig {
+            keep_crystal_waters: true,
+            neutralize: true,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let system = prepare(&mut topology, config);
+
+    let mutated = system
+        .topology
+        .chains
+        .iter()
+        .flat_map(|c| &c.residues)
+        .find(|r| r.res_id == 10)
+        .expect("residue 10");
+    assert_eq!(mutated.name, "ALA");
+
+    let names: Vec<&str> = system
+        .topology
+        .chains
+        .iter()
+        .flat_map(|c| &c.residues)
+        .flat_map(|r| r.atoms.iter().map(|a| a.name.as_str()))
+        .collect();
+    let disulfides = system
+        .bonds
+        .iter()
+        .filter(|b| names[b.atoms[0]] == "SG" && names[b.atoms[1]] == "SG")
+        .count();
+    assert_eq!(disulfides, 3);
+    assert_eq!(residue_names(&system, "NA"), 1);
+    assert!((protein_charge(&system) + 1.0).abs() < 0.01);
+    assert!(!system.is_complete());
 }

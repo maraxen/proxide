@@ -16,10 +16,13 @@ they exist only in source builds that opt in.
 - Rust: `parse_bonded_geometry_only_xml` and `BondedGeometry` read bonded geometry, including from CHARMM files: residue names, atom classes and harmonic bonds and angles. Charges and nonbonded parameters are not accessible. `proxide-rotlib` uses it.
 - `proxide_fixer` (not yet published): `SystemPrep::run()` returns a `PreparedSystem` with the final structure, per-atom parameters, template bonds, angles, dihedrals, impropers, 1-4 pairs, the lists of everything that is missing, and a per-step report. A value proxide does not know is `None`, never zero. `is_complete()` says whether anything is missing, and `require_complete` turns that into an error.
 - `proxide-physics`: `MDParameters` lists atoms with no template charge or nonbonded entry, bonds and angles with no parameters, unmatched proper dihedrals, missing template atoms and chain ends that no terminal template covers. `terminal_template_name` is public.
+- `proxide_fixer`: `PreparedSystem::to_atomic_system()` returns an `AtomicSystem` with bonds, angles, dihedrals, impropers, charges, sigma (angstrom) and epsilon (kcal/mol), or `Incomplete` when anything is missing.
+- `proxide_fixer`: `repack_sidechains = true` rebuilds incomplete side chains from the rotamer library and places their hydrogens again. Protonation and disulfide variant names (HIE, CYX and the others) use the standard residue's rotamers, and a bonded SG is not moved. It is an error without a library, or when a side chain is still incomplete afterwards.
 
 ### Fixed
 - The `oxidize.pyi` stubs for `parse_pdb` and `parse_mmcif` declare `altloc="all"`, the default the extension has. Runtime behaviour is unchanged.
 - `proxide_fixer` no longer adds duplicate OXT or N-terminal hydrogens, gives proline H2 and H3 only, ignores trailing waters when choosing chain ends, distinguishes insertion codes in disulfide pairing, and leaves a bonded SG in place when repacking.
+- `SystemPrep::run()` repack: a side chain whose rebuilt SG lands within 2.5 Å of another cysteine's SG now has that pair renamed to CYX, as step 1 does, before hydrogens are placed. Before, both stayed CYS with no bond and the result still reported complete. Skipped when `detect_disulfides` is false.
 
 ### Changed (behaviour)
 - `proxide-confind` reports an error instead of a number when rotamer data is missing or inconsistent. An amino acid with no rotamer in a residue's backbone bin, a negative or non-finite rotamer weight, and inconsistent counts or masses are errors; `confind` then exits non-zero and writes no output file. `evaluate_candidates`, `ResidueCache::crowdedness` and `compute_freedom` now return `Result`, and `ResidueCache` has a new `state` field. Native glycine still reports crowdedness 0 and freedom 0.
@@ -31,12 +34,13 @@ they exist only in source builds that opt in.
 
 ### Changed
 - **Changed (behaviour)**: `proxide_fixer` backbone and geometry gates now run inside `SystemPrep::run()`. `SystemPrep::new` requires `&CharmmIdeals`.
-- **Changed (behaviour)**: a requested step that cannot run is now an error instead of a warning: mutations without a rotamer library; a mutated residue left without its side chain; `repack_sidechains`; `model_loops` without `seqres` or with more than one loop; a sanitizer flag whose feature is not compiled in; `build_solvation_box`; and a force field with CMAP torsions or GBSA entries.
+- **Changed (behaviour)**: a requested step that cannot run is now an error instead of a warning: mutations without a rotamer library; a mutated residue left without its side chain; `model_loops` without `seqres` or with more than one loop; a sanitizer flag whose feature is not compiled in; `build_solvation_box`; and a force field with CMAP torsions or GBSA entries.
 - **Changed (behaviour)**: `ProtonationStateSanitizer` and `SystemPrep` return `ProtonationStateError::PhNeedsPropka` when PROPKA3 is not installed and the requested `ph` is not 7.4. The rule-based fallback only implements pH 7.4; before, any `ph` passed and produced the same names. `SystemPrepReport` now records `used_propka` (`None` if the step did not run) and `protonation_renames`.
 - **Changed (behaviour)**: `proxide_fixer::mutate::Mutator::apply` no longer renames every unpaired CYM, CYH or CYX in the structure to CYS. It renames to CYX any pair it finds by SG-SG distance, and resets to CYS only a CYX whose disulfide partner was the mutated residue and which is no longer bonded. Every cysteine rename is listed in the new `MutationReport::cysteine_renames`.
 - **Changed (behaviour)**: input that carries terminal caps (ACE, NME, NHE, NH2) is an error, as is a structure with no protein residue or with a missing backbone atom.
 - **Changed (behaviour)**: a chain break is an error under the default config, because capping a break is not supported yet. Set `cap_breaks = false`; the missing peptide bond is then listed.
 - **Changed (behaviour)**: `proxide-physics` parameterization gives a template atom to the exact atom name before the `H`/`H1` alias, and reports a second atom claiming it as unparameterized. Output for input without such duplicates is unchanged.
+- **Changed (behaviour)**: `proxide-rotlib` `validate_and_fill_ic` takes the isoleucine `CD1` geometry from CHARMM `CD` instead of the Engh-Huber fallback.
 - **Changed (behaviour)**: `proxide-rotlib` `validate_and_fill_ic` errors on a residue name the CHARMM file does not contain or a side-chain atom with no bond entry, and `fully_covered()` is false for an empty report.
 
 ## [0.3.0] - 2026-11-24

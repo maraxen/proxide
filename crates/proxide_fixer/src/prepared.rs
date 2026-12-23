@@ -5,7 +5,7 @@
 
 use crate::convert::{to_processed_structure, ConvertError};
 use crate::models::{Residue, Topology};
-use crate::pipeline::SystemPrepReport;
+use crate::pipeline::{SystemPrepError, SystemPrepReport};
 use crate::sanitizers::disulfide::DisulfideSanitizer;
 use crate::sanitizers::{chain_ends, has_backbone};
 use proxide_confind::CHAIN_BREAK_CA_ANGSTROM;
@@ -15,6 +15,8 @@ use proxide_core::processing::ProcessedStructure;
 use proxide_physics::physics::md_params::{
     parameterize_structure, terminal_template_name, MDParameters, ParamError, ParamOptions,
 };
+use proxide_rs::structure::systems::AtomicSystem;
+use proxide_units::{KJ_TO_KCAL, NM_TO_ANGSTROM};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use thiserror::Error;
 
@@ -223,6 +225,48 @@ impl PreparedSystem {
     /// or template atoms. This does not certify impropers or coordinates.
     pub fn is_complete(&self) -> bool {
         self.incomplete_counts() == IncompleteCounts::default()
+    }
+
+    /// The system as an [`AtomicSystem`], only when [`Self::is_complete`].
+    ///
+    /// Coordinates are in angstrom and charges in elementary charge units. Sigma
+    /// is converted from nm to angstrom and epsilon from kJ/mol to kcal/mol.
+    /// Radii are absent: a force field with GBSA entries is rejected earlier.
+    /// Bonded force constants are not carried, only the atom indices.
+    ///
+    /// # Errors
+    ///
+    /// [`SystemPrepError::Incomplete`] when anything is missing.
+    pub fn to_atomic_system(&self) -> Result<AtomicSystem, SystemPrepError> {
+        let incomplete = || SystemPrepError::Incomplete {
+            counts: self.incomplete_counts(),
+        };
+        if !self.is_complete() {
+            return Err(incomplete());
+        }
+        let mut charges = Vec::with_capacity(self.atoms.len());
+        let mut sigmas = Vec::with_capacity(self.atoms.len());
+        let mut epsilons = Vec::with_capacity(self.atoms.len());
+        for atom in &self.atoms {
+            let (Some(charge), Some(sigma), Some(epsilon)) =
+                (atom.charge, atom.sigma, atom.epsilon)
+            else {
+                return Err(incomplete());
+            };
+            charges.push(charge);
+            sigmas.push(sigma * NM_TO_ANGSTROM);
+            epsilons.push(epsilon * KJ_TO_KCAL);
+        }
+
+        let mut system = self.topology.to_atomic_system();
+        system.bonds = Some(self.bonds.iter().map(|b| b.atoms).collect());
+        system.angles = Some(self.angles.iter().map(|a| a.atoms).collect());
+        system.proper_dihedrals = Some(self.dihedrals.iter().map(|d| d.atoms).collect());
+        system.impropers = Some(self.impropers.iter().map(|d| d.atoms).collect());
+        system.charges = Some(charges);
+        system.sigmas = Some(sigmas);
+        system.epsilons = Some(epsilons);
+        Ok(system)
     }
 }
 
@@ -730,6 +774,111 @@ mod tests {
 
     fn bonded(system: &PreparedSystem, i: usize, j: usize) -> bool {
         system.bonds.iter().any(|b| b.atoms == [i.min(j), i.max(j)])
+    }
+
+    #[test]
+    fn sp_atomic_units_are_converted() {
+        let ff = ff14sb();
+        let system = run(&tripeptide(&ff), &ff);
+        let atomic = system.to_atomic_system().expect("complete");
+
+        assert_eq!(atomic.num_atoms, system.atoms.len());
+        assert_eq!(atomic.atom_mask, vec![1.0; system.atoms.len()]);
+        let coords: Vec<f32> = system.topology.chains[0]
+            .residues
+            .iter()
+            .flat_map(|r| &r.atoms)
+            .flat_map(|a| a.coords)
+            .collect();
+        assert_eq!(atomic.coordinates, coords);
+        let charges = atomic.charges.expect("charges");
+        let sigmas = atomic.sigmas.expect("sigmas");
+        let epsilons = atomic.epsilons.expect("epsilons");
+        for (i, atom) in system.atoms.iter().enumerate() {
+            assert_eq!(Some(charges[i]), atom.charge);
+            // 1 nm = 10 angstrom; 1 kcal = 4.184 kJ.
+            assert!((sigmas[i] - atom.sigma.unwrap() * 10.0).abs() < 1e-5);
+            assert!((epsilons[i] - atom.epsilon.unwrap() / 4.184).abs() < 1e-6);
+        }
+        assert_eq!(atomic.bonds.expect("bonds").len(), system.bonds.len());
+        assert_eq!(atomic.angles.expect("angles").len(), system.angles.len());
+        assert_eq!(
+            atomic.proper_dihedrals.expect("dihedrals").len(),
+            system.dihedrals.len()
+        );
+        assert_eq!(
+            atomic.impropers.expect("impropers").len(),
+            system.impropers.len()
+        );
+        assert!(atomic.radii.is_none());
+    }
+
+    #[test]
+    fn sp_atomic_incomplete_system_errors() {
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        topology.chains[0].residues.push(water(9, &["O"]));
+        let system = run(&topology, &ff);
+        match system.to_atomic_system() {
+            Err(SystemPrepError::Incomplete { counts }) => {
+                assert_eq!(counts, system.incomplete_counts());
+                assert_eq!(counts.unknown_atoms, 1);
+            }
+            other => panic!("expected Incomplete, got {:?}", other.map(|a| a.num_atoms)),
+        }
+    }
+
+    #[test]
+    fn sp_atomic_omitted_bond_alone_makes_the_system_incomplete() {
+        // Every atom is parameterized; only the peptide bond 2-3 is omitted.
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        for atom in &mut topology.chains[0].residues[2].atoms {
+            atom.coords[0] += 20.0;
+        }
+        let system = run(&topology, &ff);
+        assert!(system
+            .atoms
+            .iter()
+            .all(|a| { a.charge.is_some() && a.sigma.is_some() && a.epsilon.is_some() }));
+        let counts = system.incomplete_counts();
+        assert_eq!(counts.omitted_peptide_bonds, 1);
+        assert_eq!(counts.unknown_atoms, 0);
+        match system.to_atomic_system() {
+            Err(SystemPrepError::Incomplete { counts: got }) => assert_eq!(got, counts),
+            other => panic!("expected Incomplete, got {:?}", other.map(|a| a.num_atoms)),
+        }
+    }
+
+    #[test]
+    fn sp_atomic_residue_and_chain_indices_are_kept() {
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        let mut second = tripeptide(&ff).chains.remove(0);
+        second.id = "B".to_string();
+        for atom in second.residues.iter_mut().flat_map(|r| &mut r.atoms) {
+            atom.coords[1] += 50.0;
+        }
+        topology.chains.push(second);
+        let system = run(&topology, &ff);
+        let atomic = system.to_atomic_system().expect("complete");
+
+        let mut residues = Vec::new();
+        let mut chains = Vec::new();
+        for (c, chain) in topology.chains.iter().enumerate() {
+            for (r, residue) in chain.residues.iter().enumerate() {
+                for _ in &residue.atoms {
+                    residues.push((c * 3 + r) as i32);
+                    chains.push(c as i32);
+                }
+            }
+        }
+        assert_eq!(atomic.residue_index, Some(residues));
+        assert_eq!(atomic.chain_index, Some(chains));
+        assert_eq!(
+            atomic.unique_chain_ids,
+            Some(vec!["A".to_string(), "B".to_string()])
+        );
     }
 
     #[test]

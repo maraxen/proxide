@@ -69,6 +69,15 @@ impl ICValidationReport {
     }
 }
 
+/// The CHARMM name of a template atom. CHARMM36 calls the isoleucine delta
+/// carbon `CD`; the template uses the PDB name `CD1`.
+fn charmm_atom_name<'a>(charmm_resname: &str, atom_name: &'a str) -> &'a str {
+    match (charmm_resname, atom_name) {
+        ("ILE", "CD1") => "CD",
+        _ => atom_name,
+    }
+}
+
 /// Validate and fill internal coordinates for a non-proline residue.
 ///
 /// For each sidechain atom (idx ≥ 3):
@@ -136,9 +145,11 @@ pub fn validate_and_fill_ic(
         let engh_huber_angle = bond.bond_angle_deg;
 
         // Query CHARMM for classes and values.
-        let atom_class = ideals.class_of(charmm_resname, &atom_name);
-        let parent_class = ideals.class_of(charmm_resname, &parent_name);
-        let grandparent_class = ideals.class_of(charmm_resname, &grandparent_name);
+        let class_of =
+            |name: &str| ideals.class_of(charmm_resname, charmm_atom_name(charmm_resname, name));
+        let atom_class = class_of(&atom_name);
+        let parent_class = class_of(&parent_name);
+        let grandparent_class = class_of(&grandparent_name);
 
         // Determine bond length source and value.
         let (length_source, new_length) = match (&atom_class, &parent_class) {
@@ -363,6 +374,20 @@ mod tests {
         template.bonds[cg] = None;
         let err = validate_and_fill_ic(&mut template, &ideals(), "GLU").unwrap_err();
         assert!(err.to_string().contains("CG has no bond entry"), "{err}");
+    }
+
+    #[test]
+    fn sp_fr9_ile_cd1_is_looked_up_as_charmm_cd() {
+        let mut template = standard_residue_template("ILE").expect("ILE template");
+        let report = validate_and_fill_ic(&mut template, &ideals(), "ILE").expect("validate ILE");
+        let cd1 = report
+            .entries
+            .iter()
+            .find(|e| e.atom == "CD1")
+            .expect("CD1 entry");
+        assert_eq!(cd1.length_source, ICSource::Charmm);
+        assert_eq!(cd1.angle_source, ICSource::Charmm);
+        assert_eq!(report.fallback_count(), 0);
     }
 
     #[test]
