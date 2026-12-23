@@ -14,6 +14,32 @@ from proxide import _proxider
 ASSETS_DIR = Path(__file__).parent.parent.parent / "src" / "proxide" / "assets"
 
 
+_INCLUDE = "<Include> is not supported"
+_EMPTY = "is empty"
+_AMOEBA = "AmoebaVdwForce"
+
+# Files the Rust parser rejects, keyed by path under ASSETS_DIR. The same set is
+# pinned in crates/proxide-core/tests/shipped_forcefield_xml.rs.
+EXPECTED_ERRORS = {
+    "charmm/charmm36.xml": _INCLUDE,
+    "openmm_bundled/amber14-all.xml": _INCLUDE,
+    "openmm_bundled/amber19-all.xml": _INCLUDE,
+    "water/opc_standard.xml": _INCLUDE,
+    "openmm_bundled/amoeba2009.xml": _AMOEBA,
+    "openmm_bundled/amoeba2013.xml": _AMOEBA,
+    "openmm_bundled/amoeba2018.xml": _AMOEBA,
+    "openmm_bundled/iamoeba.xml": _AMOEBA,
+    "openmm_bundled/amoeba2009_gk.xml": _EMPTY,
+    "openmm_bundled/amoeba2013_gk.xml": _EMPTY,
+    "openmm_bundled/amoeba2018_gk.xml": _EMPTY,
+    "openmm_bundled/implicit/gbn.xml": _EMPTY,
+    "openmm_bundled/implicit/gbn2.xml": _EMPTY,
+    "openmm_bundled/implicit/hct.xml": _EMPTY,
+    "openmm_bundled/implicit/obc1.xml": _EMPTY,
+    "openmm_bundled/implicit/obc2.xml": _EMPTY,
+}
+
+
 def get_all_xml_files() -> list[Path]:
     """Get all XML files from assets directory recursively."""
     xml_files = []
@@ -49,31 +75,25 @@ class TestLoadAllForceFields:
         ids=lambda p: str(p.relative_to(ASSETS_DIR)),
     )
     def test_load_xml_file(self, xml_file: Path) -> None:
-        """Test that each XML file can be loaded by the Rust parser.
+        """Each XML file loads non-empty, or raises the error listed for it."""
+        expected_error = EXPECTED_ERRORS.get(xml_file.relative_to(ASSETS_DIR).as_posix())
+        if expected_error is not None:
+            with pytest.raises(ValueError, match=expected_error):
+                _proxider.load_forcefield(str(xml_file))
+            return
 
-        Note: Some OpenMM bundled files use different formats that our parser
-        may not fully support. We mark those as xfail rather than failures.
-        """
-        # Files known to use formats our parser doesn't fully support
-        known_unsupported = {
-            # AMOEBA uses fundamentally different format (multipoles, etc.)
-            "amoeba2009.xml", "amoeba2013.xml", "amoeba2018.xml", "iamoeba.xml",
-        }
-
-        try:
-            result = _proxider.load_forcefield(str(xml_file))
-
-            # Basic validation - should return a dict
-            assert isinstance(result, dict), f"Expected dict, got {type(result)}"
-        except (ValueError, RuntimeError) as e:
-            # Check if this is an expected unsupported file (AMOEBA)
-            str_e = str(e)
-            if "AMOEBA" in str_e or "Amoeba" in str_e:
-                pytest.skip(f"Known unsupported format (AMOEBA): {e}")
-            elif xml_file.name in known_unsupported:
-                pytest.skip(f"Known unsupported format: {e}")
-            else:
-                raise
+        result = _proxider.load_forcefield(str(xml_file))
+        collections = (
+            "atom_types",
+            "residue_templates",
+            "harmonic_bonds",
+            "harmonic_angles",
+            "proper_torsions",
+            "improper_torsions",
+            "nonbonded_params",
+            "gbsa_obc_params",
+        )
+        assert any(len(result.get(key, ())) for key in collections)
 
 
 class TestGaffXmlFiles:
@@ -195,23 +215,20 @@ class TestWaterModels:
 
     @pytest.mark.parametrize(
         "model",
-        ["tip3p_standard", "tip4pew_standard", "opc_standard"],
+        ["tip3p_standard", "tip4pew_standard"],
     )
     def test_load_water_model(self, water_dir: Path, model: str) -> None:
-        """Test loading water models.
-
-        Note: Some water models use constraint-only definitions that our parser
-        may not fully support.
-        """
+        """Test loading water models."""
         xml_file = water_dir / f"{model}.xml"
         if not xml_file.exists():
             pytest.skip(f"{model}.xml not found")
 
-        try:
-            result = _proxider.load_forcefield(str(xml_file))
-            # Water models may have just residue templates
-            assert isinstance(result, dict)
-        except ValueError as e:
-            # Water models with unusual format
-            pytest.skip(f"Water model format not fully supported: {e}")
+        result = _proxider.load_forcefield(str(xml_file))
+        # Water models may have just residue templates
+        assert isinstance(result, dict)
+
+    def test_include_wrapper_water_model_raises(self, water_dir: Path) -> None:
+        """opc_standard only includes other files, which are not resolved."""
+        with pytest.raises(ValueError, match="amber/opc.xml"):
+            _proxider.load_forcefield(str(water_dir / "opc_standard.xml"))
 
