@@ -11,6 +11,12 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
+### Changed (behaviour)
+- The force-field XML parser (`load_forcefield`, `load_force_field`, `parse_forcefield_xml`, `OutputSpec.force_field`) now raises instead of returning an empty or partial force field:
+  - A file with `<Include>` raises an error naming the included files. Includes are not resolved. Shipped files affected: `charmm/charmm36.xml`, `water/opc_standard.xml`, `openmm_bundled/amber14-all.xml` and `openmm_bundled/amber19-all.xml`.
+  - A document that yields no supported parameters or templates raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
+- Rust: `ParseError` has two new variants, `UnsupportedInclude` and `EmptyForceField`.
+
 ## [0.3.0] - 2026-11-24
 
 A minor release because the default output of a stable writer changes (Full-layout HETATM records; see **Changed (behaviour)**). The Cargo workspace is `0.3.0-alpha.1` (crates.io stays pre-release).
