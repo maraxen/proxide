@@ -206,13 +206,9 @@ protein = Protein.from_rust_dict(
 
 # Convert to OpenMM
 topology = protein.to_openmm_topology()
-system = protein.to_openmm_system(
-    nonbonded_cutoff=1.0,  # nm
-    use_switching_function=True,
-    switch_distance=0.9,  # nm
-    coulomb14scale=0.8333,
-    lj14scale=0.5,
-)
+# Protein takes no 1-4 scales (its pairs_14 rows are already scaled by the force field)
+# and has no switching function. The cutoff is a reaction-field cutoff, non-periodic.
+system = protein.to_openmm_system(nonbonded_cutoff=1.0)  # nm
 
 # Run simulation
 from openmm import LangevinIntegrator, Platform
