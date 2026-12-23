@@ -224,6 +224,11 @@ pub struct SystemPrepReport {
     /// Atoms added by termini patching and hydrogen placement. Their
     /// coordinates are approximate.
     pub approximate_atoms: Vec<AtomId>,
+    /// Whether PROPKA3 assigned the protonation states (`false`: the pH-7.4
+    /// rules did). `None` if the protonation step did not run.
+    pub used_propka: Option<bool>,
+    /// Residues the protonation step renamed: `(chain, res_id, new_name)`.
+    pub protonation_renames: Vec<(String, i32, String)>,
     /// Template hydrogens that could not be placed.
     pub unplaced_hydrogens: Vec<AtomId>,
     /// Residue names the hydrogen step found no template for.
@@ -530,6 +535,8 @@ impl<'a> SystemPrep<'a> {
             )
             .run()?;
             report.record(PrepStep::Protonation, !done.renamed.is_empty());
+            report.used_propka = Some(done.used_propka);
+            report.protonation_renames = done.renamed;
             return Ok(());
         }
         report.disabled(PrepStep::Protonation);
@@ -921,6 +928,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "capping")]
+    fn sp_fr3_require_complete_errors_when_only_a_bond_is_omitted() {
+        // Nothing but a peptide bond is missing: atoms, parameters, angles and
+        // template atoms are all complete, so this fails only if the
+        // `require_complete` gate itself looks at the omitted bond.
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        break_before(&mut topology, 2);
+        let config = SystemPrepConfig {
+            cap_breaks: false,
+            require_complete: true,
+            ..Default::default()
+        };
+        match run(&mut topology, config) {
+            Err(SystemPrepError::Incomplete { counts }) => assert_eq!(
+                counts,
+                crate::prepared::IncompleteCounts {
+                    omitted_peptide_bonds: 1,
+                    ..Default::default()
+                }
+            ),
+            other => panic!("expected Incomplete, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn sp_fr3_one_four_of_an_unknown_atom_is_none() {
         let mut ff = ff14sb();
         let ala = ff
@@ -1129,6 +1162,71 @@ mod tests {
             run(&mut topology, SystemPrepConfig::default()),
             Err(SystemPrepError::ChainBreak(1))
         ));
+    }
+
+    /// propka3 is absent in CI (see `propka_wrap`'s ENOENT test). With it
+    /// installed the PROPKA path would answer instead, so skip then.
+    #[cfg(feature = "protonation")]
+    fn propka_installed() -> bool {
+        std::process::Command::new("propka3")
+            .arg("--version")
+            .output()
+            .is_ok()
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn sp_fr7_ph_other_than_7_4_without_propka_errors() {
+        if propka_installed() {
+            return;
+        }
+        let ff = ff14sb();
+        for ph in [2.0_f32, 6.5, 13.0] {
+            let mut topology = tripeptide(&ff);
+            let before = topology.clone();
+            let config = SystemPrepConfig {
+                ph,
+                ..Default::default()
+            };
+            match run(&mut topology, config) {
+                Err(SystemPrepError::ProtonationStateError(
+                    crate::protonation_state::ProtonationStateError::PhNeedsPropka { ph: got },
+                )) => assert_eq!(got, ph),
+                other => panic!("pH {ph}: expected PhNeedsPropka, got {other:?}"),
+            }
+            assert_eq!(
+                format!("{topology:?}"),
+                format!("{before:?}"),
+                "pH {ph}: nothing changed before the error"
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn sp_fr7_report_records_fallback_and_renames() {
+        if propka_installed() {
+            return;
+        }
+        let ff = ff14sb();
+        let mut topology = tripeptide(&ff);
+        let mut his = residue(&ff, "HIE", 2, 3.8);
+        his.name = "HIS".to_string();
+        topology.chains[0].residues[1] = his;
+        let system = run(&mut topology, SystemPrepConfig::default()).unwrap();
+        assert_eq!(system.report.used_propka, Some(false));
+        assert_eq!(
+            system.report.protonation_renames,
+            vec![("A".to_string(), 2, "HIE".to_string())]
+        );
+        // Not run at all: no claim either way.
+        let config = SystemPrepConfig {
+            assign_protonation: false,
+            ..Default::default()
+        };
+        let mut topology = tripeptide(&ff);
+        let system = run(&mut topology, config).unwrap();
+        assert_eq!(system.report.used_propka, None);
     }
 
     #[test]
