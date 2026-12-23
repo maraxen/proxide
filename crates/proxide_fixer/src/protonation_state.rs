@@ -363,7 +363,10 @@ mod tests {
                 other => panic!("pH {ph}: expected PhNeedsPropka, got {other:?}"),
             }
         }
-        assert_eq!(topology.chains[0].residues[0].name, before, "no rename on error");
+        assert_eq!(
+            topology.chains[0].residues[0].name, before,
+            "no rename on error"
+        );
     }
 
     #[test]
