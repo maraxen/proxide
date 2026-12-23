@@ -30,7 +30,7 @@ TESTS_ROOT = REPO_ROOT / "tests"
 RAW_SKIP_ALLOWLIST: dict[str, int] = {
   "_optional.py": 2,
   "assets/test_gaff_parity.py": 10,
-  "assets/test_load_all_forcefields.py": 7,
+  "assets/test_load_all_forcefields.py": 4,
   "chem/test_reference_frame.py": 1,
   "conftest.py": 1,
   "io/parsing/test_foldcomp_equivalence.py": 2,

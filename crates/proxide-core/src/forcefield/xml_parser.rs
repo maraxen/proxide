@@ -65,21 +65,26 @@ pub fn parse_forcefield_xml(path: &str) -> Result<ForceField, ParseError> {
 /// naming every included file. A document that yields no parameters or
 /// templates returns [`ParseError::EmptyForceField`].
 pub fn parse_xml_reader<R: std::io::BufRead>(
-    reader: R,
+    mut reader: R,
     name: String,
 ) -> Result<ForceField, ParseError> {
-    let mut xml_reader = Reader::from_reader(reader);
+    // Buffered so that `<Include>` can be looked for at every depth first: the
+    // section parsers below skip elements they do not know.
+    let mut document = Vec::new();
+    reader.read_to_end(&mut document)?;
+    let includes = find_includes(&document)?;
+    if !includes.is_empty() {
+        return Err(ParseError::UnsupportedInclude(includes));
+    }
+
+    let mut xml_reader = Reader::from_reader(document.as_slice());
     xml_reader.trim_text(true);
 
     let mut ff = ForceField::new(name);
     let mut buf = Vec::new();
-    let mut includes = Vec::new();
 
     loop {
         match xml_reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e) | Event::Empty(ref e)) if e.name().as_ref() == b"Include" => {
-                includes.push(get_attr(e, b"file")?);
-            }
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
                 b"AtomTypes" => parse_atom_types(&mut xml_reader, &mut ff)?,
                 b"Residues" => parse_residues(&mut xml_reader, &mut ff)?,
@@ -108,15 +113,30 @@ pub fn parse_xml_reader<R: std::io::BufRead>(
         buf.clear();
     }
 
-    if !includes.is_empty() {
-        return Err(ParseError::UnsupportedInclude(includes));
-    }
     if is_empty(&ff) {
         return Err(ParseError::EmptyForceField(ff.name));
     }
 
     ff.build_indices();
     Ok(ff)
+}
+
+/// The `file` of every `<Include>` element, at any depth
+fn find_includes(document: &[u8]) -> Result<Vec<String>, ParseError> {
+    let mut xml_reader = Reader::from_reader(document);
+    let mut buf = Vec::new();
+    let mut includes = Vec::new();
+
+    loop {
+        match xml_reader.read_event_into(&mut buf)? {
+            Event::Start(ref e) | Event::Empty(ref e) if e.name().as_ref() == b"Include" => {
+                includes.push(get_attr(e, b"file")?);
+            }
+            Event::Eof => return Ok(includes),
+            _ => {}
+        }
+        buf.clear();
+    }
 }
 
 /// True when no parameter or template collection received any entry
@@ -912,6 +932,20 @@ mod tests {
                 matches!(res, Err(ParseError::EmptyForceField(_))),
                 "{xml:?}: {res:?}"
             );
+        }
+    }
+
+    #[test]
+    fn test_include_nested_in_a_section_errors() {
+        let ty = r#"<Type name="C" class="C" element="C" mass="12.01"/>"#;
+        for xml in [
+            format!(
+                r#"<ForceField><AtomTypes>{ty}<Include file="x.xml"/></AtomTypes></ForceField>"#
+            ),
+            r#"<ForceField><Residues><Residue name="A"><Include file="x.xml"/></Residue></Residues></ForceField>"#.to_string(),
+            r#"<ForceField><HarmonicBondForce><Include file="x.xml"></Include></HarmonicBondForce></ForceField>"#.to_string(),
+        ] {
+            assert_eq!(include_targets(&xml), ["x.xml"], "{xml}");
         }
     }
 }

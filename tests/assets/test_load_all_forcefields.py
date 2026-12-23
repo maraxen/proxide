@@ -218,22 +218,14 @@ class TestWaterModels:
         ["tip3p_standard", "tip4pew_standard"],
     )
     def test_load_water_model(self, water_dir: Path, model: str) -> None:
-        """Test loading water models.
-
-        Note: Some water models use constraint-only definitions that our parser
-        may not fully support.
-        """
+        """Test loading water models."""
         xml_file = water_dir / f"{model}.xml"
         if not xml_file.exists():
             pytest.skip(f"{model}.xml not found")
 
-        try:
-            result = _proxider.load_forcefield(str(xml_file))
-            # Water models may have just residue templates
-            assert isinstance(result, dict)
-        except ValueError as e:
-            # Water models with unusual format
-            pytest.skip(f"Water model format not fully supported: {e}")
+        result = _proxider.load_forcefield(str(xml_file))
+        # Water models may have just residue templates
+        assert isinstance(result, dict)
 
     def test_include_wrapper_water_model_raises(self, water_dir: Path) -> None:
         """opc_standard only includes other files, which are not resolved."""
