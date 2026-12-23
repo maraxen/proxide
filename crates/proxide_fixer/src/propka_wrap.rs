@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 use std::process::Command;
 use thiserror::Error;
 
@@ -297,13 +296,10 @@ Prediction done.
         .expect("fixture");
         let table = parse_pka_summary(&text).expect("parse");
         assert!(
-            table.get(&("A".to_string(), 1)).is_none(),
+            !table.contains_key(&("A".to_string(), 1)),
             "N+ 1 A must not be keyed as a side chain"
         );
-        assert!(
-            table.get(&("A".to_string(), 43)).is_some(),
-            "ASP 43 is kept"
-        );
+        assert!(table.contains_key(&("A".to_string(), 43)), "ASP 43 is kept");
     }
 
     #[test]

@@ -31,14 +31,17 @@ pub enum ProtonationStateError {
     PhNeedsPropka { ph: f32 },
 }
 
+/// A residue renamed by the protonation step: `(chain, res_id, insertion_code, name)`.
+pub type RenamedResidue = (String, i32, char, String);
+
 /// The only pH the rule-based fallback (no PROPKA3) can assign names for.
 pub const FALLBACK_PH: f32 = 7.4;
 
 /// Report of protonation state changes applied.
 #[derive(Debug, Clone)]
 pub struct ProtonationReport {
-    /// List of (chain_id, res_id, new_res_name) for renamed residues
-    pub renamed: Vec<(String, i32, String)>,
+    /// `(chain_id, res_id, insertion_code, new_res_name)` for renamed residues
+    pub renamed: Vec<RenamedResidue>,
     /// Whether PROPKA3 was actually used (vs. fallback)
     pub used_propka: bool,
     /// Titratable side chains PROPKA3 printed no pKa row for. They keep their
@@ -106,7 +109,8 @@ impl<'a> ProtonationStateSanitizer<'a> {
             Err(PropkaError::NotInstalled) => {
                 // PROPKA3 not on PATH; the fixed rules are only valid at pH 7.4.
                 // Anything else would silently certify a pH that was never used.
-                if !((self.ph - FALLBACK_PH).abs() <= 1e-6) {
+                // The pH is finite here (checked above).
+                if (self.ph - FALLBACK_PH).abs() > 1e-6 {
                     return Err(ProtonationStateError::PhNeedsPropka { ph: self.ph });
                 }
                 warn!("PROPKA3 not found; using fixed pH-7.4 protonation rules");
@@ -176,7 +180,7 @@ impl<'a> ProtonationStateSanitizer<'a> {
         &mut self,
         pka_table: &PkaTable,
         keys: &[Vec<(String, i32)>],
-    ) -> (Vec<(String, i32, String)>, Vec<ResidueRef>) {
+    ) -> (Vec<RenamedResidue>, Vec<ResidueRef>) {
         let mut renamed = Vec::new();
         let mut unassigned = Vec::new();
 
@@ -251,7 +255,12 @@ impl<'a> ProtonationStateSanitizer<'a> {
                 };
 
                 if new_name != residue.name {
-                    renamed.push((chain_id.clone(), residue.res_id, new_name.clone()));
+                    renamed.push((
+                        chain_id.clone(),
+                        residue.res_id,
+                        residue.insertion_code,
+                        new_name.clone(),
+                    ));
                     residue.name = new_name;
                 }
             }
@@ -261,7 +270,7 @@ impl<'a> ProtonationStateSanitizer<'a> {
     }
 
     /// Assign protonation states using fixed pH-7.4 rules.
-    fn assign_fixed_ph_7_4(&mut self) -> Result<Vec<(String, i32, String)>, ProtonationStateError> {
+    fn assign_fixed_ph_7_4(&mut self) -> Result<Vec<RenamedResidue>, ProtonationStateError> {
         let mut renamed = Vec::new();
 
         for chain in &mut self.topology.chains {
@@ -278,7 +287,12 @@ impl<'a> ProtonationStateSanitizer<'a> {
                 };
 
                 if new_name != residue.name {
-                    renamed.push((chain.id.clone(), residue.res_id, new_name.clone()));
+                    renamed.push((
+                        chain.id.clone(),
+                        residue.res_id,
+                        residue.insertion_code,
+                        new_name.clone(),
+                    ));
                     residue.name = new_name;
                 }
             }
@@ -475,7 +489,7 @@ mod tests {
             renamed
                 .iter()
                 .find(|r| r.0 == "A" && r.1 == 1)
-                .map(|r| &r.2),
+                .map(|r| &r.3),
             Some(&"HIE".to_string()),
             "HIS at res 1 should map to HIE"
         );
@@ -518,7 +532,7 @@ mod tests {
         assert!(
             renamed
                 .iter()
-                .any(|r| r.0 == "X" && r.1 == 42 && r.2 == "HIE"),
+                .any(|r| r.0 == "X" && r.1 == 42 && r.3 == "HIE"),
             "HIS should be canonicalized to HIE"
         );
     }
@@ -555,11 +569,11 @@ mod tests {
         let mut sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
         let (renamed, _) = sanitizer.assign_by_pka(&table, &keys);
         assert!(
-            renamed.iter().any(|r| r.1 == 1 && r.2 == "HIP"),
+            renamed.iter().any(|r| r.1 == 1 && r.3 == "HIP"),
             "pH<pKa HIS -> HIP"
         );
         assert!(
-            renamed.iter().any(|r| r.1 == 2 && r.2 == "HIE"),
+            renamed.iter().any(|r| r.1 == 2 && r.3 == "HIE"),
             "pH>pKa HIS -> HIE"
         );
     }

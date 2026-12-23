@@ -83,6 +83,31 @@ fn strip_hydrogens_of_changed(
     any_changed
 }
 
+/// Bring the report in line with the structure that will be returned. Only
+/// atoms that are still there stay in `approximate_atoms`, and each protonation
+/// rename gives the residue's final name. A rename whose residue is gone is dropped.
+fn reconcile_report(topology: &Topology, report: &mut SystemPrepReport) {
+    let residue_at = |chain: &str, res_id: i32, insertion_code: char| {
+        topology
+            .chains
+            .iter()
+            .filter(|c| c.id == chain)
+            .flat_map(|c| &c.residues)
+            .find(|r| r.res_id == res_id && r.insertion_code == insertion_code)
+    };
+    report.approximate_atoms.retain(|id| {
+        residue_at(&id.chain, id.res_id, id.insertion_code)
+            .is_some_and(|r| r.atoms.iter().any(|a| a.name == id.atom))
+    });
+    let mut kept = Vec::with_capacity(report.protonation_renames.len());
+    for (chain, res_id, insertion_code, _) in report.protonation_renames.drain(..) {
+        if let Some(residue) = residue_at(&chain, res_id, insertion_code) {
+            kept.push((chain, res_id, insertion_code, residue.name.clone()));
+        }
+    }
+    report.protonation_renames = kept;
+}
+
 /// Residue names of the terminal caps, which input may not carry yet.
 const CAP_RESIDUE_NAMES: [&str; 4] = ["ACE", "NME", "NHE", "NH2"];
 
@@ -314,7 +339,7 @@ pub struct SystemPrepReport {
     /// rules did). `None` if the protonation step did not run.
     pub used_propka: Option<bool>,
     /// Residues the protonation step renamed: `(chain, res_id, new_name)`.
-    pub protonation_renames: Vec<(String, i32, String)>,
+    pub protonation_renames: Vec<(String, i32, char, String)>,
     /// Template hydrogens that could not be placed.
     pub unplaced_hydrogens: Vec<AtomId>,
     /// Residue names the hydrogen step found no template for.
@@ -516,6 +541,7 @@ impl<'a> SystemPrep<'a> {
         }
 
         self.check_geometry(&mut report)?;
+        reconcile_report(self.topology, &mut report);
 
         report.record(PrepStep::Parameterization, true);
         let system =
@@ -1478,7 +1504,7 @@ mod tests {
         assert_eq!(system.report.used_propka, Some(false));
         assert_eq!(
             system.report.protonation_renames,
-            vec![("A".to_string(), 2, "HIE".to_string())]
+            vec![("A".to_string(), 2, ' ', "HIE".to_string())]
         );
         // Not run at all: no claim either way.
         let config = SystemPrepConfig {
@@ -1677,8 +1703,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("{name} at {res_id}: {e}"))
     }
 
+    /// Heavy atoms of every residue, in topology order: `(res_id, name, atoms)`.
+    type AtomTable = Vec<(i32, String, Vec<(String, [f32; 3])>)>;
+
     /// Heavy atoms of every residue, in topology order, with their coordinates.
-    fn heavy_atom_table(topology: &Topology) -> Vec<(i32, String, Vec<(String, [f32; 3])>)> {
+    fn heavy_atom_table(topology: &Topology) -> AtomTable {
         topology.chains[0]
             .residues
             .iter()
@@ -1878,6 +1907,78 @@ mod tests {
                 .any(|n| n == "H"),
             "a proline has no amide hydrogen"
         );
+    }
+
+    #[test]
+    fn sp236_report_live_lists_only_atoms_in_the_structure() {
+        // CYS 3 has lost its SG. Repack rebuilds it, and a hydrogen placed and
+        // later removed must not stay in the list.
+        let mut topology = crambin();
+        topology.chains[0].residues[2]
+            .atoms
+            .retain(|a| a.name != "SG");
+        let config = SystemPrepConfig {
+            repack_sidechains: true,
+            ..Default::default()
+        };
+        let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config).expect("prepared");
+        assert!(
+            !system.report.approximate_atoms.is_empty(),
+            "the rebuilt SG is listed"
+        );
+        for id in &system.report.approximate_atoms {
+            let present = system
+                .topology
+                .chains
+                .iter()
+                .filter(|c| c.id == id.chain)
+                .flat_map(|c| &c.residues)
+                .any(|r| {
+                    r.res_id == id.res_id
+                        && r.insertion_code == id.insertion_code
+                        && r.atoms.iter().any(|a| a.name == id.atom)
+                });
+            assert!(
+                present,
+                "{id:?} is listed but not in the returned structure"
+            );
+        }
+    }
+
+    #[test]
+    fn sp236_report_live_renames_carry_the_insertion_code_and_final_name() {
+        // TYR 29 with insertion code B. Its PROPKA pKa is 10.09, so at pH 10.2
+        // it is renamed TYM. The rename must name residue 29 with code B.
+        let marker =
+            std::env::temp_dir().join(format!("sp236_renames_{}.marker", std::process::id()));
+        let mut topology = crambin();
+        residue_mut(&mut topology, 29).insertion_code = 'B';
+        let ff = ff14sb();
+        let ideals = ideals();
+        let config = SystemPrepConfig {
+            ph: 10.2,
+            require_complete: false,
+            ..Default::default()
+        };
+        let mut prep = SystemPrep::new(&mut topology, &ff, &ideals, None, config);
+        prep.propka = crate::propka_wrap::test_support::replay("1crn_res1_GLU.pka", &marker);
+        let system = prep.run().expect("prepared");
+        let renames = &system.report.protonation_renames;
+        assert!(
+            renames.contains(&("A".to_string(), 29, 'B', "TYM".to_string())),
+            "{renames:?}"
+        );
+        for (chain, res_id, insertion_code, name) in renames {
+            let residue = system
+                .topology
+                .chains
+                .iter()
+                .filter(|c| &c.id == chain)
+                .flat_map(|c| &c.residues)
+                .find(|r| r.res_id == *res_id && r.insertion_code == *insertion_code)
+                .expect("the listed residue is in the structure");
+            assert_eq!(&residue.name, name, "the listed name is the final name");
+        }
     }
 
     fn repack_residue_10_as(name: &str) -> PreparedSystem {
