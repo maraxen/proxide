@@ -343,8 +343,11 @@ def _cmap_force(cmap: tuple[Any, Any, Any], n_atoms: int) -> Any:
   return force
 
 
-def _pairs_three_bonds_apart(n_atoms: int, bonds: Any) -> set[tuple[int, int]]:
-  """Unordered atom pairs whose shortest bond path has exactly three bonds (the 1-4 pairs)."""
+def _pairs_at_bond_distance(n_atoms: int, bonds: Any, distance: int) -> set[tuple[int, int]]:
+  """Unordered atom pairs whose shortest bond path has exactly ``distance`` bonds.
+
+  Distance 2 gives the 1-3 pairs and distance 3 the 1-4 pairs.
+  """
   adjacency: list[set[int]] = [set() for _ in range(n_atoms)]
   for i, j in _index_array("bonds", bonds, 2, n_atoms):
     adjacency[int(i)].add(int(j))
@@ -353,7 +356,7 @@ def _pairs_three_bonds_apart(n_atoms: int, bonds: Any) -> set[tuple[int, int]]:
   for start in range(n_atoms):
     depth = {start: 0}
     frontier = [start]
-    for level in (1, 2, 3):
+    for level in range(1, distance + 1):
       nxt: list[int] = []
       for atom in frontier:
         for neighbour in adjacency[atom]:
@@ -361,7 +364,7 @@ def _pairs_three_bonds_apart(n_atoms: int, bonds: Any) -> set[tuple[int, int]]:
             depth[neighbour] = level
             nxt.append(neighbour)
       frontier = nxt
-    pairs.update((start, t) for t, d in depth.items() if d == 3 and t > start)
+    pairs.update((start, t) for t, d in depth.items() if d == distance and t > start)
   return pairs
 
 
@@ -375,12 +378,14 @@ def _exclusions_and_14(
   epsilons: np.ndarray,
   pairs_14: Any,
   exception_14_params: Any,
+  derive_14: bool,
 ) -> tuple[set[tuple[int, int]], dict[tuple[int, int], tuple[float, float, float]]]:
   """One exception per pair: 1-2 and 1-3 pairs are excluded and win over any 1-4 pair.
 
-  1-4 pairs come from explicit rows (already scaled, Protein) or from proper
-  dihedral ends with the scales applied (AtomicSystem). A pair reached twice
-  is written once; two rows for one pair must agree.
+  1-4 pairs come from explicit rows (already scaled, Protein), or with
+  ``derive_14`` (AtomicSystem) from the bond graph and the proper-dihedral ends,
+  with the scales applied. A pair reached twice is written once; two rows for one
+  pair must agree.
   """
   excluded: set[tuple[int, int]] = set()
   if topology.bonds is not None:
@@ -389,6 +394,8 @@ def _exclusions_and_14(
   if topology.angles is not None:
     for i, _, k in _index_array("angles", topology.angles, 3, n_atoms):
       excluded.add((min(i, k), max(i, k)))
+  if topology.bonds is not None:
+    excluded |= _pairs_at_bond_distance(n_atoms, topology.bonds, 2)
 
   fourteen: dict[tuple[int, int], tuple[float, float, float]] = {}
 
@@ -410,14 +417,14 @@ def _exclusions_and_14(
         (min(i, j), max(i, j)),
         (float(qq), float(sig) * _NM_PER_ANGSTROM, float(eps) * _KJ_PER_KCAL),
       )
-  else:
+  elif derive_14:
     # Without explicit rows: every pair three bonds apart, plus the ends of each proper
     # dihedral (a dihedral with no bond graph still gives its 1-4 pair).
     cs = 1.0 if coulomb14scale is None else float(coulomb14scale)
     ls = 1.0 if lj14scale is None else float(lj14scale)
     derived: set[tuple[int, int]] = set()
     if topology.bonds is not None:
-      derived |= _pairs_three_bonds_apart(n_atoms, topology.bonds)
+      derived |= _pairs_at_bond_distance(n_atoms, topology.bonds, 3)
     if topology.proper_dihedrals is not None:
       for i, _, _, l_ in _index_array("proper_dihedrals", topology.proper_dihedrals, 4, n_atoms):
         derived.add((min(int(i), int(l_)), max(int(i), int(l_))))
@@ -437,6 +444,7 @@ def _build_openmm_system(
   pairs_14: Any = None,
   exception_14_params: Any = None,
   cmap: tuple[Any, Any, Any] | None = None,
+  derive_14: bool = False,
 ) -> Any:
   """Shared builder for AtomicSystem and Protein. Refuses rather than fills in values."""
   from openmm import NonbondedForce, System, Vec3
@@ -491,7 +499,7 @@ def _build_openmm_system(
                             float(e) * _KJ_PER_KCAL * u.kilojoule_per_mole)
     excluded, fourteen = _exclusions_and_14(
       n_atoms, topology, coulomb14scale, lj14scale, charges, sigmas, epsilons,
-      pairs_14, exception_14_params,
+      pairs_14, exception_14_params, derive_14,
     )
     for i, j in sorted(excluded):
       nonbonded.addException(i, j, 0.0, 0.0, 0.0)
@@ -585,6 +593,7 @@ def project_to_openmm_system(
     coulomb14scale=coulomb14scale,
     lj14scale=lj14scale,
     nonbonded_cutoff=nonbonded_cutoff,
+    derive_14=True,
   )
 
 

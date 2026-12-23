@@ -383,14 +383,10 @@ class Protein:
         "Protein.to_openmm_system: pairs_14 and exception_14_params "
         "must both be present or both absent"
       )
-    if (
-      self.proper_dihedrals is not None
-      and np.size(self.proper_dihedrals)
-      and self.pairs_14 is None
-    ):
+    if self.pairs_14 is None:
+      # A Protein never derives 1-4 pairs: its scaled rows come from the force field.
       raise ValueError(
-        "Protein.to_openmm_system: proper dihedrals but no pairs_14 rows; "
-        "the 1-4 pairs cannot be written"
+        "Protein.to_openmm_system: pairs_14 is missing; the 1-4 pairs cannot be written"
       )
     cmap_parts = (self.cmap_torsions, self.cmap_indices, self.cmap_energy_grids)
     n_cmap = sum(p is not None for p in cmap_parts)

@@ -628,6 +628,89 @@ def test_atomic_export_one_exception_per_pair_six_ring():
     assert eps == pytest.approx(0.1 * LJ14 * 4.184)
 
 
+def _chain_without_angles(n: int):
+    """A chain of n carbons with bonds and nonbonded parameters, and no angle list."""
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    bonds = [(i, i + 1) for i in range(n - 1)]
+    ones = np.ones(n)
+    coords = np.stack([np.arange(n, dtype=float), np.zeros(n), np.zeros(n)], axis=1)
+    return AtomicSystem(
+        topology=MolecularTopology(
+            elements=["C"] * n,
+            atom_names=[f"C{i}" for i in range(n)],
+            bonds=jnp.asarray(bonds, dtype=jnp.int32),
+        ),
+        state=AtomicState(coordinates=jnp.asarray(coords)),
+        constants=AtomicConstants(
+            charges=jnp.asarray(ones * 0.1),
+            sigmas=jnp.asarray(ones * 3.4),
+            epsilons=jnp.asarray(ones * 0.1),
+            bond_params=jnp.asarray(np.tile([1.5, 300.0], (len(bonds), 1))),
+        ),
+        atom_mask=jnp.ones(n),
+    )
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_1_3_pairs_excluded_from_bond_graph_without_angles():
+    """With no angle list, 1-3 pairs still get zero exceptions (FR-24: 1-3 wins over 1-4).
+
+    In a four-atom chain, (0,2) and (1,3) are 1-3 pairs: no interaction at all. (0,3) is 1-4.
+    """
+    system = _chain_without_angles(4)
+    exceptions = _nonbonded_exceptions(system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14))
+    for pair in [(0, 2), (1, 3)]:
+        q, _, e = exceptions[pair]
+        assert q == 0.0 and e == 0.0, f"1-3 pair {pair} must be excluded, got {exceptions[pair]}"
+    q, _, e = exceptions[(0, 3)]
+    assert q == pytest.approx(0.01 * COULOMB14) and e > 0.0
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_five_ring_without_angles_writes_no_1_4_for_1_3_pairs():
+    """A five-ring without angles: its (i, i+2) pairs are 1-3, so they are excluded, not 1-4."""
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    n = 5
+    bonds = [(i, (i + 1) % n) for i in range(n)]
+    ones = np.ones(n)
+    system = AtomicSystem(
+        topology=MolecularTopology(
+            elements=["C"] * n, atom_names=[f"C{i}" for i in range(n)],
+            bonds=jnp.asarray(bonds, dtype=jnp.int32),
+        ),
+        state=AtomicState(coordinates=jnp.asarray(np.random.default_rng(0).normal(size=(n, 3)))),
+        constants=AtomicConstants(
+            charges=jnp.asarray(ones * 0.1),
+            sigmas=jnp.asarray(ones * 3.4),
+            epsilons=jnp.asarray(ones * 0.1),
+            bond_params=jnp.asarray(np.tile([1.5, 300.0], (n, 1))),
+        ),
+        atom_mask=jnp.ones(n),
+    )
+    exceptions = _nonbonded_exceptions(system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14))
+    for i in range(n):
+        pair = tuple(sorted((i, (i + 2) % n)))
+        q, _, e = exceptions[pair]
+        assert q == 0.0 and e == 0.0, f"1-3 pair {pair} written as {exceptions[pair]}"
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_without_pairs_14_raises_even_without_dihedrals(ubiquitin):
+    """A Protein never derives 1-4 pairs: missing pairs_14 raises, with or without dihedrals."""
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(
+        protein,
+        pairs_14=None,
+        exception_14_params=None,
+        proper_dihedrals=None,
+        dihedral_params=None,
+    )
+    with pytest.raises(ValueError, match="pairs_14"):
+        flagged.to_openmm_system()
+
+
 @requires_optional("openmm", extra="openmm")
 def test_atomic_export_1_3_pair_wins_over_1_4_five_ring():
     """5-ring: every 1-4 pair is also a 1-3 pair, so it is excluded and written once."""
