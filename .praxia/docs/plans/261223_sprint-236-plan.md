@@ -55,8 +55,8 @@ FR-9 to FR-12 are PR 2a and touch only `loader.py`, the package's `__init__.py` 
 
 ### Track 3: release 0.3.1 (backlog 7406, after PR 2a and PR 2c merge)
 
-- FR-15: Branch `release/0.3.1`, cut from tag `v0.3.0`, contains the loader changes and tests of PR 2a and PR 2c, a CHANGELOG entry, and version changes only. The entry names the force fields that loaded the wrong file, the bare names that now raise, the ff19SB correction, and the add-on and CHARMM files that now raise. Versions are `0.3.1` in `pyproject.toml` and `0.3.1-alpha.1` in Cargo, with every path-dependency pin and both lock files moved to match.
-- FR-16: The owner approves before the tag is pushed. The request says that the push uploads to PyPI and cannot be undone, and that it also publishes nine crates to crates.io as `0.3.1-alpha.1` with no code change.
+- FR-15: Branch `release/0.3.1`, cut from tag `v0.3.0`, contains the loader changes and tests of PR 2a and PR 2c, backports of merged PRs 121 and 123, a CHANGELOG entry, and version changes only. The backports make `parse_structure` raise for CHARMM files; on 0.3.0 crambin with `charmm36_protein.xml` gets zero Lennard-Jones epsilon on all 642 atoms. The entry names the force fields that loaded the wrong file, the bare names that now raise, the ff19SB correction, and the add-on and CHARMM files that now raise. Versions are `0.3.1` in `pyproject.toml` and `0.3.1-alpha.1` in Cargo, with every path-dependency pin and both lock files moved to match.
+- FR-16: The owner approves before the tag is pushed. The request says that the push uploads to PyPI and cannot be undone, and that it also publishes nine crates to crates.io as `0.3.1-alpha.1`; `proxide-core` is the only one of them with a code change.
 - FR-20: Before that request, `ci.yml` and the `publish.yml` dry run pass on the branch, both started by hand because neither runs for a release branch. The tag predates `rust-toolchain.toml`, so these builds use the current stable compiler.
 - FR-21: After the release, a PR to main carries the CHANGELOG entry and the release record, and moves main past 0.3.1. Main is `0.3.1.dev0` today, which would sort below the released version.
 
@@ -104,7 +104,7 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 - [FR-19] `uv run pytest tests/ -k readme_force_field_example`
 - [FR-23] `uv run pytest tests/validation/test_openmm_export_parity.py -k protein_export`
 - [FR-24] `uv run pytest tests/validation/test_openmm_export_parity.py -k atomic_export`
-- [FR-15] `git diff --exit-code --name-only v0.3.0 release/0.3.1 -- . ":(exclude)src/proxide/physics/force_fields/loader.py" ":(exclude)src/proxide/physics/force_fields/__init__.py" ":(exclude)tests/assets/test_forcefields.py" ":(exclude)CHANGELOG.md" ":(exclude)pyproject.toml" ":(exclude)uv.lock" ":(exclude)Cargo.toml" ":(exclude)Cargo.lock" ":(exclude)crates/proxide-rotlib-mosaist/Cargo.toml" ":(exclude)crates/proxide-wasm/Cargo.toml"`
+- [FR-15] `git diff --exit-code --name-only v0.3.0 release/0.3.1 -- . ":(exclude)src/proxide/physics/force_fields/loader.py" ":(exclude)src/proxide/physics/force_fields/__init__.py" ":(exclude)tests/assets/test_forcefields.py" ":(exclude)crates/proxide-core" ":(exclude)crates/proxide-rotlib/src/geometry/charmm_ic.rs" ":(exclude)docs/source/gaff_integration.rst" ":(exclude)scripts/sync_forcefields.py" ":(exclude)src/proxide/assets/README.md" ":(exclude)tests/assets/test_load_all_forcefields.py" ":(exclude)CHANGELOG.md" ":(exclude)pyproject.toml" ":(exclude)uv.lock" ":(exclude)Cargo.toml" ":(exclude)Cargo.lock" ":(exclude)crates/proxide-rotlib-mosaist/Cargo.toml" ":(exclude)crates/proxide-wasm/Cargo.toml"`
 - [FR-15] `uv run python scripts/check_versions.py`
 - [FR-16] `git ls-remote --exit-code --tags origin v0.3.1`
 - [FR-20] `gh run list --commit "$(git rev-parse release/0.3.1)" --json workflowName,conclusion | jq -e '[.[] | select(.conclusion == "success") | .workflowName] | (index("CI") != null) and (index("Publish") != null)'`
@@ -188,3 +188,4 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 - 2026-12-23, owner rulings: FR-22 goes into 0.3.1; ambiguous bare names raise in 0.3.1; tracks 1, 2 and 4 start.
 - 2026-12-23, from the PR review: on the 0.3.0 parser, FR-22 alone would load CHARMM files with zero Lennard-Jones energy. FR-22 now includes a guard, and `__init__.py` joins the FR-15 list.
 - 2026-12-23, owner rulings: merge PR 127 (done); add debts 4428 and 4429 to this sprint, main only. FR-23 and FR-24 added from a probe, which showed both defects are larger than the debts say.
+- 2026-12-23, owner rulings: merge PR 128 (done); accept all eight CHARMM spec recommendations; add the backports of PRs 121 and 123 to 0.3.1.
