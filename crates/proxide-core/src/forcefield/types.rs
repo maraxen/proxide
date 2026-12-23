@@ -283,6 +283,11 @@ impl ForceField {
             .map(|&i| &self.residue_templates[i])
     }
 
+    /// True if the force field defines a residue template with this name.
+    pub fn has_residue(&self, name: &str) -> bool {
+        self.get_residue(name).is_some()
+    }
+
     /// Get atom type by name
     pub fn get_atom_type(&self, name: &str) -> Option<&AtomType> {
         self.atom_type_map.get(name).map(|&i| &self.atom_types[i])
@@ -322,5 +327,19 @@ mod tests {
 
         assert_eq!(ff.atom_type_map.get("C"), Some(&0));
         assert_eq!(ff.residue_map.get("ALA"), Some(&0));
+    }
+
+    #[test]
+    fn has_residue_matches_get_residue() {
+        let mut ff = ForceField::new("test".to_string());
+        ff.residue_templates.push(ResidueTemplate {
+            name: "ALA".to_string(),
+            atoms: Vec::new(),
+            bonds: Vec::new(),
+            external_bonds: Vec::new(),
+            override_level: None,
+        });
+        ff.build_indices();
+        assert!(ff.has_residue("ALA") && !ff.has_residue("GLY"));
     }
 }

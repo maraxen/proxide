@@ -55,7 +55,7 @@ impl CharmmIdeals {
 
     /// True if the loaded force field defines a residue with this name.
     pub(crate) fn has_residue(&self, charmm_resname: &str) -> bool {
-        self.ff.get_residue(charmm_resname).is_some()
+        self.ff.has_residue(charmm_resname)
     }
 
     /// Resolve a residue atom name to its CHARMM atom class via the cached force field.
