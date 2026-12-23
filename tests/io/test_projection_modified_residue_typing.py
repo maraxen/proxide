@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,7 @@ import pytest
 from proxide import CoordFormat, OutputSpec, parse_structure
 from proxide.chem.residues import resnames
 
-_proxider = pytest.importorskip("proxide._proxider")
+_proxider = importlib.import_module("proxide._proxider")
 
 _PROBE = Path(__file__).resolve().parents[1] / "data" / "mse_altloc.pdb"  # ALA, MSE, GLY
 _MSE_INDEX = 1

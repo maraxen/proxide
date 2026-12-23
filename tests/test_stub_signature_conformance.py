@@ -7,12 +7,13 @@ change to either the stub or the ``#[pyo3(signature = ...)]`` alone fails here.
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 from pathlib import Path
 
 import pytest
 
-_proxider = pytest.importorskip("proxide._proxider")
+_proxider = importlib.import_module("proxide._proxider")
 
 STUB = Path(__file__).resolve().parents[1] / "crates" / "proxide_rs" / "oxidize.pyi"
 
