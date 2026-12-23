@@ -11,6 +11,21 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
+### Added
+- `proxide_fixer` (not yet published): `SystemPrep::run()` returns a `PreparedSystem` with the final structure, per-atom parameters, template bonds, angles, dihedrals, impropers, 1-4 pairs, the lists of everything that is missing, and a per-step report. A value proxide does not know is `None`, never zero. `is_complete()` says whether anything is missing, and `require_complete` turns that into an error.
+- `proxide-physics`: `MDParameters` lists atoms with no template charge or nonbonded entry, bonds and angles with no parameters, unmatched proper dihedrals, missing template atoms and absent terminal templates. `terminal_template_name` is public.
+
+### Changed
+- **Changed (behaviour)**: `proxide_fixer` backbone and geometry gates now run inside `SystemPrep::run()`. `SystemPrep::new` requires `&CharmmIdeals`.
+- **Changed (behaviour)**: a requested step that cannot run is now an error instead of a warning: mutations without a rotamer library; a mutated residue left without its side chain; `repack_sidechains`; `model_loops` without `seqres` or with more than one loop; a sanitizer flag whose feature is not compiled in; `build_solvation_box`; and a force field with CMAP torsions or GBSA entries.
+- **Changed (behaviour)**: input that carries terminal caps (ACE, NME, NHE, NH2) is an error, as is a structure with no protein residue or with a missing backbone atom.
+- **Changed (behaviour)**: a chain break is an error under the default config, because capping a break is not supported yet. Set `cap_breaks = false`; the missing peptide bond is then listed.
+- **Changed (behaviour)**: `proxide-physics` parameterization gives a template atom to the exact atom name before the `H`/`H1` alias, and reports a second atom claiming it as unparameterized. Output for input without such duplicates is unchanged.
+- **Changed (behaviour)**: `proxide-rotlib` `validate_and_fill_ic` errors on a residue name the CHARMM file does not contain or a side-chain atom with no bond entry, and `fully_covered()` is false for an empty report.
+
+### Fixed
+- `proxide_fixer` no longer adds duplicate OXT or N-terminal hydrogens, gives proline H2 and H3 only, ignores trailing waters when choosing chain ends, distinguishes insertion codes in disulfide pairing, and leaves a bonded SG in place when repacking.
+
 ## [0.3.0] - 2026-11-24
 
 A minor release because the default output of a stable writer changes (Full-layout HETATM records; see **Changed (behaviour)**). The Cargo workspace is `0.3.0-alpha.1` (crates.io stays pre-release).

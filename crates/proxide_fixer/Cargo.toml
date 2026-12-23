@@ -45,3 +45,8 @@ amber_ff = []
 
 [lib]
 crate-type = ["rlib"]
+
+[[test]]
+name = "wave_c_integration"
+path = "tests/wave_c_integration.rs"
+required-features = ["disulfide", "protonation", "capping"]
