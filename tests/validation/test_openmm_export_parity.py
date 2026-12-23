@@ -196,6 +196,77 @@ def test_protein_export_lj14scale_argument_raises(ubiquitin):
         protein.to_openmm_system(lj14scale=LJ14)
 
 
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_proper_torsions_match_openmm(ubiquitin, tmp_path):
+    """Proper torsions alone. The reference XML has its <Improper> lines removed.
+
+    This isolates the phase and k units of the torsion term from the improper list.
+    """
+    from openmm import app
+
+    stripped = tmp_path / "no_impropers.xml"
+    stripped.write_text(
+        "\n".join(
+            line for line in Path(ubiquitin["path"]).read_text().splitlines() if "<Improper" not in line
+        )
+    )
+    pdb = app.PDBFile(ubiquitin["pdb"])
+    reference = _energies_by_class(
+        app.ForceField(str(stripped)).createSystem(
+            pdb.topology,
+            nonbondedMethod=app.NoCutoff,
+            constraints=None,
+            rigidWater=False,
+            removeCMMotion=False,
+        ),
+        pdb.positions,
+    )["PeriodicTorsionForce"]
+    protein = dataclasses.replace(_parameterized_protein(ubiquitin), impropers=None, improper_params=None)
+    omm = _energies_by_class(protein.to_openmm_system(), ubiquitin["positions"])
+    _assert_parity(omm, {"PeriodicTorsionForce": reference}, ["PeriodicTorsionForce"])
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_pairs_14_missing_raises(ubiquitin):
+    """Dihedrals with no pairs_14 rows: the 1-4 pairs cannot be written, so the export refuses."""
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(protein, pairs_14=None, exception_14_params=None)
+    with pytest.raises(ValueError, match="pairs_14"):
+        flagged.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_partial_cmap_raises(ubiquitin):
+    """CMAP torsions without their grids are refused, not dropped."""
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(
+        protein,
+        cmap_torsions=np.array([[0, 1, 2, 3, 4]]),
+        cmap_indices=None,
+        cmap_energy_grids=None,
+    )
+    with pytest.raises(ValueError, match="CMAP"):
+        flagged.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_missing_nonbonded_raises(ubiquitin):
+    """Bonds present but no charges: the export would drop the nonbonded force, so it refuses."""
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(protein, charges=None, sigmas=None, epsilons=None)
+    with pytest.raises(ValueError, match="charges, sigmas or epsilons"):
+        flagged.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_bonds_without_params_raise(ubiquitin):
+    """Bonds with no bond_params: the export would drop the bond term, so it refuses."""
+    protein = _parameterized_protein(ubiquitin)
+    flagged = dataclasses.replace(protein, bond_params=None)
+    with pytest.raises(ValueError, match="bonds"):
+        flagged.to_openmm_system()
+
+
 # ---------------------------------------------------------------- atomic_export
 
 
@@ -252,13 +323,11 @@ def _nonbonded_exceptions(omm_system) -> dict[tuple[int, int], tuple[float, floa
 
 
 @requires_optional("openmm", extra="openmm")
-def test_atomic_export_1ubq_exceptions_match_protein_on_dihedral_pairs(ubiquitin):
-    """AtomicSystem takes its 1-4 pairs from proper-dihedral ends.
+def test_atomic_export_1ubq_bonds_angles_nonbonded_match_openmm(ubiquitin):
+    """AtomicSystem on 1UBQ: bonds, angles and nonbonded energies match OpenMM term by term.
 
-    It must write exactly the Protein's exceptions for the 1-2, 1-3 pairs and the
-    1-4 pairs that have a dihedral, with the Protein's values. The Protein's 1-4
-    rows without a dihedral (zero-k torsions the Rust topology drops) are absent
-    from AtomicSystem; that gap is reported, not hidden.
+    The 1-4 pairs come from the bond graph (pairs three bonds apart, which is the
+    Protein's pairs_14 set) and the proper-dihedral ends.
     """
     from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
 
@@ -270,7 +339,6 @@ def test_atomic_export_1ubq_exceptions_match_protein_on_dihedral_pairs(ubiquitin
             bonds=protein.bonds,
             angles=protein.angles,
             proper_dihedrals=protein.proper_dihedrals,
-            impropers=protein.impropers,
         ),
         state=AtomicState(coordinates=jnp.asarray(np.asarray(protein.full_coordinates))),
         constants=AtomicConstants(
@@ -280,7 +348,37 @@ def test_atomic_export_1ubq_exceptions_match_protein_on_dihedral_pairs(ubiquitin
             bond_params=protein.bond_params,
             angle_params=protein.angle_params,
             dihedral_params=protein.dihedral_params,
-            improper_params=protein.improper_params,
+        ),
+        atom_mask=protein.full_atom_mask,
+    )
+    omm = _energies_by_class(
+        system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14), ubiquitin["positions"]
+    )
+    _assert_parity(omm, ubiquitin["reference"], ["HarmonicBondForce", "HarmonicAngleForce", "NonbondedForce"])
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_1ubq_exceptions_equal_protein_exceptions(ubiquitin):
+    """The AtomicSystem exception list is the Protein's, pair for pair and value for value."""
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    protein = _parameterized_protein(ubiquitin)
+    system = AtomicSystem(
+        topology=MolecularTopology(
+            elements=protein.elements,
+            atom_names=protein.atom_names,
+            bonds=protein.bonds,
+            angles=protein.angles,
+            proper_dihedrals=protein.proper_dihedrals,
+        ),
+        state=AtomicState(coordinates=jnp.asarray(np.asarray(protein.full_coordinates))),
+        constants=AtomicConstants(
+            charges=protein.charges,
+            sigmas=protein.sigmas,
+            epsilons=protein.epsilons,
+            bond_params=protein.bond_params,
+            angle_params=protein.angle_params,
+            dihedral_params=protein.dihedral_params,
         ),
         atom_mask=protein.full_atom_mask,
     )
@@ -288,14 +386,55 @@ def test_atomic_export_1ubq_exceptions_match_protein_on_dihedral_pairs(ubiquitin
     from_atoms = _nonbonded_exceptions(
         system.to_openmm_system(coulomb14scale=COULOMB14, lj14scale=LJ14)
     )
-    excluded = {
-        tuple(sorted((int(i), int(j)))) for i, j in np.asarray(protein.bonds)
-    } | {tuple(sorted((int(i), int(k)))) for i, _, k in np.asarray(protein.angles)}
-    dihedral_ends = {tuple(sorted((int(i), int(l)))) for i, _, _, l in np.asarray(protein.proper_dihedrals)}
-    expected = {pair for pair in from_protein if pair in excluded or pair in dihedral_ends}
-    assert set(from_atoms) == expected
-    for pair in expected:
-        assert from_atoms[pair] == pytest.approx(from_protein[pair], rel=1e-6, abs=1e-9), pair
+    assert set(from_atoms) == set(from_protein)
+    for pair, values in from_protein.items():
+        assert from_atoms[pair] == pytest.approx(values, rel=1e-6, abs=1e-9), pair
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_torsion_phase_is_radians():
+    """Stored phase pi (radians), periodicity 2, k 1 kcal/mol, dihedral 60 degrees.
+
+    E = k (1 + cos(2 phi - pi)) = 1.5 k. With phase read as degrees the energy is different.
+    """
+    import openmm as mm
+    from openmm import unit as u
+
+    from proxide.core.atomic_system import AtomicConstants, AtomicState, AtomicSystem, MolecularTopology
+
+    phi = np.pi / 3.0
+    coords = np.array(
+        [[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, np.cos(phi), np.sin(phi)]]
+    )
+    system = AtomicSystem(
+        topology=MolecularTopology(
+            elements=["C"] * 4, proper_dihedrals=jnp.asarray([[0, 1, 2, 3]], dtype=jnp.int32)
+        ),
+        state=AtomicState(coordinates=jnp.asarray(coords)),
+        constants=AtomicConstants(dihedral_params=jnp.asarray([[2.0, np.pi, 1.0]])),
+        atom_mask=jnp.ones(4),
+    )
+    omm = system.to_openmm_system()
+    torsion = [f for f in omm.getForces() if isinstance(f, mm.PeriodicTorsionForce)][0]
+    _, _, _, _, periodicity, phase, k = torsion.getTorsionParameters(0)
+    assert periodicity == 2
+    assert phase.value_in_unit(u.radian) == pytest.approx(np.pi, abs=1e-6)  # float32 input
+    assert k.value_in_unit(u.kilojoule_per_mole) == pytest.approx(4.184)
+    energy = _energies_by_class(omm, coords * 0.1)["PeriodicTorsionForce"]
+    assert energy == pytest.approx(1.5 * 4.184, rel=1e-6)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_zero_bond_row_raises():
+    """A zero bond row is how the parser marks a missing parameter; the export refuses it."""
+    system = _ring_system(4)
+    bad = np.asarray(system.constants.bond_params).copy()
+    bad[0] = [0.0, 0.0]
+    system = dataclasses.replace(
+        system, constants=dataclasses.replace(system.constants, bond_params=jnp.asarray(bad))
+    )
+    with pytest.raises(ValueError, match="missing parameter"):
+        system.to_openmm_system()
 
 
 @requires_optional("openmm", extra="openmm")

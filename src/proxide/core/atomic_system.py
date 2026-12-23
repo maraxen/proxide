@@ -274,12 +274,14 @@ class AtomicSystem:
 
     Angles and torsion phases are radians, as stored. Nonbonded exceptions and
     box handling are described in ``projector.project_to_openmm_system``.
-    The system is unconstrained and has no implicit solvent.
+    The system is unconstrained and has no implicit solvent. Its 1-4 pairs are the pairs
+    three bonds apart, plus the ends of each proper dihedral, scaled by the arguments.
 
     Args:
       coulomb14scale: Scale for 1-4 electrostatics, applied to dihedral-end pairs.
       lj14scale: Scale for 1-4 Lennard-Jones, applied to dihedral-end pairs.
-      nonbonded_cutoff: Cutoff in nm; None for no cutoff (periodic if a box is set).
+      nonbonded_cutoff: Cutoff in nm. None gives NoCutoff without a box, and OpenMM's
+        default of 1.0 nm with one (CutoffPeriodic).
 
     """
     from proxide.core.projector import OpenMMSpec, project_to_openmm_system

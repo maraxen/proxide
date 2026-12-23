@@ -346,6 +346,22 @@ class Protein:
         "Protein.to_openmm_system: the Protein has no force-field parameters; parse it with "
         "parameterize_md=True and a force field"
       )
+    if any(p is None for p in (self.charges, self.sigmas, self.epsilons)):
+      raise ValueError(
+        "Protein.to_openmm_system: charges, sigmas or epsilons are missing; the export would "
+        "drop the nonbonded force"
+      )
+    for label, topology_field, param_field in (
+      ("bonds", self.bonds, self.bond_params),
+      ("angles", self.angles, self.angle_params),
+      ("proper_dihedrals", self.proper_dihedrals, self.dihedral_params),
+      ("impropers", self.impropers, self.improper_params),
+    ):
+      if (topology_field is None) != (param_field is None):
+        raise ValueError(
+          f"Protein.to_openmm_system: {label} and their parameters must both be present or both "
+          "absent; the export would drop the term"
+        )
     if self.unparameterized_atoms is not None and np.size(self.unparameterized_atoms):
       n_bad = np.size(self.unparameterized_atoms)
       raise ValueError(

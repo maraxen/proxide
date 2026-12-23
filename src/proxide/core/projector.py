@@ -262,6 +262,12 @@ def _bond_angle_forces(topology: Any, constants: Any, n_atoms: int) -> list[Any]
     params = _finite("bond_params", np.asarray(constants.bond_params, dtype=float))
     if params.shape != (len(bonds), 2):
       raise ValueError(f"bond_params: expected ({len(bonds)}, 2), got {params.shape}")
+    if np.any(params[:, 0] <= 0.0):
+      bad = int(np.flatnonzero(params[:, 0] <= 0.0)[0])
+      raise ValueError(
+        f"bond_params: bond {bonds[bad].tolist()} has length {params[bad, 0]}; a zero row marks a "
+        "missing parameter"
+      )
     force = HarmonicBondForce()
     for (i, j), (length, k) in zip(bonds, params, strict=True):
       # length: Angstrom -> nm; k: kcal/mol/Angstrom^2 -> kJ/mol/nm^2
@@ -279,6 +285,13 @@ def _bond_angle_forces(topology: Any, constants: Any, n_atoms: int) -> list[Any]
     params = _finite("angle_params", np.asarray(constants.angle_params, dtype=float))
     if params.shape != (len(angles), 2):
       raise ValueError(f"angle_params: expected ({len(angles)}, 2), got {params.shape}")
+    bad_theta = (params[:, 0] <= 0.0) | (params[:, 0] > np.pi)
+    if np.any(bad_theta):
+      bad = int(np.flatnonzero(bad_theta)[0])
+      raise ValueError(
+        f"angle_params: angle {angles[bad].tolist()} has theta {params[bad, 0]} rad; a zero row "
+        "marks a missing parameter"
+      )
     force = HarmonicAngleForce()
     for (i, j, k_), (theta, k) in zip(angles, params, strict=True):
       # theta: radians (as stored); k: kcal/mol/rad^2 -> kJ/mol/rad^2
@@ -318,6 +331,28 @@ def _cmap_force(cmap: tuple[Any, Any, Any], n_atoms: int) -> Any:
     # phi = (C-1, N, CA, C), psi = (N, CA, C, N+1)
     force.addTorsion(int(m), int(c0), int(n), int(ca), int(c), int(n), int(ca), int(c), int(n1))
   return force
+
+
+def _pairs_three_bonds_apart(n_atoms: int, bonds: Any) -> set[tuple[int, int]]:
+  """Unordered atom pairs whose shortest bond path has exactly three bonds (the 1-4 pairs)."""
+  adjacency: list[set[int]] = [set() for _ in range(n_atoms)]
+  for i, j in _index_array("bonds", bonds, 2, n_atoms):
+    adjacency[int(i)].add(int(j))
+    adjacency[int(j)].add(int(i))
+  pairs: set[tuple[int, int]] = set()
+  for start in range(n_atoms):
+    depth = {start: 0}
+    frontier = [start]
+    for level in (1, 2, 3):
+      nxt: list[int] = []
+      for atom in frontier:
+        for neighbour in adjacency[atom]:
+          if neighbour not in depth:
+            depth[neighbour] = level
+            nxt.append(neighbour)
+      frontier = nxt
+    pairs.update((start, t) for t, d in depth.items() if d == 3 and t > start)
+  return pairs
 
 
 def _exclusions_and_14(
@@ -365,13 +400,21 @@ def _exclusions_and_14(
         (min(i, j), max(i, j)),
         (float(qq), float(sig) * _NM_PER_ANGSTROM, float(eps) * _KJ_PER_KCAL),
       )
-  elif topology.proper_dihedrals is not None:
+  else:
+    # Without explicit rows: every pair three bonds apart, plus the ends of each proper
+    # dihedral (a dihedral with no bond graph still gives its 1-4 pair).
     cs = 1.0 if coulomb14scale is None else float(coulomb14scale)
     ls = 1.0 if lj14scale is None else float(lj14scale)
-    for i, _, _, l_ in _index_array("proper_dihedrals", topology.proper_dihedrals, 4, n_atoms):
+    derived: set[tuple[int, int]] = set()
+    if topology.bonds is not None:
+      derived |= _pairs_three_bonds_apart(n_atoms, topology.bonds)
+    if topology.proper_dihedrals is not None:
+      for i, _, _, l_ in _index_array("proper_dihedrals", topology.proper_dihedrals, 4, n_atoms):
+        derived.add((min(int(i), int(l_)), max(int(i), int(l_))))
+    for i, l_ in sorted(derived):
       sig = 0.5 * (sigmas[i] + sigmas[l_]) * _NM_PER_ANGSTROM
       eps = np.sqrt(epsilons[i] * epsilons[l_]) * ls * _KJ_PER_KCAL
-      _add((min(i, l_), max(i, l_)), (float(charges[i] * charges[l_] * cs), float(sig), float(eps)))
+      _add((i, l_), (float(charges[i] * charges[l_] * cs), float(sig), float(eps)))
   return excluded, fourteen
 
 
@@ -499,8 +542,10 @@ def project_to_openmm_system(
   A pair reached by more than one dihedral is written once. Charges, sigmas and
   epsilons must all be present or all absent (no NonbondedForce).
 
-  Box: with ``state.box_vectors`` the method is CutoffPeriodic and the box is set;
-  without a box it is NoCutoff, or CutoffNonPeriodic when ``nonbonded_cutoff`` (nm) is given.
+  Box: with ``state.box_vectors`` the method is CutoffPeriodic and the box is set (Angstrom,
+  like the coordinates). The cutoff is ``nonbonded_cutoff`` (nm), or OpenMM's own default of
+  1.0 nm when none is given. Without a box it is NoCutoff, or CutoffNonPeriodic when
+  ``nonbonded_cutoff`` is given.
 
   Args:
     system: AtomicSystem with topology and constants.
