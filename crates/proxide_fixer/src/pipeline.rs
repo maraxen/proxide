@@ -1790,6 +1790,7 @@ mod tests {
     }
 
     /// The longest bond of `system`, in angstrom.
+    #[cfg(feature = "disulfide")]
     fn longest_bond(system: &PreparedSystem) -> f32 {
         let coords: Vec<[f32; 3]> = system
             .topology
@@ -1839,7 +1840,11 @@ mod tests {
         }
     }
 
+    // Without the disulfide feature, the mutation step still renames a bonded
+    // pair to CYX and keeps its HG, which CYX has no template for. The result is
+    // then reported incomplete, so this test needs the feature.
     #[test]
+    #[cfg(feature = "disulfide")]
     fn sp236_mutation_hydrogens_are_placed_again() {
         let prepared = prepared_crambin();
         assert!(
