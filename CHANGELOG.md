@@ -19,7 +19,7 @@ they exist only in source builds that opt in.
 - Rust: `ParseError` has three new variants, `UnsupportedInclude`, `EmptyForceField` and `UnsupportedLennardJonesForce`.
 
 ### Added
-- Rust: `parse_bonded_geometry_only_xml` and `BondedGeometry` read only atom types, residue templates and harmonic bonds and angles, including from CHARMM files. `proxide-rotlib` uses it.
+- Rust: `parse_bonded_geometry_only_xml` and `BondedGeometry` read bonded geometry, including from CHARMM files: residue names, atom classes and harmonic bonds and angles. Charges and nonbonded parameters are not accessible. `proxide-rotlib` uses it.
 
 ## [0.3.0] - 2026-11-24
 

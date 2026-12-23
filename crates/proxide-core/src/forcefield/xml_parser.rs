@@ -82,21 +82,25 @@ pub fn parse_xml_reader<R: std::io::BufRead>(
     parse_sections(&document, name)
 }
 
-/// The bonded geometry of a force field: atom types, residue templates and
-/// harmonic bonds and angles. It carries no nonbonded or torsion parameters and
-/// cannot be turned into a [`ForceField`].
-#[derive(Debug)]
+/// The bonded geometry of a force field. It exposes residue names, the atom
+/// class of each residue atom, and harmonic bond and angle parameters. It gives
+/// no access to charges or to nonbonded or torsion parameters, and cannot be
+/// turned into a [`ForceField`].
 pub struct BondedGeometry(ForceField);
 
 impl BondedGeometry {
-    /// Residue template by name
-    pub fn get_residue(&self, name: &str) -> Option<&ResidueTemplate> {
-        self.0.get_residue(name)
+    /// Whether a residue template of this name exists
+    pub fn has_residue(&self, name: &str) -> bool {
+        self.0.get_residue(name).is_some()
     }
 
-    /// Atom type by name
-    pub fn get_atom_type(&self, name: &str) -> Option<&AtomType> {
-        self.0.get_atom_type(name)
+    /// Atom class of the named atom in the named residue template
+    pub fn atom_class(&self, residue: &str, atom: &str) -> Option<&str> {
+        let residue = self.0.get_residue(residue)?;
+        let atom = residue.atoms.iter().find(|a| a.name == atom)?;
+        self.0
+            .get_atom_type(&atom.atom_type)
+            .map(|t| t.class.as_str())
     }
 
     /// Harmonic bond parameters
@@ -1051,8 +1055,10 @@ mod tests {
             .expect("geometry load");
         assert_eq!(geometry.harmonic_bonds().len(), 1);
         assert!(geometry.harmonic_angles().is_empty());
-        assert!(geometry.get_residue("A").is_some());
-        assert!(geometry.get_atom_type("C").is_some());
+        assert!(geometry.has_residue("A"));
+        assert!(!geometry.has_residue("B"));
+        assert_eq!(geometry.atom_class("A", "C1"), Some("C"));
+        assert_eq!(geometry.atom_class("A", "missing"), None);
     }
 
     #[test]

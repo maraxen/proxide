@@ -55,11 +55,9 @@ impl CharmmIdeals {
 
     /// Resolve a residue atom name to its CHARMM atom class via the cached force field.
     pub(crate) fn class_of(&self, charmm_resname: &str, atom_name: &str) -> Option<String> {
-        let res = self.ff.get_residue(charmm_resname)?;
-        let atom = res.atoms.iter().find(|a| a.name == atom_name)?;
         self.ff
-            .get_atom_type(&atom.atom_type)
-            .map(|t| t.class.clone())
+            .atom_class(charmm_resname, atom_name)
+            .map(str::to_string)
     }
 
     /// CHARMM ideal N–CD bond length (Å) for a proline-family residue — the ring-closure
@@ -161,7 +159,7 @@ pub fn apply_charmm_ideals(
     ideals: &CharmmIdeals,
     charmm_resname: &str,
 ) -> Result<usize, RotlibError> {
-    if ideals.ff.get_residue(charmm_resname).is_none() {
+    if !ideals.ff.has_residue(charmm_resname) {
         tracing::warn!(
             "residue {charmm_resname} not found in CHARMM FFXML; template left unchanged"
         );
