@@ -1,6 +1,6 @@
 ---
 title: Opus 5.6 review of sprint 233 work done after 8 PM EST on 2026-12-22
-description: Review of the Sonnet-authored work merged in PRs 119 to 125, with four defects reproduced in proxide_fixer, one in the released force-field loader, and the proposed next sprint.
+description: Review of the Sonnet-authored work merged in PRs 119 to 125, with four defects reproduced in proxide_fixer, one in the released force-field loader, and the next sprint.
 status: complete
 task_id: 261222_proxide-sprint
 date: '261223'
@@ -66,12 +66,30 @@ Also seen: each PROPKA run leaves a `.pka` file in the caller's working director
 - Modeller, OpenMM energy comparison, and the Python test suite beyond CI.
 - The probes were run in scratch and are not committed. They become the failing tests of the fix PR.
 
-## Proposed next sprint
+## Next sprint
 
-**Track 1, fixer correctness (one PR).** Defects 2 to 5, the `.pka` files, and debt 4388 (mutation repack skips variant-named neighbours). Tests use a `.pka` file captured from real PROPKA with terminus rows, and a fake `propka3` on PATH so that CI covers the branch.
+Owner rulings, 2026-12-23: the two fix tracks plus a CHARMM spec; ConFind PR 2 included, in fresh sessions; the loader fix ships as 0.3.1 patched from the v0.3.0 tag; tracker changes applied.
 
-**Track 2, force-field loading in Python (one PR).** Defect 1: resolve the whole relative path, and raise when a directory is given and does not match, or when a bare name matches several files. Test that every listed name reaches its own file. Also debt 4375 (missing charge and nonbonded lists do not reach Python) and the README and CHANGELOG errors from debt 4394.
+| Track | Item | Debts | Ends with |
+|---|---|---|---|
+| 1. SystemPrep correctness | #7402 | 4403, 4404, 4380, 4388, 4405 | one PR |
+| 2. Force-field loading in Python | #7403 | 4402, 4375, 4406 | two PRs, loader fix first and alone |
+| 3. Release 0.3.1 | #7406 | 4402 | a branch ready to tag; the owner approves the publish |
+| 4. CHARMM terms | #7404 | 4338 | a reviewed spec, no code |
+| 5. ConFind PR 2 | #7405 | 3227, 3223 | staging record and attribution record |
 
-**Track 3, CHARMM (debt 4338).** Since PR 123 no shipped CHARMM36 protein force field loads for parameterisation. Parsing Lennard-Jones, NBFIX and Urey-Bradley needs a spec and an energy comparison with OpenMM.
+Tracks 1, 2, 4 and 5 can run at the same time. Track 3 waits for the loader fix. Tracks 1 and 2 both edit `CHANGELOG.md`, so the second to merge needs a merge from main. Acceptance criteria are in the backlog items.
 
-**Track 4, ConFind PR 2.** Must run in fresh top-level sessions. This session has read restricted notes and cannot do it. The v3 run still waits for bathos 0.24.1; 0.23.1 is installed here.
+### Start prompts for track 5
+
+Start each in a new top-level session. Do not resume or fork the session that wrote this report.
+
+**Operator:**
+
+> You are the reference-side operator for proxide ConFind PR 2, task_id 261222_proxide-sprint, backlog #7405. Read `.praxia/docs/specs/261222_confind-correctness-parity-v3.md` and do Task 2 only. Check first that the spec is committed and pushed. Work on a new branch and open a draft PR with the staging record. Stop and ask me if any rotamer bin is bad. You must never do clean implementation work afterwards, and nothing you learn from the reference program beyond what Task 2 asks for may go into the repository.
+
+**Clean implementer, after the staging record is merged:**
+
+> You are the clean-side implementer for proxide ConFind PR 2, task_id 261222_proxide-sprint, backlog #7405. Read `.praxia/docs/specs/261222_confind-correctness-parity-v3.md` and do Task 3 only. Never open Mosaist source, `proxide-rotlib-mosaist` source, any file with "divergence-notes" in its name, or `/tmp/mosaist_scratch`. You may run the staged reference binary by its recorded hash, but never build it. The sidecar must be committed and pushed before the run. The v3 comparison is not part of this task.
+
+If either session needs the cluster, submit below the parity paper's priority.

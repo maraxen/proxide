@@ -47,7 +47,7 @@ Superseded and archived docs: [HISTORY.md](HISTORY.md).
 ## Actuation Surfaces
 
 ## Audits
-- [261223_opus-review-of-sprint-233](audits/261223_opus-review-of-sprint-233.md) — Review of the Sonnet-authored work merged in PRs 119 to 125, with four defects reproduced in proxide_fixer, one in the released force-field loader, and the proposed next sprint.
+- [261223_opus-review-of-sprint-233](audits/261223_opus-review-of-sprint-233.md) — Review of the Sonnet-authored work merged in PRs 119 to 125, with four defects reproduced in proxide_fixer, one in the released force-field loader, and the next sprint.
 - [261103_crates-io-versions](audits/data/261103_crates-io-versions.jsonl)
 - [261102_mosaist-derivation-map](audits/261102_mosaist-derivation-map.md) — Module-level map of which proxide code derives from Mosaist, adapts it, or is independent, with what was verified against source and published crates.
 - [260824_ligand-reference-frame-final-review](audits/260824_ligand-reference-frame-final-review.md) — Final review verdict and disposition for the 10-task proxide-ligand-frame implementation plan (branch feat/ligand-reference-frame-spec)
