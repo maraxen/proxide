@@ -34,6 +34,16 @@ pub struct PlacedRotamerData {
     pub bbox: [f64; 6],
 }
 
+/// What the rotamer counts of a [`ResidueCache`] stand for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResidueState {
+    /// Library rotamers were evaluated; the counts and masses must be consistent.
+    Rotamers,
+    /// A native glycine, for which [`cache_residue`] deliberately places no rotamers.
+    /// Crowdedness and freedom are defined as 0.
+    NativeGlycine,
+}
+
 /// Cached Phase A computation for a single protein residue position.
 ///
 /// Holds the counts and masses from which every crowdedness mode is derived, so changing
@@ -44,6 +54,8 @@ pub struct ResidueCache {
     pub index: ResidueIndex,
     /// Residue name in structure.
     pub res_name: String,
+    /// Whether rotamers were evaluated or this is a native glycine.
+    pub state: ResidueState,
     /// Whether `default_bin` was used because `phi` or `psi` was undefined (`None`, Debt #1897).
     pub used_default_bin: bool,
     /// Surviving partition function weight Omega_i = sum P(a) P(r_a) for unpruned rotamers
@@ -64,19 +76,50 @@ pub struct ResidueCache {
 }
 
 impl ResidueCache {
-    /// Crowdedness C(i) under `mode` (spec §2.4). A zero denominator gives 0.
-    pub fn crowdedness(&self, mode: CrowdednessMode) -> f64 {
+    /// Crowdedness C(i) under `mode` (spec §2.4). [`ResidueState::NativeGlycine`] gives 0.
+    ///
+    /// # Errors
+    ///
+    /// [`ConFindError::InconsistentResidueCache`] if there is no library rotamer, more
+    /// survivors than library rotamers, more surviving mass than library mass, a mass that
+    /// is not finite, a negative surviving mass or a library mass that is not positive.
+    /// Every check applies in both modes.
+    pub fn crowdedness(&self, mode: CrowdednessMode) -> Result<f64, ConFindError> {
+        if self.state == ResidueState::NativeGlycine {
+            return Ok(0.0);
+        }
+        self.check_consistent()?;
         let (surv, lib) = match mode {
             CrowdednessMode::ProbabilityWeighted => (self.omega_i, self.omega_lib),
             CrowdednessMode::PrunedCountFraction => {
                 (self.n_surviving as f64, self.n_library as f64)
             }
         };
-        if lib > 0.0 {
-            (1.0 - surv / lib).clamp(0.0, 1.0)
+        Ok(1.0 - surv / lib)
+    }
+
+    fn check_consistent(&self) -> Result<(), ConFindError> {
+        let (surv, lib) = (self.omega_i, self.omega_lib);
+        let reason = if self.n_library == 0 {
+            "no library rotamers".to_string()
+        } else if self.n_surviving > self.n_library {
+            format!(
+                "{} surviving rotamers out of {} in the library",
+                self.n_surviving, self.n_library
+            )
+        } else if !surv.is_finite() || !lib.is_finite() {
+            format!("non-finite mass (surviving {surv}, library {lib})")
+        } else if lib <= 0.0 || surv < 0.0 {
+            format!("non-positive library mass or negative surviving mass ({surv} of {lib})")
+        } else if surv > lib {
+            format!("surviving mass {surv} exceeds library mass {lib}")
         } else {
-            0.0
-        }
+            return Ok(());
+        };
+        Err(ConFindError::InconsistentResidueCache {
+            residue: self.index,
+            reason,
+        })
     }
 }
 
@@ -147,6 +190,13 @@ pub fn build_backbone_grid_with(bb: &ProteinBackbone, d_clash: f64) -> Proximity
 /// backbone atom of a residue other than `ri`. A pruned rotamer contributes its full prior
 /// mass `P(a)/100 * P(r)` to the interference of every residue whose backbone it hits,
 /// so the result does not depend on atom order within a rotamer.
+///
+/// The returned state is always [`ResidueState::Rotamers`], whatever `res_name` says.
+///
+/// # Errors
+///
+/// [`ConFindError::InvalidRotamerWeight`] if a weight `P(a) * P(r)` is negative or not
+/// finite.
 pub fn evaluate_candidates(
     ri: ResidueIndex,
     res_name: &str,
@@ -155,7 +205,7 @@ pub fn evaluate_candidates(
     bb_grid: &ProximityGrid<ResidueIndex>,
     d_clash: f64,
     policy: CbClashPolicy,
-) -> ResidueCache {
+) -> Result<ResidueCache, ConFindError> {
     let mut n_library = 0usize;
     let mut n_surviving = 0usize;
     let mut omega_lib = 0.0f64;
@@ -166,6 +216,14 @@ pub fn evaluate_candidates(
     for cand in candidates {
         n_library += 1;
         let rot_weight = cand.p_a * cand.p_r;
+        if !rot_weight.is_finite() || rot_weight < 0.0 {
+            return Err(ConFindError::InvalidRotamerWeight {
+                residue: ri,
+                aa: cand.aa,
+                rot_idx: cand.rot_idx,
+                weight: rot_weight,
+            });
+        }
         omega_lib += rot_weight;
 
         let extra = match policy {
@@ -201,9 +259,10 @@ pub fn evaluate_candidates(
         }
     }
 
-    ResidueCache {
+    Ok(ResidueCache {
         index: ri,
         res_name: res_name.to_string(),
+        state: ResidueState::Rotamers,
         used_default_bin,
         omega_i,
         omega_lib,
@@ -211,10 +270,17 @@ pub fn evaluate_candidates(
         n_surviving,
         surviving_rotamers,
         interference,
-    }
+    })
 }
 
 /// Execute Phase A rotamer placement, backbone clash pruning, and crowdedness masses.
+///
+/// A native glycine gets no rotamers and [`ResidueState::NativeGlycine`].
+///
+/// # Errors
+///
+/// [`ConFindError::EmptyRotamerBin`] if any of the 18 amino acids of [`AA_NAMES`] has no
+/// rotamer for this residue's backbone bin, plus missing-backbone and library errors.
 pub fn cache_residue(
     ri: ResidueIndex,
     bb: &ProteinBackbone,
@@ -229,9 +295,9 @@ pub fn cache_residue(
     let ca = rb.ca.ok_or(ConFindError::MissingBackbone(ri, "CA"))?;
     let c = rb.c.ok_or(ConFindError::MissingBackbone(ri, "C"))?;
 
-    // Glycine: no sidechain, empty library, crowdedness defined as 0.
+    // Glycine: no sidechain, empty library, crowdedness and freedom defined as 0.
     if rb.res_name == "GLY" {
-        return Ok(evaluate_candidates(
+        let mut cache = evaluate_candidates(
             ri,
             &rb.res_name,
             rb.phi.is_none() || rb.psi.is_none(),
@@ -239,7 +305,9 @@ pub fn cache_residue(
             bb_grid,
             d_clash,
             policy,
-        ));
+        )?;
+        cache.state = ResidueState::NativeGlycine;
+        return Ok(cache);
     }
 
     let phi = rb.phi;
@@ -250,13 +318,14 @@ pub fn cache_residue(
 
     for &aa in AA_NAMES {
         let p_a = aa_propensity(aa);
-        if p_a <= 0.0 {
-            continue;
-        }
 
         let (_, fb) = rotlib.backbone_bin_with_fallback(aa, phi, psi, cis_proline)?;
         used_default_bin |= fb;
         let nr = rotlib.num_rotamers(aa, phi, psi, cis_proline)?;
+        // Checked per amino acid: a pooled count would hide one empty bin among 18.
+        if nr == 0 {
+            return Err(ConFindError::EmptyRotamerBin { residue: ri, aa });
+        }
 
         for rot_idx in 0..nr {
             let p_r = rotlib.rotamer_probability(aa, phi, psi, cis_proline, rot_idx)?;
@@ -284,7 +353,7 @@ pub fn cache_residue(
         }
     }
 
-    Ok(evaluate_candidates(
+    evaluate_candidates(
         ri,
         &rb.res_name,
         used_default_bin,
@@ -292,7 +361,7 @@ pub fn cache_residue(
         bb_grid,
         d_clash,
         policy,
-    ))
+    )
 }
 
 /// Compute axis-aligned bounding box [min_x, max_x, min_y, max_y, min_z, max_z]
