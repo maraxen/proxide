@@ -11,6 +11,9 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
+### Fixed
+- The `oxidize.pyi` stubs for `parse_pdb` and `parse_mmcif` declare `altloc="all"`, the default the extension has. Runtime behaviour is unchanged.
+
 ## [0.3.0] - 2026-11-24
 
 A minor release because the default output of a stable writer changes (Full-layout HETATM records; see **Changed (behaviour)**). The Cargo workspace is `0.3.0-alpha.1` (crates.io stays pre-release).
