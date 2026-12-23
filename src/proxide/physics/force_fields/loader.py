@@ -326,37 +326,84 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   )
 
 
+def _assets_dir() -> Path:
+  """Return the shipped force field assets folder (src/proxide/assets)."""
+  return Path(__file__).parent.parent.parent / "assets"
+
+
+def resolve_force_field_path(name: str) -> Path:
+  """Resolve a force field name or path to the XML file it names.
+
+  Rules, applied in order:
+
+  1. An existing file at ``name``, absolute or relative to the working
+     directory, is used as is.
+  2. A name with a directory part is looked up only under the assets folder,
+     as written and then with ``.xml`` appended. Nothing else is searched.
+  3. A bare name uses ``<assets>/<name>.xml`` if that file exists in the assets
+     root. Otherwise it uses the only file of that name in the assets
+     subdirectories. Several such files raise an error that lists them.
+
+  Directories never match.
+
+  Args:
+    name: A file path, a name under the assets folder, or a bare name.
+
+  Returns:
+    The path of the XML file that the name refers to.
+
+  Raises:
+    ValueError: If no file matches, or a bare name matches several files.
+  """
+  candidate = Path(name)
+  if candidate.is_file():
+    return candidate
+
+  asset_dir = _assets_dir()
+
+  if candidate.is_absolute() or ".." in candidate.parts:
+    raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
+
+  if len(candidate.parts) > 1:
+    for option in (asset_dir / candidate, asset_dir / f"{name}.xml"):
+      if option.is_file():
+        return option
+    raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
+
+  for option in (asset_dir / name, asset_dir / f"{name}.xml"):
+    if option.is_file():
+      return option
+
+  wanted = {name, f"{name}.xml"}
+  matches = sorted(
+    p for p in asset_dir.rglob("*") if p.name in wanted and p.is_file() and p.parent != asset_dir
+  )
+  if len(matches) == 1:
+    return matches[0]
+  if not matches:
+    raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
+  listed = ", ".join(str(p.relative_to(asset_dir)) for p in matches)
+  raise ValueError(
+    f"Force field name {name!r} is ambiguous: it matches {len(matches)} files ({listed}). "
+    "Pass the path under the assets folder, for example 'amber/...'."
+  )
+
+
 def load_force_field(
   name_or_path: str,
 ) -> FullForceField:
-  """Load force field from disk or assets."""
-  path = Path(name_or_path)
+  """Load force field from disk or assets. See ``resolve_force_field_path``.
 
-  # If not absolute/exists, check assets
-  if not path.exists():
-    # Try known assets location
-    # Assuming module path structure: src/priox/assets
-    # We function is in src/priox/physics/force_fields/loader.py
-    # Assets in src/priox/assets
-    # Relative: ../../assets
-    asset_dir = Path(__file__).parent.parent.parent / "assets"
+  Args:
+    name_or_path: A file path, a name under the assets folder, or a bare name.
 
-    # Try direct match in root
-    potential_path = asset_dir / path.name
-    if potential_path.exists():
-      path = potential_path
-    elif (asset_dir / f"{path.name}.xml").exists():
-      path = asset_dir / f"{path.name}.xml"
-    else:
-      # Search recursively in subdirectories
-      found = list(asset_dir.rglob(f"{path.name}"))
-      if not found:
-        found = list(asset_dir.rglob(f"{path.name}.xml"))
-      if found:
-        path = found[0]
-      else:
-        raise ValueError(f"Force field file not found: {name_or_path} (checked {asset_dir})")
+  Returns:
+    The parsed force field.
 
+  Raises:
+    ValueError: If the name does not resolve to exactly one file.
+  """
+  path = resolve_force_field_path(name_or_path)
   ff_data = rw.load_forcefield_rust(path)
   return _convert_rust_ff_to_full(ff_data, str(path))
 
