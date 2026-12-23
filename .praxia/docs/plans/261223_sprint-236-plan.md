@@ -40,11 +40,13 @@ A public function `resolve_force_field_path(name)` in `loader.py` does the looku
 - FR-10: Otherwise, a name with a directory is looked up only at that path under the assets folder, as written and then with `.xml` appended to the full name. If there is no such file, the call raises and does not search elsewhere.
 - FR-11: Otherwise, a bare name uses the file in the assets root if there is one, or the only match in subdirectories. Several matches raise an error that lists them. 21 shipped bare names, `tip3p` and `charmm36` among them, have several matches and no root file.
 - FR-12: A name never resolves to a directory.
-- FR-13: Python receives the missing-charge, missing-nonbonded, missing-bond and missing-angle lists that Rust `MDParameters` holds, with equal contents.
+- FR-13: Python receives the missing-charge, missing-nonbonded, missing-bond and missing-angle lists that Rust `MDParameters` holds, with equal contents. They are fields of the `Protein` that `parse_structure` returns. The chain filter in `backend.py` remaps their atom indices, as it does for `unparameterized_atoms`.
 - FR-14: The items of debt 4406 are corrected: the geometry-only parser raises on a file with no bonds and angles; the Lennard-Jones and Include errors name the force-field file; `CHANGELOG.md` no longer says other unsupported sections are ignored without an error, and lists the four new `ConFindError` variants; `src/proxide/assets/README.md` and `scripts/sync_forcefields.py` no longer recommend files that raise.
 - FR-19: The README and `OutputSpec` examples for `force_field` work as printed. `OutputSpec.force_field` opens a literal path, so `"protein.ff14SB.xml"` fails with "No such file" on 0.3.0. The examples pass the result of `resolve_force_field_path()`.
 
-FR-9 to FR-12 are PR 2a and touch only `loader.py`, `tests/assets/test_forcefields.py` and `CHANGELOG.md`. The rest are PR 2b.
+- FR-22: `load_force_field` never invents Lennard-Jones values. It looks an atom up by type, then by class. If neither has an entry, it raises and names the atoms. `get_charge`, `get_lj_params` and `get_gbsa_params` raise for an atom the force field does not hold. Today the backbone N, CA and C of all 28 ff19SB amino-acid templates that use CMAP types get sigma 3.5 and epsilon 0.1, although the file gives real values by class. The Rust path used by `parse_structure` is correct.
+
+FR-9 to FR-12 are PR 2a and touch only `loader.py`, `tests/assets/test_forcefields.py` and `CHANGELOG.md`. FR-22 is PR 2c and touches the same three files. The rest are PR 2b.
 
 ### Track 3: release 0.3.1 (backlog 7406, after PR 2a merges)
 
@@ -60,8 +62,11 @@ FR-9 to FR-12 are PR 2a and touch only `loader.py`, `tests/assets/test_forcefiel
   - the placeholder epsilon of 0 in `<NonbondedForce>`, which must never be read as a real value;
   - `<UseAttributeFromResidue>` charges, and the 1-4 scales of 1.0;
   - `<NBFixPair>` overrides, which name atoms by class in some files and by type in others;
-  - Urey-Bradley terms, stored as `<AmoebaUreyBradleyForce>`; CMAP (debt 4369), which `prepare()` rejects today; `<CustomTorsionForce>` impropers;
-  - `<Include>`, `<Patches>` and `<Script>` sections: read, or refused by name;
+  - Urey-Bradley terms, stored as `<AmoebaUreyBradleyForce>`; CMAP (debt 4369), which `prepare()` rejects today; `<PeriodicTorsionForce>` terms, by class and by type;
+  - harmonic impropers, which are energy terms wherever they are stored: `<CustomTorsionForce>` in `charmm36.xml`, but Python code inside `<Script>` in `charmm36_protein.xml`, `charmm36_nowaters.xml` and `charmm36_2024.xml`. The spec reads them or refuses the file; it never drops them;
+  - `<VirtualSite>` in the four- and five-point water files;
+  - the three polar files (`charmm_polar_2013`, `_2019`, `_2023`), which are out of scope and refused by name because of `<DrudeForce>`. The 2013 file has no `<LennardJonesForce>`, so today's guard does not catch it;
+  - `<Include>` and `<Patches>` sections: read, or refused by name;
   - residue names HSD, HSE and HSP against HID, HIE and HIP;
   - how each term reaches Python and `proxide_fixer`, and unit conversions with citations;
   - a per-term energy comparison with OpenMM, with tolerances fixed before the run.
@@ -88,11 +93,14 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 - [FR-12] `uv run pytest tests/assets/test_forcefields.py -k never_a_directory`
 - [FR-13] `uv run pytest tests/ -k missing_parameter_lists_match_rust`
 - [FR-14] `cargo test -p proxide-core --lib sp236_parser 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-14] `uv run pytest tests/assets/test_force_field_docs.py`
+- [FR-22] `uv run pytest tests/assets/test_forcefields.py -k no_invented_lennard_jones`
 - [FR-19] `uv run pytest tests/ -k readme_force_field_example`
 - [FR-15] `git diff --exit-code --name-only v0.3.0 release/0.3.1 -- . ":(exclude)src/proxide/physics/force_fields/loader.py" ":(exclude)tests/assets/test_forcefields.py" ":(exclude)CHANGELOG.md" ":(exclude)pyproject.toml" ":(exclude)uv.lock" ":(exclude)Cargo.toml" ":(exclude)Cargo.lock" ":(exclude)crates/proxide-rotlib-mosaist/Cargo.toml" ":(exclude)crates/proxide-wasm/Cargo.toml"`
 - [FR-15] `uv run python scripts/check_versions.py`
 - [FR-16] `git ls-remote --exit-code --tags origin v0.3.1`
-- [FR-20] `gh run list --branch release/0.3.1 --json workflowName,conclusion,headSha`
+- [FR-20] `gh run list --commit "$(git rev-parse release/0.3.1)" --json workflowName,conclusion | jq -e '[.[] | select(.conclusion == "success") | .workflowName] | (index("CI") != null) and (index("Publish") != null)'`
+- [FR-21] `uv run --with packaging python -c "import tomllib; from packaging.version import Version as V; v = V(tomllib.load(open('pyproject.toml', 'rb'))['project']['version']); assert v.is_devrelease and v > V('0.3.1'), v"`
 - [FR-21] `uv run python scripts/check_versions.py`
 - [FR-17] `praxia spec lint .praxia/docs/specs/261223_charmm-nonbonded-terms.md`
 - [FR-18] `uv run --no-sync python scripts/validation/check_confind_records.py --record reference-staging`
@@ -101,7 +109,9 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 ## Test design
 
 - FR-16 is a gate, not a test. The tag is pushed only after the owner's approval is written in backlog 7406; the command then confirms the tag exists.
-- FR-20 passes when both workflows succeeded on the branch's head commit.
+- FR-13 is tested on the fields of the parsed `Protein`, once for a whole structure and once with a chain filter that changes the indices.
+- FR-14's docs test checks that `CHANGELOG.md` names the four `ConFindError` variants and lacks the old sentence, and that no file the assets README or `sync_forcefields.py` calls recommended or complete raises when loaded.
+- FR-22 compares every ff19SB atom with the value the XML gives for its type or class, read by the test itself. ff14SB, which is correct today, is the control. `amber/phosaa10.xml` must raise.
 - FR-17 also needs a converged adversarial review.
 - The PROPKA wrapper takes the command to run as an argument inside the crate. Tests pass a stand-in script and never change `PATH`, so the existing tests of the no-PROPKA fallback keep working.
 - The stand-in writes its `.pka` file to its working directory, as real PROPKA does, on success and on failure. It replays output captured from PROPKA 3.5.1 on 1CRN with residue 1 mutated to GLU, ASP and HIS. The captured files are committed as fixtures with the command that made them.
@@ -123,6 +133,7 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 | A8 | `check_versions.py` requires the Cargo version to move with `pyproject.toml`, so 0.3.1 needs Cargo `0.3.1-alpha.N`, and the crates job would publish new crate versions. | yes | verified | `scripts/check_versions.py:8`; release checklist step 5 |
 | A9 | The clean-room rules in the v3 spec are enough for a fresh session. | yes | verified | adversarial round 1 found order, roles and preconditions consistent |
 | A10 | Renumbering residues and changing the chain letter does not change PROPKA's pKa values. | yes | verified | three numberings of 1CRN gave equal tables; giving two residues one number changed ASP43 from 3.73 to 3.57 |
+| A12 | Seven shipped files that main still accepts load with default-filled Lennard-Jones values in Python. | yes | verified | 73 files loaded with proxide 0.3.0; ff19SB has 84 such atoms, all with real values by class |
 | A11 | The loader change applies to `v0.3.0` without other commits from main. | yes | verified | A5; `resolve_force_field_path` is new and self-contained |
 
 ## Order and gates
@@ -130,7 +141,7 @@ Test names are new. Each must fail on the base commit first. The `grep` stops a 
 1. Tracks 1, 2 and 4 start together, each in its own worktree with its own Cargo target directory. Rust builds run one at a time.
 2. PR 2a goes first, because Track 3 waits for it.
 3. Tracks 1 and 2 both edit `CHANGELOG.md`. The second to merge takes a merge from main.
-4. PR 2b waits for PR 2a, because both edit the loader's tests and FR-19 uses its new function.
+4. PR 2b and PR 2c wait for PR 2a. PR 2c edits the same files, and FR-19 uses the new function.
 5. Each PR gets a review that runs the tests, then CI, then the owner's merge decision.
 6. The Track 4 spec goes through an adversarial review and then to the owner as a page.
 7. Track 5 starts when the owner opens the operator session. It shares no files with the other tracks.
@@ -146,6 +157,7 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 ## Risks
 
 - FR-10 and FR-11 make some calls raise that used to return a file, in a patch release. The file they returned for a bare name depended on directory order. The owner confirms this with FR-16.
+- FR-22 makes add-on files raise that load today with invented values: `phosaa10`, the GLYCAM files and `charmm36_cgenff`. They hold atoms with no entry by type or class, so they cannot be used alone. FR-22 is not in 0.3.1 unless the owner adds it.
 - FR-2 makes more structures report incomplete when PROPKA is installed.
 - The CHARMM spec may find that Python has no place to carry NBFIX or Urey-Bradley terms, which would make the next sprint larger.
 
@@ -153,3 +165,4 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 
 - 2026-12-23: first draft, before adversarial review.
 - 2026-12-23, round 1 (Cursor, grok-4.7-high): REVISE, 20 objections, 6 blocking. Accepted O1 to O13, O15, O16, O18 to O20. O14 accepted in part: `OutputSpec.force_field` opens a literal path, so a listed name fails with an error and never loads a wrong file; FR-19 fixes the examples. O17 solved by passing the command in, not by isolating `PATH`. Added from our own checks: unique renumbering (A10), 99.99 rows, zero-match test filters, FR-20 and FR-21.
+- 2026-12-23, round 2 (Cursor, grok-4.7-high; Track 1 and Tracks 2 to 5 reviewed separately): Track 1 ACCEPT, no objections; Tracks 2 to 5 REVISE, 6 major. All 6 accepted after checking the code. Checking the polar-file objection also turned up FR-22, which no reviewer had raised.
