@@ -2986,6 +2986,7 @@ dependencies = [
  "proxide-core",
  "proxide-geometry",
  "proxide-io",
+ "proxide-physics",
  "proxide-rotlib",
  "proxide_rs",
  "serde",

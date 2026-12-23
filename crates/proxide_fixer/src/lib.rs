@@ -19,12 +19,6 @@ pub mod propka_wrap;
 #[cfg(feature = "protonation")]
 pub mod protonation_state;
 
-#[cfg(any(
-    feature = "protonation",
-    feature = "capping",
-    feature = "stereo",
-    feature = "disulfide"
-))]
 pub mod sanitizers;
 
 pub trait Sanitizer {
