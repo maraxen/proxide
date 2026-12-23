@@ -1,7 +1,7 @@
 ---
 title: CHARMM36 nonbonded and bonded terms
 description: How proxide reads the shipped CHARMM36 files without dropping a term, which files stay refused, how each term reaches Python, and how the result is compared with OpenMM.
-status: draft
+status: active
 task_id: 261222_proxide-sprint
 date: '261223'
 ---
@@ -459,6 +459,8 @@ Files: `scripts/validation/charmm_openmm_energy_parity.py` and its `.bth.toml`, 
 - 2026-12-23: adversarial round 3: ACCEPT, no objections; the matching rules were compared with OpenMM's source by reading. Final audit (Opus 5.6): accepted. Two notes corrected: A15, and the `to_openmm_system` row now points to Track 2b.
 
 ## Decisions for the owner
+
+**Ruled 2026-12-23: the owner accepted all eight recommendations below.** They are requirements now.
 
 1. **Opt-in for extra terms (FR-14).** Recommendation: yes, `supported_terms`, empty by default. Without it a consumer outside this repository silently skips NBFIX. The cost is one argument for CHARMM callers. Inside the repository, chain selection, truncation, padding, concatenation and `write_npz` then raise for CHARMM structures until they are taught the new arrays.
 2. **CHARMM is always strict (FR-12).** Recommendation: yes. A partial mode would need a way to say "unknown" for every array. The cost: 1CRN-like inputs with O-only waters must be filtered first.
