@@ -2,7 +2,7 @@
 
 use crate::models::Topology;
 use crate::prepared::{IncompleteCounts, PrepareError, PreparedSystem, ResidueRef};
-use crate::repack::{RepackError, RepackMode, RepackReport, SidechainRepacker};
+use crate::repack::{base_residue_name, RepackError, RepackMode, RepackReport, SidechainRepacker};
 use crate::sanitizers::{has_backbone, AtomId};
 use proxide_confind::{PreconditionViolation, Severity};
 use proxide_core::chem::masses::is_hydrogen;
@@ -261,8 +261,8 @@ pub struct SystemPrepReport {
     pub solvation: Option<crate::solvate::SolvationReport>,
     /// Warnings from the backbone check.
     pub backbone_warnings: Vec<PreconditionViolation>,
-    /// Atoms added by termini patching and hydrogen placement. Their
-    /// coordinates are approximate.
+    /// Atoms added by termini patching and hydrogen placement, and atoms added
+    /// or moved by repacking. Their coordinates are approximate.
     pub approximate_atoms: Vec<AtomId>,
     /// Template hydrogens that could not be placed.
     pub unplaced_hydrogens: Vec<AtomId>,
@@ -282,6 +282,15 @@ impl SystemPrepReport {
             StepStatus::NothingToDo
         };
         self.steps.push((step, status));
+    }
+
+    /// Mark a step that had nothing to do as having run after all.
+    fn ran_after_all(&mut self, step: PrepStep) {
+        for (s, status) in &mut self.steps {
+            if *s == step {
+                *status = StepStatus::Ran;
+            }
+        }
     }
 
     fn disabled(&mut self, step: PrepStep) {
@@ -521,14 +530,23 @@ impl<'a> SystemPrep<'a> {
         self.check_side_chains(lib)?;
 
         let after = heavy_atoms(self.topology);
-        let mut changed = before.iter().zip(&after).map(|(b, a)| b != a);
+        let mut changed = before.iter().zip(&after);
         let mut any_changed = false;
         for chain in &mut self.topology.chains {
             for residue in &mut chain.residues {
-                if !changed.next().unwrap_or(false) {
+                let Some((old, new)) = changed.next() else {
+                    continue;
+                };
+                if old == new {
                     continue;
                 }
                 any_changed = true;
+                for atom in new.iter().filter(|a| !old.contains(a)) {
+                    let id = AtomId::new(&chain.id, residue, &atom.0);
+                    if !report.approximate_atoms.contains(&id) {
+                        report.approximate_atoms.push(id);
+                    }
+                }
                 let removed: Vec<AtomId> = residue
                     .atoms
                     .iter()
@@ -543,8 +561,8 @@ impl<'a> SystemPrep<'a> {
                 report.approximate_atoms.retain(|id| !removed.contains(id));
             }
         }
-        if any_changed && self.config.place_hydrogens {
-            self.place_hydrogens(report)?;
+        if any_changed && self.config.place_hydrogens && self.place_hydrogens(report)? > 0 {
+            report.ran_after_all(PrepStep::Hydrogens);
         }
         report.record(PrepStep::Repack, any_changed);
         Ok(())
@@ -562,7 +580,7 @@ impl<'a> SystemPrep<'a> {
                         .map(|a| a.name.as_str())
                         .filter(|n| !n.starts_with('H'))
                         .collect(),
-                    None => match lib.sidechain_atom_names(&residue.name) {
+                    None => match lib.sidechain_atom_names(base_residue_name(&residue.name)) {
                         Ok(names) => names.iter().map(String::as_str).collect(),
                         // No definition of this residue exists; its atoms are
                         // reported as unknown by the parameterizer.
@@ -676,15 +694,7 @@ impl<'a> SystemPrep<'a> {
             .map(|r| r.res_name.as_str())
             .collect();
         for name in names {
-            let mapped = match name {
-                "HID" | "HIE" | "HIP" => "HIS",
-                "ASH" => "ASP",
-                "GLH" => "GLU",
-                "LYN" => "LYS",
-                "CYM" | "CYX" => "CYS",
-                "TYM" => "TYR",
-                other => other,
-            };
+            let mapped = base_residue_name(name);
             let status = if matches!(mapped, "GLY" | "PRO") {
                 GeometryStatus::NotApplicable
             } else if let Some(mut template) = standard_residue_template(mapped) {
@@ -1244,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn repack_rebuilds_a_side_chain_and_replaces_its_hydrogens() {
+    fn sp_fr7_repack_rebuilds_a_side_chain_and_replaces_its_hydrogens() {
         let ff = ff14sb();
         let mut topology = Topology {
             chains: vec![chain(
@@ -1283,6 +1293,8 @@ mod tests {
         let system = run_with(&mut topology, &ff, Some(&lib), config).expect("run");
 
         assert_eq!(status(&system, PrepStep::Repack), StepStatus::Ran);
+        // The only hydrogens placed come from the repack step.
+        assert_eq!(status(&system, PrepStep::Hydrogens), StepStatus::Ran);
         assert_eq!(system.report.repack.as_ref().unwrap().residues_completed, 1);
         assert!(system.missing_template_atoms.is_empty());
         assert!(system.report.unplaced_hydrogens.is_empty());
@@ -1427,6 +1439,117 @@ mod tests {
             .repack_neighbourhood(&[("A".to_string(), 1, ' ')], 8.0)
             .unwrap();
         assert_eq!(sg(&topology), before);
+    }
+
+    fn crambin() -> Topology {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../proxide-io/tests/data/1CRN.pdb"
+        );
+        let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(path).expect("1CRN");
+        Topology::from_raw_atom_data(&raw)
+    }
+
+    fn residue_mut(topology: &mut Topology, res_id: i32) -> &mut Residue {
+        topology.chains[0]
+            .residues
+            .iter_mut()
+            .find(|r| r.res_id == res_id)
+            .expect("residue")
+    }
+
+    fn coords_of(topology: &Topology, res_id: i32, atom: &str) -> [f32; 3] {
+        topology.chains[0]
+            .residues
+            .iter()
+            .find(|r| r.res_id == res_id)
+            .and_then(|r| r.atoms.iter().find(|a| a.name == atom))
+            .expect("atom")
+            .coords
+    }
+
+    /// 1CRN with residue 10 renamed and cut back to CB, repacked under the
+    /// default config.
+    fn repack_residue_10_as(name: &str) -> PreparedSystem {
+        let mut topology = crambin();
+        let residue = residue_mut(&mut topology, 10);
+        residue.name = name.to_string();
+        residue
+            .atoms
+            .retain(|a| ["N", "CA", "C", "O", "CB"].contains(&a.name.as_str()));
+        let config = SystemPrepConfig {
+            repack_sidechains: true,
+            ..Default::default()
+        };
+        run_with(&mut topology, &ff14sb(), Some(&rotlib()), config)
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn assert_rebuilt(system: &PreparedSystem, name: &str, atoms: &[&str]) {
+        let residue = &system.topology.chains[0].residues[9];
+        assert_eq!(residue.name, name);
+        for atom in atoms {
+            assert!(
+                residue.atoms.iter().any(|a| a.name == *atom),
+                "{name} lacks {atom}"
+            );
+            assert!(
+                system
+                    .report
+                    .approximate_atoms
+                    .iter()
+                    .any(|a| a.res_id == 10 && a.atom == *atom),
+                "{name} {atom} is not listed as approximate"
+            );
+        }
+        assert!(system.is_complete(), "{:?}", system.incomplete_counts());
+    }
+
+    #[test]
+    fn sp_fr7_repack_rebuilds_every_histidine_name() {
+        // A bare HIS is only renamed, and so parameterized, by protonation.
+        let renamed = cfg!(feature = "protonation").then_some(("HIS", "HIE"));
+        let variants = [("HIE", "HIE"), ("HID", "HID"), ("HIP", "HIP")];
+        for (input, expected) in renamed.into_iter().chain(variants) {
+            let system = repack_residue_10_as(input);
+            assert_rebuilt(&system, expected, &["CG", "ND1", "CD2", "CE1", "NE2"]);
+        }
+    }
+
+    #[test]
+    fn sp_fr7_repack_rebuilds_protonation_variants() {
+        for (name, atoms) in [
+            ("ASH", &["CG", "OD1", "OD2"][..]),
+            ("GLH", &["CG", "CD", "OE1", "OE2"][..]),
+            ("LYN", &["CG", "CD", "CE", "NZ"][..]),
+        ] {
+            assert_rebuilt(&repack_residue_10_as(name), name, atoms);
+        }
+    }
+
+    #[test]
+    fn sp_fr7_repack_rebuilds_a_disulfide_cysteine_without_moving_sg() {
+        for detect in [cfg!(feature = "disulfide"), false] {
+            let mut topology = crambin();
+            residue_mut(&mut topology, 3)
+                .atoms
+                .retain(|a| a.name != "CB");
+            let sg = coords_of(&topology, 3, "SG");
+            let config = SystemPrepConfig {
+                repack_sidechains: true,
+                detect_disulfides: detect,
+                ..Default::default()
+            };
+            let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config)
+                .unwrap_or_else(|e| panic!("detect={detect}: {e}"));
+            assert_eq!(coords_of(&system.topology, 3, "SG"), sg);
+            let cb = coords_of(&system.topology, 3, "CB");
+            let d2: f32 = (0..3).map(|i| (cb[i] - sg[i]).powi(2)).sum();
+            assert!((1.6..2.0).contains(&d2.sqrt()), "CB-SG {}", d2.sqrt());
+            if detect {
+                assert!(system.is_complete(), "{:?}", system.incomplete_counts());
+            }
+        }
     }
 
     // --- feature off ---

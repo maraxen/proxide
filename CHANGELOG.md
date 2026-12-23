@@ -15,7 +15,7 @@ they exist only in source builds that opt in.
 - `proxide_fixer` (not yet published): `SystemPrep::run()` returns a `PreparedSystem` with the final structure, per-atom parameters, template bonds, angles, dihedrals, impropers, 1-4 pairs, the lists of everything that is missing, and a per-step report. A value proxide does not know is `None`, never zero. `is_complete()` says whether anything is missing, and `require_complete` turns that into an error.
 - `proxide-physics`: `MDParameters` lists atoms with no template charge or nonbonded entry, bonds and angles with no parameters, unmatched proper dihedrals, missing template atoms and chain ends that no terminal template covers. `terminal_template_name` is public.
 - `proxide_fixer`: `PreparedSystem::to_atomic_system()` returns an `AtomicSystem` with bonds, angles, dihedrals, impropers, charges, sigma (angstrom) and epsilon (kcal/mol), or `Incomplete` when anything is missing.
-- `proxide_fixer`: `repack_sidechains = true` rebuilds incomplete side chains from the rotamer library and places their hydrogens again. It is an error without a library, or when a side chain is still incomplete afterwards.
+- `proxide_fixer`: `repack_sidechains = true` rebuilds incomplete side chains from the rotamer library and places their hydrogens again. Protonation and disulfide variant names (HIE, CYX and the others) use the standard residue's rotamers, and a bonded SG is not moved. It is an error without a library, or when a side chain is still incomplete afterwards.
 
 ### Changed
 - **Changed (behaviour)**: `proxide_fixer` backbone and geometry gates now run inside `SystemPrep::run()`. `SystemPrep::new` requires `&CharmmIdeals`.

@@ -218,6 +218,21 @@ fn cross_product(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// The standard residue a protonation or disulfide variant is built from. It is
+/// used to look up rotamers and ideal geometry; the residue keeps its own name,
+/// and with it its own force-field parameters.
+pub(crate) fn base_residue_name(name: &str) -> &str {
+    match name {
+        "HID" | "HIE" | "HIP" => "HIS",
+        "ASH" => "ASP",
+        "GLH" => "GLU",
+        "LYN" => "LYS",
+        "CYM" | "CYX" => "CYS",
+        "TYM" => "TYR",
+        other => other,
+    }
+}
+
 /// Check if a residue's sidechain is incomplete (missing some library-defined heavy atoms).
 fn is_incomplete(residue: &Residue, lib: &RotamerLibrary) -> bool {
     let aa = &residue.name;
@@ -227,7 +242,7 @@ fn is_incomplete(residue: &Residue, lib: &RotamerLibrary) -> bool {
         return false;
     }
 
-    let lib_names = match lib.sidechain_atom_names(aa) {
+    let lib_names = match lib.sidechain_atom_names(base_residue_name(aa)) {
         Ok(names) => names,
         Err(_) => return false, // Unknown AA, skip
     };
@@ -907,7 +922,8 @@ impl<'a> SidechainRepacker<'a> {
             }
 
             // Get number of rotamers in this bin for CompleteMissingOnly/RepackAll
-            let nr = self.lib.num_rotamers(&aa, phi, psi, false)?;
+            let lib_aa = base_residue_name(&aa);
+            let nr = self.lib.num_rotamers(lib_aa, phi, psi, false)?;
             if nr == 0 {
                 warn!(
                     "No rotamers available for {chain_id}:{res_id} {aa} at (phi={phi:?}, psi={psi:?})",
@@ -940,11 +956,11 @@ impl<'a> SidechainRepacker<'a> {
                 // Get rotamer probability
                 let prob = self
                     .lib
-                    .rotamer_probability(&aa, phi, psi, false, rot_idx)?;
+                    .rotamer_probability(lib_aa, phi, psi, false, rot_idx)?;
 
                 // Place the rotamer
                 let placed_rot = self.lib.place_rotamer(
-                    &aa,
+                    lib_aa,
                     phi,
                     psi,
                     rot_idx,
@@ -981,7 +997,7 @@ impl<'a> SidechainRepacker<'a> {
 
             // Place the best rotamer
             let best_placed = self.lib.place_rotamer(
-                &aa,
+                lib_aa,
                 phi,
                 psi,
                 best_rot,
@@ -1004,10 +1020,17 @@ impl<'a> SidechainRepacker<'a> {
                 .collect();
             let final_clash = calculate_clash_penalty(&candidate_atoms, &placed_atoms)?;
 
+            // Moving a bonded SG would break the disulfide, so it stays where
+            // it is and only the other side-chain atoms are placed.
+            let keep_sg = has_sg_partner(self.topology, chain_idx, res_idx);
+
             // Now get mutable residue and update atoms with the placed sidechain
             let chain = &mut self.topology.chains[chain_idx];
             let residue = &mut chain.residues[res_idx];
             for placed_atom in &best_placed.atoms {
+                if keep_sg && placed_atom.name == "SG" {
+                    continue;
+                }
                 // Check if this atom already exists in the residue
                 if let Some(pos) = residue
                     .atoms
