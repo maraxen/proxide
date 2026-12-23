@@ -151,6 +151,15 @@ pub struct IncompleteCounts {
     pub unpaired_cyx: usize,
 }
 
+/// The sum of the charges that are known, and how many atoms have none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChargeSummary {
+    /// Elementary charge units. This is the net charge of the system only when
+    /// `atoms_without_charge` is zero.
+    pub known_charge: f64,
+    pub atoms_without_charge: usize,
+}
+
 /// The final structure, its force-field parameters and a record of each step.
 ///
 /// Coordinates are in angstrom. Charges, sigma (nm), epsilon (kJ/mol) and
@@ -183,6 +192,18 @@ pub struct PreparedSystem {
 }
 
 impl PreparedSystem {
+    pub fn charge_summary(&self) -> ChargeSummary {
+        ChargeSummary {
+            known_charge: self
+                .atoms
+                .iter()
+                .filter_map(|a| a.charge)
+                .map(f64::from)
+                .sum(),
+            atoms_without_charge: self.atoms.iter().filter(|a| a.charge.is_none()).count(),
+        }
+    }
+
     pub fn incomplete_counts(&self) -> IncompleteCounts {
         IncompleteCounts {
             unknown_atoms: self.atoms.iter().filter(|a| !a.is_known()).count(),

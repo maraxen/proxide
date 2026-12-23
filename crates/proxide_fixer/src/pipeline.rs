@@ -891,6 +891,10 @@ mod tests {
             (&None, None, None, None)
         );
         assert!(!system.is_complete());
+        let charge = system.charge_summary();
+        assert_eq!(charge.atoms_without_charge, 1);
+        // The tripeptide and water are neutral; the ion adds nothing known.
+        assert!(charge.known_charge.abs() < 0.01, "{charge:?}");
     }
 
     #[test]
