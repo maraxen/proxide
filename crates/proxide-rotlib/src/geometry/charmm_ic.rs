@@ -53,6 +53,11 @@ impl CharmmIdeals {
             .copied()
     }
 
+    /// True if the loaded force field defines a residue with this name.
+    pub(crate) fn has_residue(&self, charmm_resname: &str) -> bool {
+        self.ff.has_residue(charmm_resname)
+    }
+
     /// Resolve a residue atom name to its CHARMM atom class via the cached force field.
     pub(crate) fn class_of(&self, charmm_resname: &str, atom_name: &str) -> Option<String> {
         self.ff
@@ -124,6 +129,7 @@ pub fn map_template_to_charmm_name(template_code: &str) -> &'static str {
         "ASP" => "ASP",
         "GLN" => "GLN",
         "GLU" => "GLU",
+        "GLY" => "GLY",
         "ILE" => "ILE",
         "LEU" => "LEU",
         "LYS" => "LYS",
@@ -249,6 +255,11 @@ mod tests {
         assert_eq!(map_template_to_charmm_name("CYD"), "CYS");
         assert_eq!(map_template_to_charmm_name("HIS"), "HSD");
         assert_eq!(map_template_to_charmm_name("ALA"), "ALA");
+    }
+
+    #[test]
+    fn sp_fr9_gly_maps_to_gly() {
+        assert_eq!(map_template_to_charmm_name("GLY"), "GLY");
     }
 
     #[test]

@@ -14,9 +14,12 @@ they exist only in source builds that opt in.
 ### Added
 - `project_to_mpnn_batch` accepts `modified_residue_typing` (`"parent_residue"`, the default, or `"unknown"`). It previously always typed MSE as MET, even for callers who asked `parse_structure` for `"unknown"`.
 - Rust: `parse_bonded_geometry_only_xml` and `BondedGeometry` read bonded geometry, including from CHARMM files: residue names, atom classes and harmonic bonds and angles. Charges and nonbonded parameters are not accessible. `proxide-rotlib` uses it.
+- `proxide_fixer` (not yet published): `SystemPrep::run()` returns a `PreparedSystem` with the final structure, per-atom parameters, template bonds, angles, dihedrals, impropers, 1-4 pairs, the lists of everything that is missing, and a per-step report. A value proxide does not know is `None`, never zero. `is_complete()` says whether anything is missing, and `require_complete` turns that into an error.
+- `proxide-physics`: `MDParameters` lists atoms with no template charge or nonbonded entry, bonds and angles with no parameters, unmatched proper dihedrals, missing template atoms and chain ends that no terminal template covers. `terminal_template_name` is public.
 
 ### Fixed
 - The `oxidize.pyi` stubs for `parse_pdb` and `parse_mmcif` declare `altloc="all"`, the default the extension has. Runtime behaviour is unchanged.
+- `proxide_fixer` no longer adds duplicate OXT or N-terminal hydrogens, gives proline H2 and H3 only, ignores trailing waters when choosing chain ends, distinguishes insertion codes in disulfide pairing, and leaves a bonded SG in place when repacking.
 
 ### Changed (behaviour)
 - `proxide-confind` reports an error instead of a number when rotamer data is missing or inconsistent. An amino acid with no rotamer in a residue's backbone bin, a negative or non-finite rotamer weight, and inconsistent counts or masses are errors; `confind` then exits non-zero and writes no output file. `evaluate_candidates`, `ResidueCache::crowdedness` and `compute_freedom` now return `Result`, and `ResidueCache` has a new `state` field. Native glycine still reports crowdedness 0 and freedom 0.
@@ -25,6 +28,16 @@ they exist only in source builds that opt in.
   - A document that yields no supported parameters or templates raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
 - A force-field file with a `<LennardJonesForce>` block now raises. proxide does not read that block, so these files loaded with zero Lennard-Jones epsilon on every atom. 24 shipped files are affected: the CHARMM36 protein, full and water/ion files and `charmm_polar_2019.xml` and `charmm_polar_2023.xml`.
 - Rust: `ParseError` has three new variants, `UnsupportedInclude`, `EmptyForceField` and `UnsupportedLennardJonesForce`.
+
+### Changed
+- **Changed (behaviour)**: `proxide_fixer` backbone and geometry gates now run inside `SystemPrep::run()`. `SystemPrep::new` requires `&CharmmIdeals`.
+- **Changed (behaviour)**: a requested step that cannot run is now an error instead of a warning: mutations without a rotamer library; a mutated residue left without its side chain; `repack_sidechains`; `model_loops` without `seqres` or with more than one loop; a sanitizer flag whose feature is not compiled in; `build_solvation_box`; and a force field with CMAP torsions or GBSA entries.
+- **Changed (behaviour)**: `ProtonationStateSanitizer` and `SystemPrep` return `ProtonationStateError::PhNeedsPropka` when PROPKA3 is not installed and the requested `ph` is not 7.4. The rule-based fallback only implements pH 7.4; before, any `ph` passed and produced the same names. `SystemPrepReport` now records `used_propka` (`None` if the step did not run) and `protonation_renames`.
+- **Changed (behaviour)**: `proxide_fixer::mutate::Mutator::apply` no longer renames every unpaired CYM, CYH or CYX in the structure to CYS. It renames to CYX any pair it finds by SG-SG distance, and resets to CYS only a CYX whose disulfide partner was the mutated residue and which is no longer bonded. Every cysteine rename is listed in the new `MutationReport::cysteine_renames`.
+- **Changed (behaviour)**: input that carries terminal caps (ACE, NME, NHE, NH2) is an error, as is a structure with no protein residue or with a missing backbone atom.
+- **Changed (behaviour)**: a chain break is an error under the default config, because capping a break is not supported yet. Set `cap_breaks = false`; the missing peptide bond is then listed.
+- **Changed (behaviour)**: `proxide-physics` parameterization gives a template atom to the exact atom name before the `H`/`H1` alias, and reports a second atom claiming it as unparameterized. Output for input without such duplicates is unchanged.
+- **Changed (behaviour)**: `proxide-rotlib` `validate_and_fill_ic` errors on a residue name the CHARMM file does not contain or a side-chain atom with no bond entry, and `fully_covered()` is false for an empty report.
 
 ## [0.3.0] - 2026-11-24
 

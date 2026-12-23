@@ -1,3 +1,4 @@
+use super::{chain_ends, has_backbone, AtomId};
 use crate::models::{Atom, Residue, Topology};
 use proxide_geometry::geometry::nerf::Nerf;
 use std::f32::consts::PI;
@@ -22,6 +23,8 @@ pub enum TerminusKind {
 
 #[derive(Debug, Clone)]
 pub struct TerminusSite {
+    pub chain_idx: usize,
+    pub res_idx: usize,
     pub chain: String,
     pub res_id: i32,
     pub kind: TerminusKind,
@@ -46,38 +49,37 @@ impl<'a> CappingSanitizer<'a> {
         Self { topology }
     }
 
-    /// Detect true termini (first and last residue per chain).
-    /// Does not mutate topology.
+    /// Detect true termini: the first and last residues of each chain that have
+    /// N, CA and C atoms. Does not mutate topology.
     pub fn detect_termini(&self) -> Vec<TerminusSite> {
         let mut sites = Vec::new();
-        for chain in &self.topology.chains {
-            if let Some(first_res) = chain.residues.first() {
+        for (chain_idx, chain) in self.topology.chains.iter().enumerate() {
+            let Some((first, last)) = chain_ends(&chain.residues) else {
+                continue;
+            };
+            for (res_idx, kind) in [(first, TerminusKind::NTerm), (last, TerminusKind::CTerm)] {
                 sites.push(TerminusSite {
+                    chain_idx,
+                    res_idx,
                     chain: chain.id.clone(),
-                    res_id: first_res.res_id,
-                    kind: TerminusKind::NTerm,
-                });
-            }
-            if let Some(last_res) = chain.residues.last() {
-                sites.push(TerminusSite {
-                    chain: chain.id.clone(),
-                    res_id: last_res.res_id,
-                    kind: TerminusKind::CTerm,
+                    res_id: chain.residues[res_idx].res_id,
+                    kind,
                 });
             }
         }
         sites
     }
 
-    /// Detect internal chain breaks: consecutive residues in the same chain
-    /// with CA-CA distance > CHAIN_BREAK_CA_ANGSTROM.
+    /// Detect internal chain breaks: consecutive residues with N, CA and C in
+    /// the same chain with CA-CA distance > CHAIN_BREAK_CA_ANGSTROM.
     /// Does not mutate topology.
     pub fn detect_breaks(&self) -> Vec<BreakSite> {
         let mut breaks = Vec::new();
         for chain in &self.topology.chains {
-            for i in 0..chain.residues.len().saturating_sub(1) {
-                let res_i = &chain.residues[i];
-                let res_i_plus_1 = &chain.residues[i + 1];
+            let residues: Vec<&Residue> =
+                chain.residues.iter().filter(|r| has_backbone(r)).collect();
+            for pair in residues.windows(2) {
+                let (res_i, res_i_plus_1) = (pair[0], pair[1]);
 
                 if let (Some(ca_i), Some(ca_i_plus_1)) = (
                     res_i.atoms.iter().find(|a| a.name == "CA"),
@@ -103,43 +105,71 @@ impl<'a> CappingSanitizer<'a> {
 
     /// Cap termini with proper N-terminal NH3+ and C-terminal OXT coordinates.
     /// Uses NeRF algorithm to place hydrogens and OXT at realistic positions.
-    /// Only caps true termini (first/last residue per chain), not internal breaks.
-    pub fn run(&mut self) -> Result<(), CappingError> {
-        let termini = self.detect_termini();
+    /// Only caps true termini (see [`Self::detect_termini`]), not internal breaks.
+    /// An atom that is already present is not added. Returns the added atoms,
+    /// whose coordinates are approximate.
+    pub fn run(&mut self) -> Result<Vec<AtomId>, CappingError> {
+        let mut added = Vec::new();
 
-        for terminus in termini {
-            let chain_idx = self
-                .topology
-                .chains
-                .iter()
-                .position(|c| c.id == terminus.chain)
-                .ok_or_else(|| CappingError::General("Chain not found".to_string()))?;
+        for terminus in self.detect_termini() {
+            let chain = &mut self.topology.chains[terminus.chain_idx];
+            let residue = &mut chain.residues[terminus.res_idx];
 
-            let res_idx = self.topology.chains[chain_idx]
-                .residues
-                .iter()
-                .position(|r| r.res_id == terminus.res_id)
-                .ok_or_else(|| CappingError::General("Residue not found".to_string()))?;
-
-            let residue = &mut self.topology.chains[chain_idx].residues[res_idx];
-
-            match terminus.kind {
-                TerminusKind::NTerm => {
-                    cap_n_terminus(residue)?;
-                }
-                TerminusKind::CTerm => {
-                    cap_c_terminus(residue)?;
-                }
-            }
+            let names = match terminus.kind {
+                TerminusKind::NTerm => cap_n_terminus(residue)?,
+                TerminusKind::CTerm => cap_c_terminus(residue)?,
+            };
+            added.extend(names.iter().map(|n| AtomId::new(&chain.id, residue, n)));
         }
 
-        Ok(())
+        Ok(added)
     }
 }
 
-/// Add H1, H2, H3 to N-terminus with proper geometry.
-/// Assumes N atom exists and ideally also CA (for angle/torsion reference).
-fn cap_n_terminus(residue: &mut Residue) -> Result<(), CappingError> {
+/// Rename amide hydrogens to the force-field names: `HN` becomes `H` on every
+/// residue, then `H` becomes `H1` on each non-proline N terminus. Neither rename
+/// is made when the new name is already taken.
+pub fn rename_amide_hydrogens(topology: &mut Topology) {
+    for chain in &mut topology.chains {
+        for residue in &mut chain.residues {
+            rename_atom(residue, "HN", "H");
+        }
+        if let Some((first, _)) = chain_ends(&chain.residues) {
+            let residue = &mut chain.residues[first];
+            if residue.name != "PRO" {
+                rename_atom(residue, "H", "H1");
+            }
+        }
+    }
+}
+
+fn rename_atom(residue: &mut Residue, from: &str, to: &str) {
+    if residue.atoms.iter().any(|a| a.name == to) {
+        return;
+    }
+    if let Some(atom) = residue.atoms.iter_mut().find(|a| a.name == from) {
+        atom.name = to.to_string();
+    }
+}
+
+fn push_atom(residue: &mut Residue, name: &str, element: &str, coords: [f32; 3]) {
+    let serial = residue.atoms.iter().map(|a| a.serial).max().unwrap_or(0) + 1;
+    residue.atoms.push(Atom {
+        name: name.to_string(),
+        element: element.to_string(),
+        coords,
+        alt_loc: ' ',
+        serial,
+        b_factor: 0.0,
+        occupancy: 1.0,
+        is_hetatm: false,
+    });
+}
+
+/// Add the missing ones of H1, H2, H3 to the N-terminus (H2 and H3 only for
+/// proline). Assumes N atom exists and ideally also CA (for angle/torsion
+/// reference). Returns the names added.
+fn cap_n_terminus(residue: &mut Residue) -> Result<Vec<&'static str>, CappingError> {
     let n_atom = residue
         .atoms
         .iter()
@@ -171,62 +201,51 @@ fn cap_n_terminus(residue: &mut Residue) -> Result<(), CappingError> {
     // NeRF::place_atom([A, B, C], bond_len, angle, torsion) places D bonded to C.
     // We want H bonded to N, so N must be at index 2.
     // Use [CA, ref_atom, N] so that H is placed from N at the specified bond length.
-    let h1_coords = Nerf::place_atom(
-        &[ca_atom.coords, ref_atom.coords, n_atom.coords],
-        n_h_bond,
-        h_n_h_angle,
-        0.0, // torsion for first H
-    );
-
-    let mut serial = residue.atoms.iter().map(|a| a.serial).max().unwrap_or(0) + 1;
-
-    let h1 = Atom {
-        name: "H1".to_string(),
-        element: "H".to_string(),
-        coords: h1_coords,
-        alt_loc: ' ',
-        serial,
-        b_factor: 0.0,
-        occupancy: 1.0,
-        is_hetatm: false,
+    // An existing H1 is the reference for H2 and H3.
+    let present = |residue: &Residue, name: &str| residue.atoms.iter().any(|a| a.name == name);
+    let h1_coords = match residue.atoms.iter().find(|a| a.name == "H1") {
+        Some(h1) => h1.coords,
+        None => Nerf::place_atom(
+            &[ca_atom.coords, ref_atom.coords, n_atom.coords],
+            n_h_bond,
+            h_n_h_angle,
+            0.0, // torsion for first H
+        ),
     };
-    residue.atoms.push(h1);
 
-    // H2: rotate H1 by ~120° about the N-CA axis
-    serial += 1;
-    let h2_coords = rotate_around_axis(h1_coords, n_atom.coords, ca_atom.coords, 120.0);
-    let h2 = Atom {
-        name: "H2".to_string(),
-        element: "H".to_string(),
-        coords: h2_coords,
-        alt_loc: ' ',
-        serial,
-        b_factor: 0.0,
-        occupancy: 1.0,
-        is_hetatm: false,
-    };
-    residue.atoms.push(h2);
+    // H2 and H3: rotate H1 by ~120° and ~240° about the N-CA axis.
+    let wanted = [
+        ("H1", h1_coords),
+        (
+            "H2",
+            rotate_around_axis(h1_coords, n_atom.coords, ca_atom.coords, 120.0),
+        ),
+        (
+            "H3",
+            rotate_around_axis(h1_coords, n_atom.coords, ca_atom.coords, 240.0),
+        ),
+    ];
+    let proline = residue.name == "PRO";
 
-    // H3: rotate H1 by ~240° (or -120°) about the N-CA axis
-    serial += 1;
-    let h3_coords = rotate_around_axis(h1_coords, n_atom.coords, ca_atom.coords, 240.0);
-    let h3 = Atom {
-        name: "H3".to_string(),
-        element: "H".to_string(),
-        coords: h3_coords,
-        alt_loc: ' ',
-        serial,
-        b_factor: 0.0,
-        occupancy: 1.0,
-        is_hetatm: false,
-    };
-    residue.atoms.push(h3);
+    let mut added = Vec::new();
+    for (name, coords) in wanted {
+        if (proline && name == "H1") || present(residue, name) {
+            continue;
+        }
+        push_atom(residue, name, "H", coords);
+        added.push(name);
+    }
 
-    Ok(())
+    Ok(added)
 }
 
-/// Add OXT (second carboxylate oxygen) to C-terminus with proper geometry.
-fn cap_c_terminus(residue: &mut Residue) -> Result<(), CappingError> {
+/// Add OXT (second carboxylate oxygen) to C-terminus with proper geometry,
+/// unless it is already there. Returns the names added.
+fn cap_c_terminus(residue: &mut Residue) -> Result<Vec<&'static str>, CappingError> {
+    if residue.atoms.iter().any(|a| a.name == "OXT") {
+        return Ok(Vec::new());
+    }
+
     let ca_atom = residue
         .atoms
         .iter()
@@ -263,21 +282,9 @@ fn cap_c_terminus(residue: &mut Residue) -> Result<(), CappingError> {
         180.0, // trans (opposite side of existing O)
     );
 
-    let serial = residue.atoms.iter().map(|a| a.serial).max().unwrap_or(0) + 1;
+    push_atom(residue, "OXT", "O", oxt_coords);
 
-    let oxt = Atom {
-        name: "OXT".to_string(),
-        element: "O".to_string(),
-        coords: oxt_coords,
-        alt_loc: ' ',
-        serial,
-        b_factor: 0.0,
-        occupancy: 1.0,
-        is_hetatm: false,
-    };
-    residue.atoms.push(oxt);
-
-    Ok(())
+    Ok(vec!["OXT"])
 }
 
 /// Rotate a point around an axis by an angle (in degrees).
@@ -781,5 +788,90 @@ mod tests {
             .collect();
         assert!(chain_b_names.contains(&"H1".to_string()));
         assert!(chain_b_names.contains(&"OXT".to_string()));
+    }
+
+    fn chain_of(residues: Vec<Residue>) -> Topology {
+        Topology {
+            chains: vec![Chain {
+                id: "A".to_string(),
+                residues,
+            }],
+        }
+    }
+
+    fn named(residue: &Residue, name: &str) -> usize {
+        residue.atoms.iter().filter(|a| a.name == name).count()
+    }
+
+    fn with_atom(mut residue: Residue, name: &str, element: &str) -> Residue {
+        push_atom(&mut residue, name, element, [0.5, -0.8, 0.3]);
+        residue
+    }
+
+    #[test]
+    fn sp_fr6_trailing_water_is_not_a_chain_end() {
+        let water = Residue {
+            name: "HOH".to_string(),
+            res_id: 100,
+            insertion_code: ' ',
+            atoms: vec![],
+        };
+        let mut topology = chain_of(vec![
+            build_backbone_residue("ALA", 1, 1),
+            build_backbone_residue("ALA", 2, 5),
+            water,
+        ]);
+        let mut sanitizer = CappingSanitizer::new(&mut topology);
+        assert!(sanitizer.detect_breaks().is_empty());
+        sanitizer.run().unwrap();
+        assert_eq!(named(&topology.chains[0].residues[1], "OXT"), 1);
+        assert!(topology.chains[0].residues[2].atoms.is_empty());
+    }
+
+    #[test]
+    fn sp_fr6_existing_oxt_is_not_duplicated() {
+        let res = with_atom(build_backbone_residue("ALA", 1, 1), "OXT", "O");
+        let mut topology = chain_of(vec![res]);
+        let added = CappingSanitizer::new(&mut topology).run().unwrap();
+        assert_eq!(named(&topology.chains[0].residues[0], "OXT"), 1);
+        assert!(added.iter().all(|a| a.atom != "OXT"));
+    }
+
+    #[test]
+    fn sp_fr6_existing_h1_is_not_duplicated() {
+        let res = with_atom(build_backbone_residue("ALA", 1, 1), "H1", "H");
+        let mut topology = chain_of(vec![res]);
+        let added = CappingSanitizer::new(&mut topology).run().unwrap();
+        let residue = &topology.chains[0].residues[0];
+        for name in ["H1", "H2", "H3"] {
+            assert_eq!(named(residue, name), 1, "{name}");
+        }
+        assert!(added.iter().all(|a| a.atom != "H1"));
+    }
+
+    #[test]
+    fn sp_fr6_proline_n_terminus_gets_h2_and_h3_only() {
+        let res = with_atom(build_backbone_residue("PRO", 1, 1), "H", "H");
+        let mut topology = chain_of(vec![res]);
+        rename_amide_hydrogens(&mut topology);
+        CappingSanitizer::new(&mut topology).run().unwrap();
+        let residue = &topology.chains[0].residues[0];
+        assert_eq!(named(residue, "H1"), 0);
+        assert_eq!(named(residue, "H2"), 1);
+        assert_eq!(named(residue, "H3"), 1);
+    }
+
+    #[test]
+    fn sp_fr6_hn_and_h_are_renamed() {
+        let mut topology = chain_of(vec![
+            with_atom(build_backbone_residue("ALA", 1, 1), "HN", "H"),
+            with_atom(build_backbone_residue("ALA", 2, 5), "HN", "H"),
+        ]);
+        rename_amide_hydrogens(&mut topology);
+        let residues = &topology.chains[0].residues;
+        assert_eq!(named(&residues[0], "H1"), 1);
+        assert_eq!(named(&residues[0], "H") + named(&residues[0], "HN"), 0);
+        assert_eq!(named(&residues[1], "H"), 1);
+        assert_eq!(named(&residues[1], "HN"), 0);
     }
 }

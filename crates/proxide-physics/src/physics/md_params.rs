@@ -139,6 +139,29 @@ pub struct MDParameters {
     /// [`parameterize_molecule`] for the GAFF path, which has no charges or
     /// bonded tables (debt #2352).
     pub unparameterized_terms: Vec<&'static str>,
+
+    // --- Gap reports ---
+    // Each list names a place where an array above holds 0.0 only because
+    // there was nothing to put there. None of them changes a numeric output.
+    /// Atoms matched to a template atom that carries no partial charge.
+    pub missing_charge_atoms: Vec<usize>,
+    /// Atoms matched to a template atom with no nonbonded entry for its type
+    /// or class.
+    pub missing_nonbonded_atoms: Vec<usize>,
+    /// Indices into `bonds` with no force-field bond entry.
+    pub missing_bond_params: Vec<usize>,
+    /// Indices into `angles` with no force-field angle entry.
+    pub missing_angle_params: Vec<usize>,
+    /// Proper dihedrals that matched no force-field entry. These are not in
+    /// `dihedrals`. A match whose terms all have k = 0 is not listed.
+    pub unmatched_proper_dihedrals: Vec<[usize; 4]>,
+    /// `(residue index, template atom name)` for every template atom that the
+    /// residue lacks.
+    pub missing_template_atoms: Vec<(usize, String)>,
+    /// Indices of chain-terminal residues with a chain end that no terminal
+    /// template covers: the force field has none, terminal templates are off,
+    /// or the residue is both ends of its chain and gets only one variant.
+    pub missing_terminal_templates: Vec<usize>,
 }
 
 /// Every name [`MDParameters::unparameterized_terms`] may contain.
@@ -277,21 +300,30 @@ pub fn parameterize_structure(
     // We need atom classes for lookup, so let's store them
     let mut atom_classes = vec![String::new(); n_atoms];
 
+    let mut missing_charge_atoms: Vec<usize> = Vec::new();
+    let mut missing_nonbonded_atoms: Vec<usize> = Vec::new();
+    let mut missing_template_atoms: Vec<(usize, String)> = Vec::new();
+    let mut missing_terminal_templates: Vec<usize> = Vec::new();
+
     // Process each residue
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
         // Determine template name (with terminal caps if enabled)
+        let chain_id = &res_info.chain_id;
+        let is_n_term = res_idx == 0 || processed.residue_info[res_idx - 1].chain_id != *chain_id;
+        let is_c_term = res_idx + 1 == processed.num_residues
+            || processed.residue_info[res_idx + 1].chain_id != *chain_id;
         let template_name = if options.auto_terminal_caps {
-            get_terminal_template_name(
-                &res_info.res_name,
-                res_idx,
-                processed.num_residues,
-                &res_info.chain_id,
-                processed,
-                ff,
-            )
+            terminal_template_name(&res_info.res_name, is_n_term, is_c_term, ff)
         } else {
             res_info.res_name.clone()
         };
+        // One template covers one end, so a chain end is treated only if the
+        // chosen template is the variant for it. A single-residue chain has two
+        // ends, and with terminal templates off neither is covered.
+        let covers = |prefix: &str| template_name.strip_prefix(prefix) == Some(&res_info.res_name);
+        if (is_n_term && !covers("N")) || (is_c_term && !covers("C")) {
+            missing_terminal_templates.push(res_idx);
+        }
 
         // Look up template
         let template = match ff.get_residue(&template_name) {
@@ -347,19 +379,54 @@ pub fn parameterize_structure(
         let mut claimed_template_atoms: HashSet<String> = HashSet::new();
         let mut unmatched_h_indices: Vec<usize> = Vec::new();
 
-        // PASS 1: Exact name match
-        for atom_idx in res_info.start_atom..(res_info.start_atom + res_info.num_atoms) {
+        // PASS 1: Exact name match, over the whole residue before the H/H1
+        // alias, so file order cannot decide which atom gets a template atom.
+        let residue_atoms = res_info.start_atom..(res_info.start_atom + res_info.num_atoms);
+        let mut matched: Vec<(usize, Option<&_>)> = Vec::with_capacity(res_info.num_atoms);
+        // Atoms that name an already claimed template atom. They stay
+        // unparameterized and are kept out of the geometric PASS 2.
+        let mut duplicates: HashSet<usize> = HashSet::new();
+        for atom_idx in residue_atoms.clone() {
             let atom_name = &processed.raw_atoms.atom_names[atom_idx];
-            let template_atom_opt =
-                template_atoms
-                    .get(atom_name.as_str())
-                    .or_else(|| match atom_name.as_str() {
-                        "H" => template_atoms.get("H1"),
-                        "H1" => template_atoms.get("H"),
-                        _ => None,
-                    });
+            let exact = template_atoms.get(atom_name.as_str()).copied();
+            if let Some(template_atom) = exact {
+                if !claimed_template_atoms.insert(template_atom.name.clone()) {
+                    duplicates.insert(atom_idx);
+                    matched.push((atom_idx, None));
+                    continue;
+                }
+            }
+            matched.push((atom_idx, exact));
+        }
+        for (atom_idx, slot) in &mut matched {
+            if slot.is_some() || duplicates.contains(atom_idx) {
+                continue;
+            }
+            let alias = match processed.raw_atoms.atom_names[*atom_idx].as_str() {
+                "H" => template_atoms.get("H1"),
+                "H1" => template_atoms.get("H"),
+                _ => None,
+            };
+            if let Some(&template_atom) = alias {
+                if claimed_template_atoms.insert(template_atom.name.clone()) {
+                    *slot = Some(template_atom);
+                } else {
+                    duplicates.insert(*atom_idx);
+                }
+            }
+        }
+
+        for (atom_idx, template_atom_opt) in matched {
+            let atom_name = &processed.raw_atoms.atom_names[atom_idx];
+            if duplicates.contains(&atom_idx) {
+                num_skipped += 1;
+                continue;
+            }
 
             if let Some(template_atom) = template_atom_opt {
+                if template_atom.charge.is_none() {
+                    missing_charge_atoms.push(atom_idx);
+                }
                 charges[atom_idx] = template_atom.charge.unwrap_or(0.0);
                 atom_types[atom_idx] = template_atom.atom_type.clone();
 
@@ -376,6 +443,8 @@ pub fn parameterize_structure(
                 } else if let Some(nb) = nonbonded_map.get(&atom_class) {
                     sigmas[atom_idx] = nb.sigma;
                     epsilons[atom_idx] = nb.epsilon;
+                } else {
+                    missing_nonbonded_atoms.push(atom_idx);
                 }
 
                 if has_gbsa {
@@ -397,7 +466,6 @@ pub fn parameterize_structure(
                 }
 
                 local_to_global.insert(atom_name.as_str(), atom_idx);
-                claimed_template_atoms.insert(template_atom.name.clone());
                 touched[atom_idx] = true;
                 num_parameterized += 1;
             } else {
@@ -423,6 +491,9 @@ pub fn parameterize_structure(
 
             for (h_idx, t_name) in h_mapping {
                 if let Some(template_atom) = template_atoms.get(t_name.as_str()) {
+                    if template_atom.charge.is_none() {
+                        missing_charge_atoms.push(h_idx);
+                    }
                     charges[h_idx] = template_atom.charge.unwrap_or(0.0);
                     atom_types[h_idx] = template_atom.atom_type.clone();
 
@@ -439,6 +510,8 @@ pub fn parameterize_structure(
                     } else if let Some(nb) = nonbonded_map.get(&atom_class) {
                         sigmas[h_idx] = nb.sigma;
                         epsilons[h_idx] = nb.epsilon;
+                    } else {
+                        missing_nonbonded_atoms.push(h_idx);
                     }
 
                     if has_gbsa {
@@ -463,7 +536,16 @@ pub fn parameterize_structure(
                 }
             }
         }
+
+        for template_atom in &template.atoms {
+            if !claimed_template_atoms.contains(&template_atom.name) {
+                missing_template_atoms.push((res_idx, template_atom.name.clone()));
+            }
+        }
     }
+    // PASS 2 visits a HashMap, so sort for a stable report.
+    missing_charge_atoms.sort_unstable();
+    missing_nonbonded_atoms.sort_unstable();
 
     // --- Assign solvent (water) parameters ---
     // Solvent atoms (HOH/WAT/TIP3/SOL/DOD) are intentionally excluded from
@@ -611,18 +693,21 @@ pub fn parameterize_structure(
     // --- Assign bonded parameters using Topology ---
     let mut bonds_vec = Vec::new();
     let mut bond_params = Vec::new();
+    let mut missing_bond_params = Vec::new();
     for bond in &topology.bonds {
         let (i, j) = (bond.i, bond.j);
         bonds_vec.push([i, j]);
         if let Some(params) = lookup_bond(&atom_classes[i], &atom_classes[j], ff) {
             bond_params.push([params.length, params.k]);
         } else {
+            missing_bond_params.push(bond_params.len());
             bond_params.push([0.0, 0.0]);
         }
     }
 
     let mut angles_vec = Vec::new();
     let mut angle_params = Vec::new();
+    let mut missing_angle_params = Vec::new();
     for angle in &topology.angles {
         let (i, j, k) = (angle.i, angle.j, angle.k);
         angles_vec.push([i, j, k]);
@@ -630,6 +715,7 @@ pub fn parameterize_structure(
         {
             angle_params.push([params.angle, params.k]);
         } else {
+            missing_angle_params.push(angle_params.len());
             angle_params.push([0.0, 0.0]);
         }
     }
@@ -637,6 +723,7 @@ pub fn parameterize_structure(
     let mut dihedrals_vec = Vec::new();
     let mut all_proper_terms = Vec::new();
     let mut max_proper_terms = 0;
+    let mut unmatched_proper_dihedrals = Vec::new();
     for dih in &topology.proper_dihedrals {
         let proper_matches = lookup_proper(
             &atom_classes[dih.i],
@@ -650,7 +737,9 @@ pub fn parameterize_structure(
             ff,
         );
 
-        if !proper_matches.is_empty() {
+        if proper_matches.is_empty() {
+            unmatched_proper_dihedrals.push([dih.i, dih.j, dih.k, dih.l]);
+        } else {
             let mut terms_collected = Vec::new();
             // Use a set to deduplicate by (periodicity, phase)
             let mut seen_terms: HashSet<(u32, String)> = HashSet::new();
@@ -900,6 +989,13 @@ pub fn parameterize_structure(
         },
         unparameterized_atoms,
         unparameterized_terms: Vec::new(),
+        missing_charge_atoms,
+        missing_nonbonded_atoms,
+        missing_bond_params,
+        missing_angle_params,
+        unmatched_proper_dihedrals,
+        missing_template_atoms,
+        missing_terminal_templates,
     })
 }
 
@@ -1021,6 +1117,14 @@ pub fn parameterize_molecule(
         cmap_grids: Vec::new(),
         unparameterized_atoms,
         unparameterized_terms: UNPARAMETERIZED_TERM_NAMES.to_vec(),
+        // The GAFF path names whole absent term classes above instead.
+        missing_charge_atoms: Vec::new(),
+        missing_nonbonded_atoms: Vec::new(),
+        missing_bond_params: Vec::new(),
+        missing_angle_params: Vec::new(),
+        unmatched_proper_dihedrals: Vec::new(),
+        missing_template_atoms: Vec::new(),
+        missing_terminal_templates: Vec::new(),
     })
 }
 
@@ -1229,40 +1333,27 @@ fn build_gbsa_map(params: &[GBSAOBCParam]) -> HashMap<String, &GBSAOBCParam> {
     params.iter().map(|p| (p.atom_type.clone(), p)).collect()
 }
 
-/// Get template name with terminal cap detection
-fn get_terminal_template_name(
+/// The force-field template to use for a residue at the given chain position:
+/// `N<name>` at the N terminus, else `C<name>` at the C terminus, when the force
+/// field has it; otherwise `base_name`.
+pub fn terminal_template_name(
     base_name: &str,
-    res_idx: usize,
-    n_residues: usize,
-    chain_id: &str,
-    processed: &ProcessedStructure,
+    is_n_term: bool,
+    is_c_term: bool,
     ff: &ForceField,
 ) -> String {
-    // Check if this is first residue in chain
-    let is_n_terminal =
-        res_idx == 0 || (res_idx > 0 && processed.residue_info[res_idx - 1].chain_id != chain_id);
-
-    // Check if this is last residue in chain
-    let is_c_terminal = res_idx == n_residues - 1
-        || (res_idx < n_residues - 1 && processed.residue_info[res_idx + 1].chain_id != chain_id);
-
-    // Try N-terminal variant first
-    if is_n_terminal {
+    if is_n_term {
         let n_name = format!("N{}", base_name);
         if ff.get_residue(&n_name).is_some() {
             return n_name;
         }
     }
-
-    // Try C-terminal variant
-    if is_c_terminal {
+    if is_c_term {
         let c_name = format!("C{}", base_name);
         if ff.get_residue(&c_name).is_some() {
             return c_name;
         }
     }
-
-    // Fall back to base name
     base_name.to_string()
 }
 
@@ -1503,9 +1594,9 @@ mod tests {
                 }],
             });
 
-        // Set up 4-atom linear topology: N-CA-C-N
+        // Set up 4-atom linear topology: N-CA-C-N2 (names are unique within a residue)
         let mut raw = RawAtomData::with_capacity(4);
-        for (i, name) in ["N", "CA", "C", "N"].iter().enumerate() {
+        for (i, name) in ["N", "CA", "C", "N2"].iter().enumerate() {
             raw.add_atom(AtomRecord {
                 serial: (i + 1) as i32,
                 atom_name: name.to_string(),
@@ -1515,7 +1606,7 @@ mod tests {
                 x: i as f32,
                 y: 0.0,
                 z: 0.0,
-                element: (if *name == "N" { "N" } else { "C" }).to_string(),
+                element: (if name.starts_with('N') { "N" } else { "C" }).to_string(),
                 ..AtomRecord::default()
             });
         }
@@ -1532,18 +1623,15 @@ mod tests {
             "C".to_string(),
             "N".to_string(),
         ];
-        let mut topology = proxide_core::forcefield::Topology::new(bonds, &elements);
-
-        // Dihedral N-CA-C-N
-        topology
-            .proper_dihedrals
-            .push(proxide_core::forcefield::Dihedral::new_proper(0, 1, 2, 3));
+        let topology = proxide_core::forcefield::Topology::new(bonds, &elements);
 
         let options = ParamOptions::default();
         let params = parameterize_structure(&structure, &topology, &ff, &options).unwrap();
 
-        assert!(!params.dihedral_params.is_empty());
-        assert!(!params.pairs_14.is_empty()); // Check 1-4 exception scaling logic
+        assert!(params.unparameterized_atoms.is_empty());
+        assert_eq!(params.dihedrals, vec![[0, 1, 2, 3]]);
+        assert_eq!(params.dihedral_params, vec![[3.0, 0.0, 1.5]]);
+        assert_eq!(params.pairs_14, vec![[0, 3]]); // Check 1-4 exception scaling logic
     }
 
     #[test]
@@ -2313,5 +2401,189 @@ mod tests {
         assert!((params.charges[4] - 0.417).abs() < 1e-4);
         assert!((params.charges[5] - 0.417).abs() < 1e-4);
         assert!(params.unparameterized_atoms.is_empty());
+    }
+
+    // --- FR-4 gap reports ---
+
+    fn atom(name: &str, res_name: &str, res_seq: i32, x: f32) -> AtomRecord {
+        AtomRecord {
+            atom_name: name.to_string(),
+            res_name: res_name.to_string(),
+            chain_id: "A".to_string(),
+            res_seq,
+            x,
+            element: name.chars().take(1).collect(),
+            ..AtomRecord::default()
+        }
+    }
+
+    fn structure_of(atoms: Vec<AtomRecord>) -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(atoms.len());
+        for a in atoms {
+            raw.add_atom(a);
+        }
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    fn graph(bonds: &[(usize, usize)], structure: &ProcessedStructure) -> Topology {
+        let bonds = bonds
+            .iter()
+            .map(|&(i, j)| proxide_core::forcefield::Bond::new(i, j))
+            .collect();
+        Topology::new(bonds, &structure.raw_atoms.elements)
+    }
+
+    fn run(
+        structure: &ProcessedStructure,
+        bonds: &[(usize, usize)],
+        ff: &ForceField,
+    ) -> MDParameters {
+        let topology = graph(bonds, structure);
+        parameterize_structure(structure, &topology, ff, &ParamOptions::default()).unwrap()
+    }
+
+    fn template_atom(name: &str, atom_type: &str) -> proxide_core::forcefield::ResidueAtom {
+        proxide_core::forcefield::ResidueAtom {
+            name: name.to_string(),
+            atom_type: atom_type.to_string(),
+            charge: Some(0.25),
+        }
+    }
+
+    /// One `XXX` template with the given atoms, all of type `N`.
+    fn ff_with_template(names: &[&str]) -> ForceField {
+        let mut ff = make_test_forcefield();
+        ff.residue_templates
+            .push(proxide_core::forcefield::ResidueTemplate {
+                name: "XXX".to_string(),
+                atoms: names.iter().map(|n| template_atom(n, "N")).collect(),
+                bonds: vec![],
+                external_bonds: vec![],
+                override_level: None,
+            });
+        ff.build_indices();
+        ff
+    }
+
+    #[test]
+    fn sp_fr4_missing_charge_is_listed() {
+        let mut ff = ff_with_template(&["N", "CA"]);
+        let last = ff.residue_templates.len() - 1;
+        ff.residue_templates[last].atoms[1].charge = None;
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.missing_charge_atoms, vec![1]);
+        assert!(params.missing_nonbonded_atoms.is_empty());
+        assert_eq!(params.charges[1], 0.0);
+    }
+
+    #[test]
+    fn sp_fr4_missing_nonbonded_is_listed() {
+        let mut ff = ff_with_template(&["N", "CA"]);
+        let last = ff.residue_templates.len() - 1;
+        ff.residue_templates[last].atoms[1].atom_type = "nowhere".to_string();
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.missing_nonbonded_atoms, vec![1]);
+        assert!(params.missing_charge_atoms.is_empty());
+    }
+
+    #[test]
+    fn sp_fr4_missing_bond_and_angle_are_listed() {
+        let mut ff = make_test_forcefield();
+        ff.harmonic_bonds
+            .push(proxide_core::forcefield::HarmonicBondParam {
+                class1: "N".to_string(),
+                class2: "CX".to_string(),
+                k: 1.0,
+                length: 0.1,
+            });
+        let s = make_test_structure();
+        let params = run(&s, &[(0, 1), (1, 2)], &ff);
+        let missing: Vec<[usize; 2]> = params
+            .missing_bond_params
+            .iter()
+            .map(|&i| params.bonds[i])
+            .collect();
+        assert_eq!(missing, vec![[1, 2]]);
+        assert_eq!(params.missing_angle_params, vec![0]);
+    }
+
+    #[test]
+    fn sp_fr4_unmatched_proper_is_listed_and_zero_k_is_not() {
+        let mut ff = ff_with_template(&["N", "CA", "C", "CB"]);
+        let s = structure_of(vec![
+            atom("N", "XXX", 1, 0.0),
+            atom("CA", "XXX", 1, 1.5),
+            atom("C", "XXX", 1, 3.0),
+            atom("CB", "XXX", 1, 4.5),
+        ]);
+        let chain = [(0, 1), (1, 2), (2, 3)];
+        let params = run(&s, &chain, &ff);
+        assert_eq!(params.unmatched_proper_dihedrals.len(), 1);
+
+        ff.proper_torsions
+            .push(proxide_core::forcefield::ProperTorsionParam {
+                class1: "X".to_string(),
+                class2: "X".to_string(),
+                class3: "X".to_string(),
+                class4: "X".to_string(),
+                terms: vec![proxide_core::forcefield::TorsionTerm {
+                    periodicity: 2,
+                    phase: 0.0,
+                    k: 0.0,
+                }],
+            });
+        let params = run(&s, &chain, &ff);
+        assert!(params.unmatched_proper_dihedrals.is_empty());
+        assert!(params.dihedrals.is_empty());
+    }
+
+    #[test]
+    fn sp_fr4_duplicate_claim_and_missing_template_atom() {
+        let ff = ff_with_template(&["H", "CA", "CB"]);
+        // Both H and H1 name the single template hydrogen; CB is absent.
+        let s = structure_of(vec![
+            atom("H", "XXX", 1, 0.0),
+            atom("H1", "XXX", 1, 0.5),
+            atom("CA", "XXX", 1, 1.5),
+        ]);
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.unparameterized_atoms, vec![1]);
+        assert_eq!(params.missing_template_atoms, vec![(0, "CB".to_string())]);
+    }
+
+    #[test]
+    fn sp_fr4_terminal_fallback_is_listed() {
+        let mut ff = ff_with_template(&["N"]);
+        let s = structure_of(vec![
+            atom("N", "XXX", 1, 0.0),
+            atom("N", "XXX", 2, 1.5),
+            atom("N", "XXX", 3, 3.0),
+        ]);
+        // Neither NXXX nor CXXX exists: both ends are listed, the middle is not.
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.missing_terminal_templates, vec![0, 2]);
+
+        let mut n_term = ff.residue_templates.last().unwrap().clone();
+        n_term.name = "NXXX".to_string();
+        ff.residue_templates.push(n_term);
+        ff.build_indices();
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.missing_terminal_templates, vec![2]);
+    }
+
+    #[test]
+    fn sp_fr4_exact_name_beats_alias() {
+        let ff = ff_with_template(&["H", "CA"]);
+        // H1 comes first in the file, but H is the exact match.
+        let s = structure_of(vec![
+            atom("H1", "XXX", 1, 0.0),
+            atom("H", "XXX", 1, 0.5),
+            atom("CA", "XXX", 1, 1.5),
+        ]);
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.unparameterized_atoms, vec![0]);
+        assert_eq!(params.charges[1], 0.25);
     }
 }

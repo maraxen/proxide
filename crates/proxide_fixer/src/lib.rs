@@ -1,9 +1,11 @@
 pub mod builder;
+pub mod convert;
 pub mod finder;
 pub mod loop_model;
 pub mod models;
 pub mod mutate;
 pub mod pipeline;
+pub mod prepared;
 pub mod repack;
 pub mod solvate;
 pub mod templates;
@@ -19,12 +21,6 @@ pub mod propka_wrap;
 #[cfg(feature = "protonation")]
 pub mod protonation_state;
 
-#[cfg(any(
-    feature = "protonation",
-    feature = "capping",
-    feature = "stereo",
-    feature = "disulfide"
-))]
 pub mod sanitizers;
 
 pub trait Sanitizer {
