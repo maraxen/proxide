@@ -307,7 +307,8 @@ class Protein:
     Args:
       coulomb14scale: Must be None; refused otherwise.
       lj14scale: Must be None; refused otherwise.
-      nonbonded_cutoff: Cutoff in nm, or None for no cutoff.
+      nonbonded_cutoff: Cutoff in nm (CutoffNonPeriodic), or None for NoCutoff. Protein
+        has no box field, so this export is never periodic.
 
     Returns:
       openmm.System.

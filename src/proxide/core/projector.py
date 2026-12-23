@@ -215,7 +215,11 @@ def _per_row_terms(name: str, params: Any, n_rows: int) -> np.ndarray:
 
 
 def _torsion_force(name: str, idx: Any, params: Any, n_atoms: int) -> Any:
-  """PeriodicTorsionForce for one torsion list, or None when the list is empty."""
+  """PeriodicTorsionForce for one torsion list, or None when the list is empty.
+
+  An all-zero term (periodicity 0, phase 0, k 0) is padding and is skipped. A term
+  with k = 0 and a real periodicity is written, adds no energy, and is not an error.
+  """
   from openmm import PeriodicTorsionForce
   from openmm import unit as u
 
@@ -556,10 +560,16 @@ def project_to_openmm_system(
   bond and angle k, torsion k), radians (angles, phases), e (charges). Units out:
   OpenMM's nm, kJ/mol, radians.
 
-  Nonbonded exceptions: 1-2 and 1-3 pairs are excluded; 1-4 pairs come from proper
-  dihedral ends and are scaled by ``spec.coulomb14scale`` and ``spec.lj14scale``.
-  A pair reached by more than one dihedral is written once. Charges, sigmas and
-  epsilons must all be present or all absent (no NonbondedForce).
+  Nonbonded exceptions: 1-2 and 1-3 pairs (bond graph and angle list) are excluded.
+  1-4 pairs are the pairs three bonds apart in the bond graph plus the ends of each
+  proper dihedral, scaled by ``spec.coulomb14scale`` and ``spec.lj14scale``. A pair
+  reached more than once is written once. Charges, sigmas and epsilons must all be
+  present or all absent (no NonbondedForce). CMAP is refused: AtomicSystem has no
+  CMAP grids to export.
+
+  Torsions: a term with periodicity 0, phase 0 and k 0 is padding and is skipped. A
+  term with k = 0 and a real periodicity is valid OpenMM and is written; it adds no
+  energy.
 
   Box: with ``state.box_vectors`` the method is CutoffPeriodic and the box is set (Angstrom,
   like the coordinates). The cutoff is ``nonbonded_cutoff`` (nm), or OpenMM's own default of
@@ -586,7 +596,8 @@ def project_to_openmm_system(
       "OpenMM is required for MD parameterization. Install with: micromamba install openmm"
     ) from e
 
-  if system.topology.cmap_indices is not None or system.constants.cmap_grid is not None:
+  has_cmap_grid = system.constants is not None and system.constants.cmap_grid is not None
+  if system.topology.cmap_indices is not None or has_cmap_grid:
     # AtomicSystem has no CMAP path: exporting without it would drop the term silently.
     raise ValueError(
       "AtomicSystem.to_openmm_system: CMAP terms are not exported from AtomicSystem; "

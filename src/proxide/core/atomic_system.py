@@ -275,11 +275,13 @@ class AtomicSystem:
     Angles and torsion phases are radians, as stored. Nonbonded exceptions and
     box handling are described in ``projector.project_to_openmm_system``.
     The system is unconstrained and has no implicit solvent. Its 1-4 pairs are the pairs
-    three bonds apart, plus the ends of each proper dihedral, scaled by the arguments.
+    three bonds apart in the bond graph plus the ends of each proper dihedral. The
+    defaults of 1.0 for both scales mean full-strength 1-4 interactions, as before.
+    CMAP terms are refused (ValueError): AtomicSystem has no CMAP export.
 
     Args:
-      coulomb14scale: Scale for 1-4 electrostatics, applied to dihedral-end pairs.
-      lj14scale: Scale for 1-4 Lennard-Jones, applied to dihedral-end pairs.
+      coulomb14scale: Scale for 1-4 electrostatics, applied to the derived 1-4 pairs.
+      lj14scale: Scale for 1-4 Lennard-Jones, applied to the derived 1-4 pairs.
       nonbonded_cutoff: Cutoff in nm. None gives NoCutoff without a box, and OpenMM's
         default of 1.0 nm with one (CutoffPeriodic).
 
