@@ -261,6 +261,38 @@ def test_never_a_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
         load_force_field("amber")  # a directory under assets, with no amber.xml
 
 
+def test_path_objects_are_accepted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A pathlib.Path resolves like the equivalent str, bare, with a folder, or absolute."""
+    monkeypatch.chdir(tmp_path)
+    assert _resolved_path(monkeypatch, Path("charmm36_cgenff.xml")) == (
+        ASSET_DIR / "charmm" / "charmm36_cgenff.xml"
+    )
+    assert _resolved_path(monkeypatch, Path("amber/phosaa10")) == ASSET_DIR / "amber" / "phosaa10.xml"
+    subfolder = tmp_path / "sub"
+    subfolder.mkdir()
+    (subfolder / "custom.xml").write_text("<ForceField/>")
+    assert _resolved_path(monkeypatch, subfolder / "custom.xml") == subfolder / "custom.xml"
+
+
+def test_ambiguity_hint_names_a_real_match(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The example in an ambiguity error is one of the files that matched."""
+    monkeypatch.chdir(tmp_path)
+    _stub_rust_loader(monkeypatch)
+    for stem, candidates in _ambiguous_bare_names().items():
+        with pytest.raises(ValueError, match="ambiguous") as info:
+            load_force_field(stem)
+        example = str(info.value).split("for example '", 1)[1].split("'", 1)[0]
+        assert f"{example}.xml" in candidates, (stem, example)
+
+
+def test_resolver_is_exported_from_package() -> None:
+    """resolve_force_field_path is public: exported from proxide.physics.force_fields."""
+    import proxide.physics.force_fields as force_fields_package
+
+    assert "resolve_force_field_path" in force_fields_package.__all__
+    assert force_fields_package.resolve_force_field_path is loader_module.resolve_force_field_path
+
+
 def test_existing_file_at_relative_path_is_used(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A file in the working directory is used as is (documented behaviour)."""
     (tmp_path / "custom.xml").write_text("<ForceField/>")
