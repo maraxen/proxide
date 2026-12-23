@@ -83,7 +83,7 @@ The PR 1 lines come first. The last four lines are the PR 2 counts, which replac
 - [FR-9] `cargo test -p proxide_fixer --lib sp_c3_ 2>&1 | grep -F "test result: ok. 5 passed"`
 - [FR-10] `cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 2 passed"`
 - [FR-11] `cargo test -p proxide_fixer --lib sp_atomic_ 2>&1 | grep -F "test result: ok. 3 passed"`
-- [FR-7] `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 9 passed"`
+- [FR-7] `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 13 passed"`
 - [FR-9] `cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 5 passed"`
 - [FR-10] `cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 3 passed"`
 
@@ -296,7 +296,7 @@ The `sp_fr8_` tests and the gate tests of `sp_c3_` call `run()`. `CharmmIdeals` 
 ### Task 8: repack, ILE and case two, PR 2 (FR-7, FR-9, FR-10)
 
 **Files**: `crates/proxide_fixer/src/pipeline.rs`, `crates/proxide_fixer/src/repack.rs`, `crates/proxide-rotlib/src/geometry/ic_validate.rs`, `crates/proxide_fixer/tests/wave_c_integration.rs`, `CHANGELOG.md`
-**Gate**: `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 9 passed" && cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 5 passed" && cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 3 passed"`
+**Gate**: `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 13 passed" && cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 5 passed" && cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 3 passed"`
 **Scope estimate**: ~250 LOC
 
 1. Support `repack_sidechains = true`.
@@ -359,3 +359,4 @@ All seven are open. The spec assumes the recommended option in each. Decisions 1
    - Keep PR 1 whole and let it run into the next sprint. Recommended.
    - Ship Tasks 0, 1, 2 and 3 first. PR 1 gets smaller, but both decisions already made move to a later PR.
 - 2026-12-22: sp_fr3_ count 7 to 9 and the combined Task gate 27 to 29. Review of PR #124 found two chain ends that reported complete with nothing listed; each fix added one test (head 17095cc, counts reproduced by the reviewer).
+- 2026-12-22: PR 2 sp_fr7_ count 9 to 13 (Task 8 gate and FR-7). Review of PR #125 found repack failing on protonation-variant names under default settings; the fix added tests (head fddd764, counts reproduced by the reviewer). The combined PR 1 filter reads 34 at that head; its PR 1 gate stays 29.
