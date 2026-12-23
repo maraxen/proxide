@@ -23,93 +23,117 @@ Fix the wrong-answer defects found by the review in `.praxia/docs/audits/261223_
 
 ### Track 1: SystemPrep correctness (backlog 7402, one PR)
 
-- FR-1: A pKa printed for a chain terminus never names a side chain. The parser reads the group label of each PROPKA summary row and keeps only rows whose label is the residue's own side-chain group.
-- FR-2: When PROPKA ran and printed no side-chain row for a titratable residue, the residue is listed in the report and `is_complete()` is false. The residue keeps the name it had. Titratable means ASP, GLU, HIS, LYS, CYS and TYR; a cysteine already named CYX is exempt. With `detect_disulfides` off, a bonded cysteine is still named CYS and is listed.
-- FR-3: Two residues that differ only by insertion code each receive their own pKa.
+- FR-1: A pKa printed for a chain terminus never names a side chain. The parser reads the group label of each PROPKA summary row and keeps only rows whose label is a side-chain group and matches the residue at that position.
+- FR-2: When PROPKA ran and printed no row for a titratable side chain, the residue keeps its name, is listed with its insertion code in a new report field, and counts in `IncompleteCounts`, so `is_complete()` is false. Titratable names are ASP, GLU, HIS, LYS, CYS and TYR. A residue that arrives with a variant name (HID, HIE, HIP, ASH, GLH, LYN, CYM, CYX, TYM) keeps it and is not listed. PROPKA prints 99.99 for a bonded cysteine; that row means bonded, and the residue is never renamed from it.
+- FR-3: Every residue gets its own pKa, whatever its chain id, residue number or insertion code. The temporary PDB numbers residues uniquely within one-letter chains and the wrapper maps results back. A structure that does not fit those columns is an error.
 - FR-4: A non-finite pH is an error before PROPKA is called, whether or not PROPKA is installed.
-- FR-5: After a mutation, no hydrogen keeps a position that belonged to moved heavy atoms. Hydrogens on every residue whose heavy atoms the mutation changed are removed and, when `place_hydrogens` is set, placed again. Moved and replaced atoms are listed in `approximate_atoms`.
-- FR-6: Mutation repacking treats HID, HIE, HIP, ASH, GLH, LYN, CYM and TYM neighbours as their standard residue, and keeps their names. A CYX neighbour in a disulfide is not moved.
-- FR-7: `approximate_atoms` and `protonation_renames` describe only atoms and residue names present in the returned structure.
-- FR-8: A PROPKA run leaves no file in the caller's working directory, on success or failure.
+- FR-5: After a mutation, hydrogens (except the backbone amide ones) are removed from every residue whose heavy atoms changed, neighbours included. The later hydrogen step places them again when `place_hydrogens` is set. Changed heavy atoms and new hydrogens are listed in `approximate_atoms`. With `place_hydrogens` off, the missing hydrogens make the result incomplete.
+- FR-6: Mutation repacking looks up HID, HIE, HIP, ASH, GLH, LYN, CYM, CYH and TYM neighbours as their standard residue and keeps their names. CYH is added to `base_residue_name()`. A cysteine with a bonded SG partner is not moved, whatever its name.
+- FR-7: At the end of `run()`, `approximate_atoms` names only atoms in the returned structure, and `protonation_renames` gives each listed residue's final name and its insertion code.
+- FR-8: Each PROPKA run works in its own temporary directory and removes it, so nothing is left in the caller's working directory on success or failure.
 
 ### Track 2: force-field loading in Python (backlog 7403, two PRs)
 
-- FR-9: Every name returned by `list_available_force_fields()` resolves to the file it names.
-- FR-10: A name with a directory resolves only to that relative path, with or without `.xml`. If no such file exists, the call raises and does not search elsewhere.
-- FR-11: A bare name resolves to the file in the assets root when there is one. Otherwise it resolves to the only match in subdirectories, and raises with the list of matches when there are several.
-- FR-12: A name never resolves to a directory.
-- FR-13: Python receives the missing-charge, missing-nonbonded, missing-bond and missing-angle lists that Rust `MDParameters` holds.
-- FR-14: The parser and documentation items of debt 4406 are corrected.
+A public function `resolve_force_field_path(name)` in `loader.py` does the lookup, and `load_force_field` calls it. Rules, in order:
 
-FR-9 to FR-12 are PR 2a and touch only `loader.py`, its tests and `CHANGELOG.md`. FR-13 and FR-14 are PR 2b.
+- FR-9: An existing file at the given path, absolute or relative to the working directory, is used as is. This is today's documented behaviour. Every name returned by `list_available_force_fields()` resolves to the file it names, unless the working directory holds a file of that name.
+- FR-10: Otherwise, a name with a directory is looked up only at that path under the assets folder, as written and then with `.xml` appended to the full name. If there is no such file, the call raises and does not search elsewhere.
+- FR-11: Otherwise, a bare name uses the file in the assets root if there is one, or the only match in subdirectories. Several matches raise an error that lists them. 21 shipped bare names, `tip3p` and `charmm36` among them, have several matches and no root file.
+- FR-12: A name never resolves to a directory.
+- FR-13: Python receives the missing-charge, missing-nonbonded, missing-bond and missing-angle lists that Rust `MDParameters` holds, with equal contents.
+- FR-14: The items of debt 4406 are corrected: the geometry-only parser raises on a file with no bonds and angles; the Lennard-Jones and Include errors name the force-field file; `CHANGELOG.md` no longer says other unsupported sections are ignored without an error, and lists the four new `ConFindError` variants; `src/proxide/assets/README.md` and `scripts/sync_forcefields.py` no longer recommend files that raise.
+- FR-19: The README and `OutputSpec` examples for `force_field` work as printed. `OutputSpec.force_field` opens a literal path, so `"protein.ff14SB.xml"` fails with "No such file" on 0.3.0. The examples pass the result of `resolve_force_field_path()`.
+
+FR-9 to FR-12 are PR 2a and touch only `loader.py`, `tests/assets/test_forcefields.py` and `CHANGELOG.md`. The rest are PR 2b.
 
 ### Track 3: release 0.3.1 (backlog 7406, after PR 2a merges)
 
-- FR-15: A branch cut from tag `v0.3.0` contains the PR 2a loader change, its test, a CHANGELOG entry naming the force fields that loaded the wrong file, and version changes. It contains nothing else.
-- FR-16: The owner approves before the tag is pushed. The request states that the push uploads to PyPI, that it also runs the crates.io job because the Cargo version is a pre-release, and what that job will publish.
+- FR-15: Branch `release/0.3.1`, cut from tag `v0.3.0`, contains the PR 2a loader change and tests, a CHANGELOG entry, and version changes only. The entry names the force fields that loaded the wrong file and the bare names that now raise. Versions are `0.3.1` in `pyproject.toml` and `0.3.1-alpha.1` in Cargo, with every path-dependency pin and both lock files moved to match.
+- FR-16: The owner approves before the tag is pushed. The request says that the push uploads to PyPI and cannot be undone, and that it also publishes nine crates to crates.io as `0.3.1-alpha.1` with no code change.
+- FR-20: Before that request, `ci.yml` and the `publish.yml` dry run pass on the branch, both started by hand because neither runs for a release branch. The tag predates `rust-toolchain.toml`, so these builds use the current stable compiler.
+- FR-21: After the release, a PR to main carries the CHANGELOG entry and the release record, and moves main past 0.3.1. Main is `0.3.1.dev0` today, which would sort below the released version.
 
 ### Track 4: CHARMM spec (backlog 7404, no code)
 
-- FR-17: A spec covers Lennard-Jones atom and 1-4 values, NBFIX pair overrides, Urey-Bradley terms, CMAP (debt 4369), `<Include>` resolution, how each term reaches Python and `proxide_fixer`, unit conversions with citations, and a per-term energy comparison with OpenMM whose tolerances are fixed before the run.
+- FR-17: A spec says how proxide reads the shipped CHARMM36 files correctly. It covers:
+  - Lennard-Jones atom values and the separate 1-4 values, matched by type or by class;
+  - the placeholder epsilon of 0 in `<NonbondedForce>`, which must never be read as a real value;
+  - `<UseAttributeFromResidue>` charges, and the 1-4 scales of 1.0;
+  - `<NBFixPair>` overrides, which name atoms by class in some files and by type in others;
+  - Urey-Bradley terms, stored as `<AmoebaUreyBradleyForce>`; CMAP (debt 4369), which `prepare()` rejects today; `<CustomTorsionForce>` impropers;
+  - `<Include>`, `<Patches>` and `<Script>` sections: read, or refused by name;
+  - residue names HSD, HSE and HSP against HID, HIE and HIP;
+  - how each term reaches Python and `proxide_fixer`, and unit conversions with citations;
+  - a per-term energy comparison with OpenMM, with tolerances fixed before the run.
 
 ### Track 5: ConFind PR 2 (backlog 7405, fresh sessions started by the owner)
 
-- FR-18: Tasks 2 and 3 of `.praxia/docs/specs/261222_confind-correctness-parity-v3.md` are carried out as written there, by an operator session and then a separate clean implementer session.
+- FR-18: Tasks 2 and 3 of `.praxia/docs/specs/261222_confind-correctness-parity-v3.md` are carried out as written there, by an operator session and then a separate clean implementer session. Task 2 ends at its own gate, the staging record. The record checker is written in Task 3, so its two commands run only then.
 
 ## Acceptance
 
-Test names are new; each must fail on the base commit first, except where marked as a control.
+Test names are new. Each must fail on the base commit first. The `grep` stops a filter that matches no test from passing.
 
-- [FR-1] `cargo test -p proxide_fixer --lib sp236_propka_terminus`
-- [FR-2] `cargo test -p proxide_fixer --lib sp236_propka_no_row`
-- [FR-3] `cargo test -p proxide_fixer --lib sp236_propka_icode`
-- [FR-4] `cargo test -p proxide_fixer --lib sp236_ph_finite`
-- [FR-5] `cargo test -p proxide_fixer --lib sp236_mutation_hydrogens`
-- [FR-6] `cargo test -p proxide_fixer --lib sp236_mutation_variants`
-- [FR-7] `cargo test -p proxide_fixer --lib sp236_report_live`
-- [FR-8] `cargo test -p proxide_fixer --lib sp236_propka_no_files`
+- [FR-1] `cargo test -p proxide_fixer --all-features --lib sp236_propka_terminus 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-2] `cargo test -p proxide_fixer --all-features --lib sp236_propka_no_row 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-3] `cargo test -p proxide_fixer --all-features --lib sp236_propka_identity 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-4] `cargo test -p proxide_fixer --all-features --lib sp236_ph_finite 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-5] `cargo test -p proxide_fixer --all-features --lib sp236_mutation_hydrogens 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-6] `cargo test -p proxide_fixer --all-features --lib sp236_mutation_variants 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-7] `cargo test -p proxide_fixer --all-features --lib sp236_report_live 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-8] `cargo test -p proxide_fixer --all-features --lib sp236_propka_no_files 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
 - [FR-9] `uv run pytest tests/assets/test_forcefields.py -k listed_name_resolves_to_its_file`
 - [FR-10] `uv run pytest tests/assets/test_forcefields.py -k directory_mismatch_raises`
 - [FR-11] `uv run pytest tests/assets/test_forcefields.py -k bare_name`
 - [FR-12] `uv run pytest tests/assets/test_forcefields.py -k never_a_directory`
-- [FR-13] `uv run pytest tests/ -k missing_parameter_lists`
-- [FR-14] `cargo test -p proxide-core --lib sp236_parser`
-- [FR-15] `git diff --stat v0.3.0 release/0.3.1`
-- [FR-16] `git ls-remote --tags origin v0.3.1`
+- [FR-13] `uv run pytest tests/ -k missing_parameter_lists_match_rust`
+- [FR-14] `cargo test -p proxide-core --lib sp236_parser 2>&1 | grep -E "ok\. [1-9][0-9]* passed"`
+- [FR-19] `uv run pytest tests/ -k readme_force_field_example`
+- [FR-15] `git diff --exit-code --name-only v0.3.0 release/0.3.1 -- . ":(exclude)src/proxide/physics/force_fields/loader.py" ":(exclude)tests/assets/test_forcefields.py" ":(exclude)CHANGELOG.md" ":(exclude)pyproject.toml" ":(exclude)uv.lock" ":(exclude)Cargo.toml" ":(exclude)Cargo.lock" ":(exclude)crates/proxide-rotlib-mosaist/Cargo.toml" ":(exclude)crates/proxide-wasm/Cargo.toml"`
+- [FR-15] `uv run python scripts/check_versions.py`
+- [FR-16] `git ls-remote --exit-code --tags origin v0.3.1`
+- [FR-20] `gh run list --branch release/0.3.1 --json workflowName,conclusion,headSha`
+- [FR-21] `uv run python scripts/check_versions.py`
 - [FR-17] `praxia spec lint .praxia/docs/specs/261223_charmm-nonbonded-terms.md`
 - [FR-18] `uv run --no-sync python scripts/validation/check_confind_records.py --record reference-staging`
 - [FR-18] `uv run --no-sync python scripts/validation/check_confind_records.py --record attribution-prefix`
 
-FR-16 passes when the command prints nothing until the owner's approval is recorded in backlog 7406. FR-17 also needs a converged adversarial review.
-
 ## Test design
 
-- PROPKA tests use output captured from real PROPKA on 1CRN with residue 1 mutated to GLU, ASP and HIS. A fake `propka3` placed on `PATH` replays it, so CI runs the installed-PROPKA branch.
-- FR-5 uses 1CRN prepared with hydrogens, then ARG10ALA. No bond may be longer than 2.2 A. The unmutated structure is the control.
+- FR-16 is a gate, not a test. The tag is pushed only after the owner's approval is written in backlog 7406; the command then confirms the tag exists.
+- FR-20 passes when both workflows succeeded on the branch's head commit.
+- FR-17 also needs a converged adversarial review.
+- The PROPKA wrapper takes the command to run as an argument inside the crate. Tests pass a stand-in script and never change `PATH`, so the existing tests of the no-PROPKA fallback keep working.
+- The stand-in writes its `.pka` file to its working directory, as real PROPKA does, on success and on failure. It replays output captured from PROPKA 3.5.1 on 1CRN with residue 1 mutated to GLU, ASP and HIS. The captured files are committed as fixtures with the command that made them.
+- FR-5 uses 1CRN prepared with hydrogens, then ARG10ALA. No bond is longer than 2.2 A, and every residue has all the hydrogens its template names. The unmutated structure is the control.
 - FR-9 checks the resolved path, not a successful load, because some listed files raise on purpose.
+- Existing `sp_fr3_require_complete` tests are updated for the new count in FR-2.
 
 ## Assumptions
 
 | id | text | load_bearing | status | evidence |
 |----|------|--------------|--------|----------|
-| A1 | `N+` and `C-` rows share `(chain, res_id)` with the side-chain row and `N+` is printed last. | yes | verified | real `.pka` output on 1CRN; `crates/proxide_fixer/src/propka_wrap.rs:26` |
+| A1 | `N+` and `C-` rows share `(chain, res_id)` with the side-chain row and `N+` is printed last. | yes | verified | PROPKA 3.5.1 run on 1CRN, 2026-12-23; the output becomes the FR-1 fixture |
 | A2 | PROPKA prints no side-chain row for ASP1 and HIS1 in the mutated 1CRN. | yes | verified | probe output; the reason is not established |
-| A3 | A disulfide cysteine is named CYX before protonation runs, so PROPKA's missing row for it is expected. | yes | verified | `crates/proxide_fixer/src/pipeline.rs:401-439`; true only while `detect_disulfides` is on |
-| A4 | `repack()` already strips and replaces hydrogens in a way the mutation step can share. | yes | verified | `crates/proxide_fixer/src/pipeline.rs:524` |
+| A3 | Bonded cysteines are named CYX before protonation runs. With `detect_disulfides` off they stay CYS, and PROPKA prints 99.99 for them. | yes | verified | `crates/proxide_fixer/src/pipeline.rs:406`; PROPKA run on 1CRN |
+| A4 | `repack()` already strips and replaces hydrogens. The mutation step does not call it, so the stripping loop must be shared. | yes | verified | `crates/proxide_fixer/src/pipeline.rs:524`; `crates/proxide_fixer/src/mutate.rs:277` |
 | A5 | `loader.py` is identical at `v0.3.0` and `f54185c`, so the fix applies to both. | yes | verified | `git diff v0.3.0 f54185c` is empty for the file |
 | A6 | 36 of the 124 listed names miss their file: 6 reach a directory, 30 reach another file. | yes | verified | review report, defect 1 |
 | A7 | At `v0.3.0` the Cargo version is `0.3.0-alpha.1`, so a tag push runs `publish-crates`. | yes | verified | `.github/workflows/publish.yml` `cargo_prerelease` check |
 | A8 | `check_versions.py` requires the Cargo version to move with `pyproject.toml`, so 0.3.1 needs Cargo `0.3.1-alpha.N`, and the crates job would publish new crate versions. | yes | verified | `scripts/check_versions.py:8`; release checklist step 5 |
-| A9 | The clean-room rules in the v3 spec are complete enough for a fresh session to follow without this conversation. | yes | unverified | reviewed in the adversarial round |
+| A9 | The clean-room rules in the v3 spec are enough for a fresh session. | yes | verified | adversarial round 1 found order, roles and preconditions consistent |
+| A10 | Renumbering residues and changing the chain letter does not change PROPKA's pKa values. | yes | verified | three numberings of 1CRN gave equal tables; giving two residues one number changed ASP43 from 3.73 to 3.57 |
+| A11 | The loader change applies to `v0.3.0` without other commits from main. | yes | verified | A5; `resolve_force_field_path` is new and self-contained |
 
 ## Order and gates
 
 1. Tracks 1, 2 and 4 start together, each in its own worktree with its own Cargo target directory. Rust builds run one at a time.
 2. PR 2a goes first, because Track 3 waits for it.
 3. Tracks 1 and 2 both edit `CHANGELOG.md`. The second to merge takes a merge from main.
-4. Each PR gets a review that runs the tests, then CI, then the owner's merge decision.
-5. The Track 4 spec goes through an adversarial review and then to the owner as a page.
-6. Track 5 starts when the owner opens the operator session. It shares no files with the other tracks.
+4. PR 2b waits for PR 2a, because both edit the loader's tests and FR-19 uses its new function.
+5. Each PR gets a review that runs the tests, then CI, then the owner's merge decision.
+6. The Track 4 spec goes through an adversarial review and then to the owner as a page.
+7. Track 5 starts when the owner opens the operator session. It shares no files with the other tracks.
 
 Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 and the Track 4 spec.
 
@@ -121,10 +145,11 @@ Models: Haiku implements, Sonnet reviews, Opus takes the final audit of Track 1 
 
 ## Risks
 
-- FR-10 and FR-11 make some calls raise that used to return a file. That is a behaviour change in a patch release. The CHANGELOG must say so.
+- FR-10 and FR-11 make some calls raise that used to return a file, in a patch release. The file they returned for a bare name depended on directory order. The owner confirms this with FR-16.
 - FR-2 makes more structures report incomplete when PROPKA is installed.
 - The CHARMM spec may find that Python has no place to carry NBFIX or Urey-Bradley terms, which would make the next sprint larger.
 
 ## Revision log
 
 - 2026-12-23: first draft, before adversarial review.
+- 2026-12-23, round 1 (Cursor, grok-4.7-high): REVISE, 20 objections, 6 blocking. Accepted O1 to O13, O15, O16, O18 to O20. O14 accepted in part: `OutputSpec.force_field` opens a literal path, so a listed name fails with an error and never loads a wrong file; FR-19 fixes the examples. O17 solved by passing the command in, not by isolating `PATH`. Added from our own checks: unique renumbering (A10), 99.99 rows, zero-match test filters, FR-20 and FR-21.
