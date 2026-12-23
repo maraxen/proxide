@@ -386,6 +386,8 @@ flowchart TD
 
 These close decisions 1 to 3 below. Decision 1: option (a), all 18 side chains at glycine, only if a published text supports it and a second reader checks the quote. Decision 2: option (a), use the existing compiled reference identified by hash, rebuild before v3. Decision 3: option (a), freeze the v3 rules now, judge both rotamer libraries, report the chain-gap check without judging it. Decisions 4 and 5 are still open (next sprint). The v3 comparison run waits for bathos 0.24.1 to be released, coordinated with the bathos session.
 
+Glycine citation outcome (2026-12-22, later the same day): the condition on decision 1 is not met, so PR 3 (the glycine change) is on hold. Two passages were checked verbatim by a second reader: contact degree places "all possible rotamers (of all natural amino acids) at both positions" (doi 10.1002/pro.4280, section 4.1), and the residue freedom definition "considers all possible rotamers of all natural amino acids at a given position and its surroundings" (doi 10.1073/pnas.1908723117, SI section S2.1.1). Neither says what happens at a native glycine or proline. The owner ruled this not enough; revisit with the v3 attribution run, which measures whether glycine explains the disagreement.
+
 ## Decisions for the owner
 
 Background in two lines. `confind` scores how residues in a protein can touch. Our version and the original program disagreed in the last comparison, and these choices set what we do next.
