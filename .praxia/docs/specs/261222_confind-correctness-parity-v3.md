@@ -384,7 +384,7 @@ flowchart TD
 
 ## Owner rulings (2026-12-22)
 
-These close decisions 1 to 3 below. Decision 1: option (a), all 18 side chains at glycine, only if a published text supports it and a second reader checks the quote. Decision 2: option (a), use the existing compiled reference identified by hash, rebuild before v3. Decision 3: option (a), freeze the v3 rules now, judge both rotamer libraries, report the chain-gap check without judging it. Decisions 4 and 5 are still open (next sprint).
+These close decisions 1 to 3 below. Decision 1: option (a), all 18 side chains at glycine, only if a published text supports it and a second reader checks the quote. Decision 2: option (a), use the existing compiled reference identified by hash, rebuild before v3. Decision 3: option (a), freeze the v3 rules now, judge both rotamer libraries, report the chain-gap check without judging it. Decisions 4 and 5 are still open (next sprint). The v3 comparison run waits for bathos 0.24.1 to be released, coordinated with the bathos session.
 
 ## Decisions for the owner
 
