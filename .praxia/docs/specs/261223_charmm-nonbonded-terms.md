@@ -244,7 +244,7 @@ Inside the repository, every consumer of a parameter or MD array found by search
 | `proxide-gaff` `gaff_generator.rs` | raises | FR-15 |
 | `loader.py` `load_force_field` | raises | FR-15 |
 | `containers.py` `Protein.from_rust_dict` | carries | every `coord_format` |
-| `containers.py` `Protein.to_openmm_system` | raises | exports no bonded force at all today (debt 4429) |
+| `containers.py` `Protein.to_openmm_system` | raises | it has no code for NBFIX or harmonic impropers. Sprint 236 Track 2b (plan FR-23) rewrites it for Amber terms first; its CMAP support does not lift this refusal |
 | `io/parsing/backend.py` chain filter | raises | it rebuilds the `Protein` without the index arrays |
 | `ops/transforms.py` `truncate_protein`, `concatenate_proteins_for_inter_mode`, `pad_and_collate_proteins` (and `ops/dataset.py`, which calls them) | raises | index arrays would go stale or be joined without offsets |
 | `physics/features.py` `compute_vdw_node_features` | raises when `nbfix` is required | per-atom Lennard-Jones only |
@@ -377,7 +377,7 @@ The FR-16 command is judged by the run record: `outcome` is `pass` and its paths
 | A19 | The assignment and the improper rule give OpenMM's terms for form (b) on `openmm_bundled/charmm36.xml` | yes | verified | throwaway re-implementation: 104 (1CRN) and 193 (1UBQ) harmonic impropers identical in order, atoms and parameters, four atom orders each |
 | A20 | The improper rule, with wildcards, both orderings and the cache, matches OpenMM | yes | verified | throwaway fuzz: 1,500 random small systems, 4,788 terms, periodic and custom forms, no mismatch; the shipped periodic `<Improper>` rows apply to no protein |
 | A21 | The written bond, angle, Urey-Bradley, proper and CMAP rules give OpenMM's atoms and parameters, and the 1-4 and exclusion rules give its pair sets | yes | verified | same re-implementation on 1CRN and 1UBQ with `openmm_bundled/charmm36.xml` and `charmm36_protein.xml`, four atom orders each (shuffled within residues): no mismatch; not covered: 1-4 parameter values, NBFIX, several chains, water, ions |
-| A15 | OpenMM's Urey-Bradley and bond lookups take the first matching row | no | verified | read: openmm amoebaforces.py:196-199; forcefield.py `HarmonicBondGenerator.createForce` stops at the first match |
+| A15 | OpenMM's Urey-Bradley lookup takes the first matching row in document order. Its bond lookup also stops at the first match, but walks a set, so the order is not defined (FR-4) | no | verified | read: openmm amoebaforces.py:196-199; forcefield.py `HarmonicBondGenerator.createForce` |
 | A22 | A disulfide between an N-terminal and an interior cysteine gets the positions FR-11 stage 3 states | yes | verified | throwaway probe, 1CRN residues 3-46, `charmm36_protein.xml` and `openmm_bundled/charmm36.xml`: the lower-index terminal cysteine gets position 2, as in OpenMM; not covered: a C-terminal or doubly terminal disulfide |
 | A16 | The 2024 file can be matched in seconds by generating only needed patched templates | no | unverified | OpenMM took about 139 s on this box (unrecorded); task 2 profiles it |
 | A17 | `charmm/charmm36.xml` loads in OpenMM with both includes | yes | unverified | A5 only; the fixture generator for S3 tests it |
@@ -455,6 +455,8 @@ Files: `scripts/validation/charmm_openmm_energy_parity.py` and its `.bth.toml`, 
 - 2026-12-23: first draft, before adversarial review.
 - 2026-12-23: adversarial round 2, 5 objections: 5 accepted. FR-11 external bonds, FR-4 proper direction and precedence, FR-10 improper enumeration, FR-16 exclusion source and identical inputs. Also written out: selector sets and wildcards, bond, angle, Urey-Bradley, CMAP, combining and 1-4 rules. Corrected from round 1: bonds are not matched in document order by OpenMM, and A19 is now verified.
 - 2026-12-23: adversarial round 1, 13 objections: 11 accepted, 2 partly accepted, 0 rejected. Partly: B-O3, all named consumers are now in the FR-14 table, but the RBF precompute does not copy the Protein's sigmas or epsilons (it re-reads the file, `py_parsers.rs` `project_to_mpnn_batch`), so it carries. Partly: B-O7, `AtomicSystem` exporters get no new guard because `AtomicSystem` has no field to test and no library path puts CHARMM values into one. Also found while checking: index arrays do not index `Atom37` coordinates (`md_coordinates`), and the chain filter must raise rather than drop arrays.
+
+- 2026-12-23: adversarial round 3: ACCEPT, no objections; the matching rules were compared with OpenMM's source by reading. Final audit (Opus 5.6): accepted. Two notes corrected: A15, and the `to_openmm_system` row now points to Track 2b.
 
 ## Decisions for the owner
 
