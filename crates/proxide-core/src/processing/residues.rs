@@ -20,6 +20,9 @@ use std::collections::{HashMap, HashSet};
 const DEFAULT_SIGMA: f32 = 3.5;
 const DEFAULT_EPSILON: f32 = 0.1;
 
+/// Residue names classed as solvent (water) when the record is not protein.
+pub const SOLVENT_RESIDUE_NAMES: [&str; 7] = ["HOH", "WAT", "TIP3", "SOL", "DOD", "D2O", "HDO"];
+
 /// Residue identifier (unique combination of chain, resid, insertion code)
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ResidueId {
@@ -209,9 +212,6 @@ impl ProcessedStructure {
         let mut molecule_type = vec![0i8; raw_atoms.num_atoms];
 
         let resname_to_idx = build_resname_to_idx();
-        // Common solvent residue names
-        let solvent_names = ["HOH", "WAT", "TIP3", "SOL", "DOD", "D2O", "HDO"];
-
         for res_id in &residue_ids {
             let atom_indices = &residue_atoms[res_id];
             let start_atom = atom_indices[0];
@@ -300,7 +300,7 @@ impl ProcessedStructure {
                 }
             } else {
                 // HETATM Processing
-                let is_solvent = solvent_names.contains(&res_name.as_str());
+                let is_solvent = SOLVENT_RESIDUE_NAMES.contains(&res_name.as_str());
 
                 if is_solvent {
                     // Solvent (2)
