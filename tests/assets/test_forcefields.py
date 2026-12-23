@@ -1,5 +1,6 @@
 """Tests for force field loading and component access."""
 
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -70,11 +71,14 @@ class TestForceFieldComponents:
         assert charge == -0.5
 
     def test_force_field_get_charge_unknown_atom(self) -> None:
-        """Test that unknown atom returns zero charge."""
+        """An atom the force field does not hold raises instead of returning zero.
+
+        Changed in sp236 (FR-22): this used to return 0.0, which is a value.
+        """
         ff = create_minimal_force_field()
 
-        charge = ff.get_charge("GLY", "CA")  # Not in force field
-        assert charge == 0.0
+        with pytest.raises(ValueError, match="GLY:CA is not in this force field"):
+            ff.get_charge("GLY", "CA")
 
     def test_force_field_get_lj_params(self) -> None:
         """Test getting LJ parameters for specific atom."""
@@ -262,3 +266,99 @@ def test_existing_file_at_relative_path_is_used(monkeypatch: pytest.MonkeyPatch,
     (tmp_path / "custom.xml").write_text("<ForceField/>")
     monkeypatch.chdir(tmp_path)
     assert _resolved_path(monkeypatch, "custom.xml") == Path("custom.xml")
+
+
+# --- No invented Lennard-Jones values (sp236 FR-22) -----------------------------
+#
+# The expected values below are read from the XML files by these tests, not
+# from the loader. Units are those of the file (nm and kJ/mol), which the loader
+# keeps as they are.
+
+
+def _xml_nonbonded_and_types(xml_path: Path) -> tuple[dict[str, tuple[float, float]], dict[str, str]]:
+    """Return ({type-or-class: (sigma, epsilon)}, {type: class}) from a force field XML."""
+    root = ET.parse(xml_path).getroot()
+    type_to_class = {t.get("name"): t.get("class") or t.get("name") for t in root.iter("Type")}
+    nonbonded: dict[str, tuple[float, float]] = {}
+    for atom in root.iter("NonbondedForce"):
+        for entry in atom.iter("Atom"):
+            key = entry.get("type") or entry.get("class")
+            nonbonded[key] = (float(entry.get("sigma")), float(entry.get("epsilon")))
+    return nonbonded, type_to_class
+
+
+def _xml_template_atoms(xml_path: Path) -> list[tuple[str, str, str]]:
+    """Return (residue, atom, type) for every template atom in the XML, once each."""
+    root = ET.parse(xml_path).getroot()
+    seen: dict[tuple[str, str], str] = {}
+    for residue in root.iter("Residue"):
+        for atom in residue.iter("Atom"):
+            seen.setdefault((residue.get("name"), atom.get("name")), atom.get("type"))
+    return [(res, name, typ) for (res, name), typ in seen.items()]
+
+
+def _expected_lj_from_xml(xml_path: Path) -> dict[tuple[str, str], tuple[float, float] | None]:
+    """Expected (sigma, epsilon) per template atom: by type, else by class, else None."""
+    nonbonded, type_to_class = _xml_nonbonded_and_types(xml_path)
+    expected: dict[tuple[str, str], tuple[float, float] | None] = {}
+    for res, name, typ in _xml_template_atoms(xml_path):
+        if typ in nonbonded:
+            expected[(res, name)] = nonbonded[typ]
+        elif type_to_class.get(typ, typ) in nonbonded:
+            expected[(res, name)] = nonbonded[type_to_class.get(typ, typ)]
+        else:
+            expected[(res, name)] = None
+    return expected
+
+
+def _assert_lj_matches_xml(xml_path: Path, force_field_name: str) -> None:
+    ff = load_force_field(force_field_name)
+    expected = _expected_lj_from_xml(xml_path)
+    assert expected, "the XML has no template atoms to compare"
+    assert all(value is not None for value in expected.values()), "file has atoms with no entry"
+    for (res, name), (sigma, epsilon) in expected.items():
+        got_sigma, got_epsilon = ff.get_lj_params(res, name)
+        assert got_sigma == pytest.approx(sigma, rel=1e-5), (res, name)
+        assert got_epsilon == pytest.approx(epsilon, rel=1e-5), (res, name)
+
+
+def test_no_invented_lennard_jones_ff19sb_matches_xml() -> None:
+    """Every ff19SB template atom gets the sigma and epsilon the XML gives for its type or class.
+
+    Before FR-22, the backbone N, CA and C of the CMAP-type templates got the
+    default 3.5 and 0.1 instead.
+    """
+    _assert_lj_matches_xml(ASSET_DIR / "protein.ff19SB.xml", "protein.ff19SB")
+
+
+def test_no_invented_lennard_jones_ff14sb_control_matches_xml() -> None:
+    """ff14SB is the control: it was correct before FR-22 and must stay so."""
+    _assert_lj_matches_xml(ASSET_DIR / "protein.ff14SB.xml", "protein.ff14SB")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "amber/phosaa10",
+        "amber/GLYCAM_06j-1",
+        "openmm_bundled/amber14/GLYCAM_06j-1",
+        "charmm/charmm36_cgenff",
+    ],
+)
+def test_no_invented_lennard_jones_add_ons_raise(name: str) -> None:
+    """Add-on files with atoms that have no entry by type or class raise and name the atoms."""
+    with pytest.raises(ValueError, match="no Lennard-Jones entry by type or by class") as info:
+        load_force_field(name)
+    assert "(type " in str(info.value)
+    assert "class " in str(info.value)
+
+
+def test_no_invented_lennard_jones_getters_raise() -> None:
+    """get_charge, get_lj_params and get_gbsa_params raise for an atom the force field does not hold."""
+    ff = create_minimal_force_field()
+    with pytest.raises(ValueError, match="GLY:CA is not in this force field"):
+        ff.get_charge("GLY", "CA")
+    with pytest.raises(ValueError, match="GLY:CA is not in this force field"):
+        ff.get_lj_params("GLY", "CA")
+    with pytest.raises(ValueError, match="GLY:CA is not in this force field"):
+        ff.get_gbsa_params("GLY", "CA")

@@ -10,7 +10,6 @@ import numpy as np
 from flax.struct import dataclass, field
 
 from proxide.io.parsing import backend as rw
-from proxide.physics.constants import DEFAULT_EPSILON, DEFAULT_SIGMA
 from proxide.physics.force_fields.components import (
   AnglePotentialParams,
   AtomTypeParams,
@@ -127,21 +126,21 @@ class FullForceField:
     """Get charge for a specific atom."""
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
-      return 0.0
+      raise ValueError(f"{residue}:{atom} is not in this force field")
     return float(self.atom_params.charges[atom_id])
 
   def get_lj_params(self, residue: str, atom: str) -> tuple[float, float]:
     """Get Lennard-Jones parameters for a specific atom."""
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
-      return DEFAULT_SIGMA, DEFAULT_EPSILON
+      raise ValueError(f"{residue}:{atom} is not in this force field")
     return float(self.atom_params.sigmas[atom_id]), float(self.atom_params.epsilons[atom_id])
 
   def get_gbsa_params(self, residue: str, atom: str) -> tuple[float, float]:
     """Get GBSA parameters for a specific atom."""
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
-      return 0.0, 0.0
+      raise ValueError(f"{residue}:{atom} is not in this force field")
     return float(self.atom_params.radii[atom_id]), float(self.atom_params.scales[atom_id])
 
 
@@ -183,6 +182,10 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   radii_list = []
   scales_list = []
 
+  # Atoms with no Lennard-Jones entry by type or by class. They are collected
+  # and raised after the loop, never filled with a default.
+  unmatched_lj: list[str] = []
+
   idx = 0
   # Sort templates for deterministic order
   sorted_templates = sorted(ff_data.residue_templates, key=lambda x: x["name"])
@@ -210,17 +213,21 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       # Charge: atom.charge (from residue def) usually takes precedence
       charge = atom.get("charge", 0.0)
 
-      # VdW
+      # VdW: the entry for the atom's type, then for its class. An atom with
+      # neither has no value in the file, so it is an error, not a default.
       nb = nb_by_type.get(atom_type)
-      if nb:
-        sigma = nb.get("sigma", DEFAULT_SIGMA)
-        epsilon = nb.get("epsilon", DEFAULT_EPSILON)
+      if nb is None:
+        nb = nb_by_type.get(class_name)
+      if nb is not None:
+        sigma = nb["sigma"]
+        epsilon = nb["epsilon"]
         # If charge not in atom, check nb? usually nb charge is 0 or global
         if "charge" not in atom and "charge" in nb:
           charge = nb["charge"]
       else:
-        sigma = DEFAULT_SIGMA
-        epsilon = DEFAULT_EPSILON
+        unmatched_lj.append(f"{res_name}:{atom_name} (type {atom_type}, class {class_name})")
+        sigma = None
+        epsilon = None
 
       # GBSA
       gbsa = gbsa_by_type.get(atom_type)
@@ -238,6 +245,12 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       scales_list.append(scale)
 
       idx += 1
+
+  if unmatched_lj:
+    raise ValueError(
+      f"{source_file}: no Lennard-Jones entry by type or by class for "
+      f"{len(unmatched_lj)} atoms: " + "; ".join(unmatched_lj)
+    )
 
   atom_params = AtomTypeParams(
     charges=jnp.array(charges_list, dtype=jnp.float32),
