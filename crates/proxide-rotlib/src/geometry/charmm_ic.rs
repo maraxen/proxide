@@ -12,15 +12,15 @@
 
 use super::template::ResidueTemplate;
 use crate::RotlibError;
-use proxide_core::forcefield::{parse_forcefield_xml, ForceField};
+use proxide_core::forcefield::{parse_bonded_geometry_only_xml, BondedGeometry};
 use std::collections::HashMap;
 
 /// CHARMM ideal internal coordinates, parsed once from a force-field XML.
 ///
-/// Holds the parsed [`ForceField`] (for residue atom -> class resolution) plus fast
+/// Holds the parsed [`BondedGeometry`] (for residue atom -> class resolution) plus fast
 /// lookup maps for bond lengths (Å) and bond angles (degrees) keyed by atom class.
 pub struct CharmmIdeals {
-    ff: ForceField,
+    ff: BondedGeometry,
     /// Bond length (Å), keyed by the class pair sorted lexicographically.
     bond_lengths: HashMap<(String, String), f32>,
     /// Bond angle (degrees), keyed by (class1, center_class, class3). Stored as parsed;
@@ -55,11 +55,9 @@ impl CharmmIdeals {
 
     /// Resolve a residue atom name to its CHARMM atom class via the cached force field.
     pub(crate) fn class_of(&self, charmm_resname: &str, atom_name: &str) -> Option<String> {
-        let res = self.ff.get_residue(charmm_resname)?;
-        let atom = res.atoms.iter().find(|a| a.name == atom_name)?;
         self.ff
-            .get_atom_type(&atom.atom_type)
-            .map(|t| t.class.clone())
+            .atom_class(charmm_resname, atom_name)
+            .map(str::to_string)
     }
 
     /// CHARMM ideal N–CD bond length (Å) for a proline-family residue — the ring-closure
@@ -74,12 +72,14 @@ impl CharmmIdeals {
 
 /// Parse a force-field XML once and build the CHARMM ideal lookup tables.
 pub fn load_charmm_ideals(ffxml_path: &str) -> Result<CharmmIdeals, RotlibError> {
-    let ff = parse_forcefield_xml(ffxml_path).map_err(|e| {
+    // Geometry only: CHARMM files carry a LennardJonesForce that the full parser
+    // rejects, and nothing here needs nonbonded parameters.
+    let ff = parse_bonded_geometry_only_xml(ffxml_path).map_err(|e| {
         RotlibError::InvalidFormat(format!("Failed to parse FFXML {ffxml_path}: {e}"))
     })?;
 
     let mut bond_lengths = HashMap::new();
-    for bond in &ff.harmonic_bonds {
+    for bond in ff.harmonic_bonds() {
         let length_a = bond.length * 10.0; // nm -> Å
         let key = if bond.class1 <= bond.class2 {
             (bond.class1.clone(), bond.class2.clone())
@@ -90,7 +90,7 @@ pub fn load_charmm_ideals(ffxml_path: &str) -> Result<CharmmIdeals, RotlibError>
     }
 
     let mut bond_angles = HashMap::new();
-    for angle in &ff.harmonic_angles {
+    for angle in ff.harmonic_angles() {
         bond_angles.insert(
             (
                 angle.class1.clone(),
@@ -159,7 +159,7 @@ pub fn apply_charmm_ideals(
     ideals: &CharmmIdeals,
     charmm_resname: &str,
 ) -> Result<usize, RotlibError> {
-    if ideals.ff.get_residue(charmm_resname).is_none() {
+    if !ideals.ff.has_residue(charmm_resname) {
         tracing::warn!(
             "residue {charmm_resname} not found in CHARMM FFXML; template left unchanged"
         );
