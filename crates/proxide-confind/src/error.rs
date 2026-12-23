@@ -13,6 +13,28 @@ pub enum ConFindError {
         residue: ResidueIndex,
         atom_name: String,
     },
+    #[error("residue {residue:?}: the rotamer library has no {aa} rotamer for its backbone bin")]
+    EmptyRotamerBin {
+        residue: ResidueIndex,
+        aa: &'static str,
+    },
+    #[error(
+        "residue {residue:?}: {aa} rotamer {rot_idx} has weight {weight}; \
+         expected a finite number >= 0"
+    )]
+    InvalidRotamerWeight {
+        residue: ResidueIndex,
+        aa: &'static str,
+        rot_idx: usize,
+        weight: f64,
+    },
+    #[error("residue {residue:?}: inconsistent rotamer data: {reason}")]
+    InconsistentResidueCache {
+        residue: ResidueIndex,
+        reason: String,
+    },
+    #[error("inconsistent freedom input: {0}")]
+    InvalidFreedomInput(String),
     #[error("residue {0:?} is not in the configured analysis scope")]
     OutOfScope(ResidueIndex),
     #[error("invalid configuration: {0}")]
