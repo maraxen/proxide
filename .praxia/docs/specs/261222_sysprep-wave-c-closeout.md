@@ -72,18 +72,18 @@ The PR 1 lines come first. The last four lines are the PR 2 counts, which replac
 
 - [FR-1] `cargo test -p proxide_fixer --lib sp_fr1_ 2>&1 | grep -F "test result: ok. 3 passed"`
 - [FR-2] `cargo test -p proxide_fixer --lib sp_fr2_ 2>&1 | grep -F "test result: ok. 8 passed"`
-- [FR-3] `cargo test -p proxide_fixer --lib sp_fr3_ 2>&1 | grep -F "test result: ok. 9 passed"`
+- [FR-3] `cargo test -p proxide_fixer --lib sp_fr3_ 2>&1 | grep -F "test result: ok. 10 passed"`
 - [FR-4] `cargo test -p proxide-physics --lib sp_fr4_ 2>&1 | grep -F "test result: ok. 7 passed"`
 - [FR-5] `cargo test -p proxide_fixer --lib sp_fr5_ 2>&1 | grep -F "test result: ok. 7 passed"`
-- [FR-6] `cargo test -p proxide_fixer --lib sp_fr6_ 2>&1 | grep -F "test result: ok. 9 passed"`
-- [FR-7] `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 8 passed"`
+- [FR-6] `cargo test -p proxide_fixer --lib sp_fr6_ 2>&1 | grep -F "test result: ok. 10 passed"`
+- [FR-7] `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 12 passed"`
 - [FR-7] `cargo test -p proxide_fixer --no-default-features --lib sp_nofeat_ 2>&1 | grep -F "test result: ok. 3 passed"`
 - [FR-8] `cargo test -p proxide_fixer --lib sp_fr8_ 2>&1 | grep -F "test result: ok. 4 passed"`
 - [FR-9] `cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 4 passed"`
 - [FR-9] `cargo test -p proxide_fixer --lib sp_c3_ 2>&1 | grep -F "test result: ok. 5 passed"`
 - [FR-10] `cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 2 passed"`
 - [FR-11] `cargo test -p proxide_fixer --lib sp_atomic_ 2>&1 | grep -F "test result: ok. 3 passed"`
-- [FR-7] `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 13 passed"`
+- [FR-7] `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 18 passed"`
 - [FR-9] `cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 5 passed"`
 - [FR-10] `cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 3 passed"`
 
@@ -199,11 +199,11 @@ PR 1 is Tasks 0 to 6, one commit per task. Tasks 1 and 2 can be edited in parall
 |---|---|---|
 | `sp_fr1_` | 3 | final topology; atom count; step statuses |
 | `sp_fr2_` | 8 | order kept; empty; non-finite; duplicate residue; duplicate atom; residue order; ATOM-record water is solvent; split chain errors |
-| `sp_fr3_` | 9 | ion is all `None`; TIP3P H epsilon is `Some(0.0)`; `require_complete` errors; 1-4 of an unknown atom is `None`; `atom_type` carried; no padding rows; CMAP and GBSA force fields error; a single-residue chain lists its uncovered C terminus; unpatched ends without terminal templates are listed |
+| `sp_fr3_` | 10 | ion is all `None`; TIP3P H epsilon is `Some(0.0)`; `require_complete` errors; 1-4 of an unknown atom is `None`; `atom_type` carried; no padding rows; CMAP and GBSA force fields error; a single-residue chain lists its uncovered C terminus; unpatched ends without terminal templates are listed |
 | `sp_fr4_` | 7 | missing charge; missing nonbonded; missing bond or angle; unmatched proper; duplicate claim and missing template atom; terminal fallback; exact name beats alias |
 | `sp_fr5_` | 7 | template bonds and sorted terms; peptide bond present and absent across a break; disulfide bond and none between two CYS; water bonds with `params: None`; unbonded atom or template bond listed; omitted peptide bond listed; unpaired CYX listed |
-| `sp_fr6_` | 9 | trailing water; existing OXT; existing H1; proline N-terminus; no `H` beside `H1` to `H3`; `HN`/`H` renaming; insertion-code disulfide; unplaced H recorded; placed atoms listed as approximate |
-| `sp_fr7_` | 8 | mutation without library; `repack_sidechains` errors; loops without `seqres`; solvent box; break with caps; failed mutation rebuild; two loops; SG unmoved and order fixed |
+| `sp_fr6_` | 10 | trailing water; existing OXT; existing H1; proline N-terminus; no `H` beside `H1` to `H3`; `HN`/`H` renaming; insertion-code disulfide; unplaced H recorded; placed atoms listed as approximate |
+| `sp_fr7_` | 12 | mutation without library; `repack_sidechains` errors; loops without `seqres`; solvent box; break with caps; failed mutation rebuild; two loops; SG unmoved and order fixed |
 | `sp_nofeat_` | 3 | explicit request with disulfide off; with protonation off; with capping off. These replace the two feature-off tests in `pipeline.rs` |
 | `sp_fr8_` | 4 | missing CA errors; no protein errors; an input ACE errors; a warning is recorded |
 | `sp_fr9_` | 4 | unknown CHARMM name errors; atom with no bond errors; empty report is not covered; GLY maps to GLY |
@@ -244,7 +244,7 @@ The `sp_fr8_` tests and the gate tests of `sp_c3_` call `run()`. `CharmmIdeals` 
 ### Task 3: termini, hydrogen and disulfide fixes (FR-6)
 
 **Files**: `crates/proxide_fixer/src/sanitizers/capping.rs`, `crates/proxide_fixer/src/sanitizers/hydrogens.rs`, `crates/proxide_fixer/src/sanitizers/disulfide.rs`, `crates/proxide_fixer/src/sanitizers/mod.rs`
-**Gate**: `cargo test -p proxide_fixer --lib sp_fr6_ 2>&1 | grep -F "test result: ok. 9 passed"`
+**Gate**: `cargo test -p proxide_fixer --lib sp_fr6_ 2>&1 | grep -F "test result: ok. 10 passed"`
 **Scope estimate**: ~260 LOC
 
 1. Select chain ends and breaks among residues with N, CA and C, and iterate chains by index.
@@ -265,7 +265,7 @@ The `sp_fr8_` tests and the gate tests of `sp_c3_` call `run()`. `CharmmIdeals` 
 ### Task 5: pipeline wiring (FR-1, FR-3, FR-7, FR-8, FR-9)
 
 **Files**: `crates/proxide_fixer/src/pipeline.rs`, `crates/proxide_fixer/src/repack.rs`
-**Gate**: `cargo test -p proxide_fixer --lib -- sp_fr1_ sp_fr3_ sp_fr7_ sp_fr8_ sp_c3_ 2>&1 | grep -F "test result: ok. 29 passed" && cargo test -p proxide_fixer --no-default-features --lib sp_nofeat_ 2>&1 | grep -F "test result: ok. 3 passed"`
+**Gate**: `cargo test -p proxide_fixer --lib -- sp_fr1_ sp_fr3_ sp_fr7_ sp_fr8_ sp_c3_ 2>&1 | grep -F "test result: ok. 34 passed" && cargo test -p proxide_fixer --no-default-features --lib sp_nofeat_ 2>&1 | grep -F "test result: ok. 3 passed"`
 **Scope estimate**: ~450 LOC
 
 1. Add `param_options` and `require_complete` to the config, `&CharmmIdeals` to `new`, and statuses, lists and gate results to the report.
@@ -296,7 +296,7 @@ The `sp_fr8_` tests and the gate tests of `sp_c3_` call `run()`. `CharmmIdeals` 
 ### Task 8: repack, ILE and case two, PR 2 (FR-7, FR-9, FR-10)
 
 **Files**: `crates/proxide_fixer/src/pipeline.rs`, `crates/proxide_fixer/src/repack.rs`, `crates/proxide-rotlib/src/geometry/ic_validate.rs`, `crates/proxide_fixer/tests/wave_c_integration.rs`, `CHANGELOG.md`
-**Gate**: `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 13 passed" && cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 5 passed" && cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 3 passed"`
+**Gate**: `cargo test -p proxide_fixer --lib sp_fr7_ 2>&1 | grep -F "test result: ok. 18 passed" && cargo test -p proxide-rotlib --lib sp_fr9_ 2>&1 | grep -F "test result: ok. 5 passed" && cargo test -p proxide_fixer --test wave_c_integration 2>&1 | grep -F "test result: ok. 3 passed"`
 **Scope estimate**: ~250 LOC
 
 1. Support `repack_sidechains = true`.
@@ -360,3 +360,4 @@ All seven are open. The spec assumes the recommended option in each. Decisions 1
    - Ship Tasks 0, 1, 2 and 3 first. PR 1 gets smaller, but both decisions already made move to a later PR.
 - 2026-12-22: sp_fr3_ count 7 to 9 and the combined Task gate 27 to 29. Review of PR #124 found two chain ends that reported complete with nothing listed; each fix added one test (head 17095cc, counts reproduced by the reviewer).
 - 2026-12-22: PR 2 sp_fr7_ count 9 to 13 (Task 8 gate and FR-7). Review of PR #125 found repack failing on protonation-variant names under default settings; the fix added tests (head fddd764, counts reproduced by the reviewer). The combined PR 1 filter reads 34 at that head; its PR 1 gate stays 29.
+- 2026-12-23: Opus audit of PRs #124 and #125 found three blocking issues (pH ignored without PROPKA, mutation renaming unrelated cysteines, no disulfide re-detection after repack). Fixes: #124 head 73e80e4 (sp_fr3_ 10, sp_fr6_ 10, sp_fr7_ 12; combined PR 1 filter 34), #125 head 4015e3e (sp_fr7_ 18, sp_atomic_ 4). Counts reproduced by the fixer and by CI; delta reviews passed.
