@@ -328,6 +328,10 @@ flowchart TD
 - r0: Initial draft.
 - r1: Applied the adversarial adjudication. Split into PR 1 and PR 2. Removed new GLY and CYX templates and CMAP carriage. CMAP, GBSA, capped input and repack are errors in PR 1. Added the gap lists behind `is_complete()`, a complete 1CRN case, new test counts and the deferred debts.
 
+## Owner rulings (2026-12-22)
+
+These close the decisions listed below. All seven recommended options are accepted: ions stay unknown; a step that cannot run is an error; incomplete parameters return `Ok` with explicit unknowns and `require_complete` as the strict switch; a chain break with `cap_breaks` on is an error; `build_solvation_box` is an error; Engh-Huber fallbacks are listed in the report; PR 1 stays whole if it overruns.
+
 ## Decisions for the owner
 
 All seven are open. The spec assumes the recommended option in each. Decisions 1, 4, 5 and 7 change the size of PR 1. Decisions 2, 3 and 6 do not change it much.

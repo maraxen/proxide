@@ -382,6 +382,10 @@ flowchart TD
   - C17: prior looks disclosed; "fixed library only" removed as an option.
 - Amendments to the frozen v3 design: none.
 
+## Owner rulings (2026-12-22)
+
+These close decisions 1 to 3 below. Decision 1: option (a), all 18 side chains at glycine, only if a published text supports it and a second reader checks the quote. Decision 2: option (a), use the existing compiled reference identified by hash, rebuild before v3. Decision 3: option (a), freeze the v3 rules now, judge both rotamer libraries, report the chain-gap check without judging it. Decisions 4 and 5 are still open (next sprint).
+
 ## Decisions for the owner
 
 Background in two lines. `confind` scores how residues in a protein can touch. Our version and the original program disagreed in the last comparison, and these choices set what we do next.
