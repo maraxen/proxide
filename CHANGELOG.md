@@ -11,6 +11,26 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+A patch release for wrong force-field values that loaded without an error. If you used 0.3.0 or earlier with ff19SB through `load_force_field`, with a CHARMM36 file, or with a force-field name under `openmm_bundled/` or `amber/`, check your results. Several calls that returned wrong values now raise. The Cargo workspace is `0.3.1-alpha.1` (crates.io stays pre-release).
+
+### Fixed
+- `load_force_field` loads the file the name says. Before, 59 of the 124 listed names could load a directory or a same-named file from another folder, mostly names under `openmm_bundled/` and `amber/`, and which file you got could differ between installations.
+- `load_force_field` no longer invents Lennard-Jones values. `protein.ff19SB` and its copies `amber/protein.ff19SB` and `openmm_bundled/amber19/protein.ff19SB` now load the sigma and epsilon the file gives for 84 atoms each, not 3.5 and 0.1. `parse_structure` was not affected by this one.
+
+### Added
+- `proxide.physics.force_fields.resolve_force_field_path()` returns the path of a shipped or local force-field file. `load_force_field` also accepts a `Path`.
+- Rust: `parse_bonded_geometry_only_xml` and `BondedGeometry` read bonded geometry, including from CHARMM files. `proxide-rotlib` uses them.
+
+### Changed (behaviour)
+- **Changed (behaviour)**: a force-field file with a `<LennardJonesForce>` block raises, in `parse_structure` (`OutputSpec.force_field`) and in `load_force_field`. proxide does not read that block, so these files loaded with zero Lennard-Jones epsilon on every atom. 24 shipped files are affected: the CHARMM36 protein, full and water/ion files, `charmm_polar_2019.xml` and `charmm_polar_2023.xml`. CHARMM36 cannot be used for energies in this release.
+- **Changed (behaviour)**: a file with `<Include>` raises and names the included files. Shipped files affected: `charmm/charmm36.xml`, `water/opc_standard.xml`, `openmm_bundled/amber14-all.xml` and `openmm_bundled/amber19-all.xml`.
+- **Changed (behaviour)**: a file from which nothing was parsed raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
+- **Changed (behaviour)**: a bare name shared by several files raises and lists them: `DNA.OL15`, `DNA.OL21`, `DNA.bsc1`, `GLYCAM_06j-1`, `RNA.OL3`, `charmm36`, `lipid17`, `opc`, `opc3`, `protein.ff15ipq`, `spce`, `tip3p`, `tip3p-pme-b`, `tip3p-pme-f`, `tip3pfb`, `tip4p2005`, `tip4pew`, `tip4pfb`, `tip5p`, `tip5pew`, `water`. Pass the path under the assets folder, e.g. `openmm_bundled/amber19/tip3p`. A name with a folder is looked up only under the assets folder, and never resolves to a directory.
+- **Changed (behaviour)**: `load_force_field` raises for a file with atoms that have no Lennard-Jones entry by type or class: `amber/phosaa10`, `amber/GLYCAM_06j-1`, `openmm_bundled/amber14/GLYCAM_06j-1` and `charmm/charmm36_cgenff`. `get_charge`, `get_lj_params` and `get_gbsa_params` raise for an atom the force field does not hold.
+- Rust: `ParseError` has three new variants, `UnsupportedInclude`, `EmptyForceField` and `UnsupportedLennardJonesForce`.
+
 ## [0.3.0] - 2026-11-24
 
 A minor release because the default output of a stable writer changes (Full-layout HETATM records; see **Changed (behaviour)**). The Cargo workspace is `0.3.0-alpha.1` (crates.io stays pre-release).
