@@ -160,6 +160,9 @@ fn invalid_rotamer_weight_is_an_error() {
     }
 }
 
+/// Turns a consistent cache into an inconsistent one.
+type Edit = fn(&mut ResidueCache);
+
 #[test]
 fn inconsistent_counts_and_masses_are_errors() {
     let good = evaluate("LEU", &[(10.0, 0.5), (10.0, 0.5)]).unwrap();
@@ -167,12 +170,12 @@ fn inconsistent_counts_and_masses_are_errors() {
         assert_eq!(good.crowdedness(mode).unwrap(), 0.0);
     }
 
-    let broken = |edit: fn(&mut ResidueCache)| {
+    let broken = |edit: Edit| {
         let mut rc = good.clone();
         edit(&mut rc);
         rc
     };
-    let cases: [(&str, fn(&mut ResidueCache)); 8] = [
+    let cases: [(&str, Edit); 8] = [
         ("n_library = 0", |rc| {
             rc.n_library = 0;
             rc.n_surviving = 0;
