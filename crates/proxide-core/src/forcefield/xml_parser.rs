@@ -33,6 +33,15 @@ pub enum ParseError {
 
     #[error("Feature not implemented: {0}")]
     NotImplemented(String),
+
+    #[error(
+        "<Include> is not supported: the force field includes [{}], which would not be loaded",
+        .0.join(", ")
+    )]
+    UnsupportedInclude(Vec<String>),
+
+    #[error("Force field '{0}' is empty: no supported parameters or templates were parsed")]
+    EmptyForceField(String),
 }
 
 /// Parse a force field XML file
@@ -51,11 +60,24 @@ pub fn parse_forcefield_xml(path: &str) -> Result<ForceField, ParseError> {
 }
 
 /// Parse from any reader
+///
+/// `<Include>` is not resolved: it returns [`ParseError::UnsupportedInclude`]
+/// naming every included file. A document that yields no parameters or
+/// templates returns [`ParseError::EmptyForceField`].
 pub fn parse_xml_reader<R: std::io::BufRead>(
-    reader: R,
+    mut reader: R,
     name: String,
 ) -> Result<ForceField, ParseError> {
-    let mut xml_reader = Reader::from_reader(reader);
+    // Buffered so that `<Include>` can be looked for at every depth first: the
+    // section parsers below skip elements they do not know.
+    let mut document = Vec::new();
+    reader.read_to_end(&mut document)?;
+    let includes = find_includes(&document)?;
+    if !includes.is_empty() {
+        return Err(ParseError::UnsupportedInclude(includes));
+    }
+
+    let mut xml_reader = Reader::from_reader(document.as_slice());
     xml_reader.trim_text(true);
 
     let mut ff = ForceField::new(name);
@@ -91,8 +113,44 @@ pub fn parse_xml_reader<R: std::io::BufRead>(
         buf.clear();
     }
 
+    if is_empty(&ff) {
+        return Err(ParseError::EmptyForceField(ff.name));
+    }
+
     ff.build_indices();
     Ok(ff)
+}
+
+/// The `file` of every `<Include>` element, at any depth
+fn find_includes(document: &[u8]) -> Result<Vec<String>, ParseError> {
+    let mut xml_reader = Reader::from_reader(document);
+    let mut buf = Vec::new();
+    let mut includes = Vec::new();
+
+    loop {
+        match xml_reader.read_event_into(&mut buf)? {
+            Event::Start(ref e) | Event::Empty(ref e) if e.name().as_ref() == b"Include" => {
+                includes.push(get_attr(e, b"file")?);
+            }
+            Event::Eof => return Ok(includes),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+/// True when no parameter or template collection received any entry
+fn is_empty(ff: &ForceField) -> bool {
+    ff.atom_types.is_empty()
+        && ff.residue_templates.is_empty()
+        && ff.harmonic_bonds.is_empty()
+        && ff.harmonic_angles.is_empty()
+        && ff.proper_torsions.is_empty()
+        && ff.improper_torsions.is_empty()
+        && ff.nonbonded_params.is_empty()
+        && ff.gbsa_obc_params.is_empty()
+        && ff.exceptions.is_empty()
+        && ff.cmap_data.is_none()
 }
 
 /// Helper to get a required attribute as string
@@ -818,6 +876,76 @@ mod tests {
         match res.unwrap_err() {
             ParseError::MissingAttribute(attr) => assert_eq!(attr, "mass"),
             _ => panic!("Expected MissingAttribute error"),
+        }
+    }
+
+    fn include_targets(xml: &str) -> Vec<String> {
+        match parse_xml_reader(xml.as_bytes(), "test".to_string()) {
+            Err(ParseError::UnsupportedInclude(targets)) => targets,
+            other => panic!("expected UnsupportedInclude, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_include_errors_and_names_every_file() {
+        let xml = r#"<ForceField>
+          <Include file="a.xml"/>
+          <Include file="sub/b.xml"></Include>
+        </ForceField>"#;
+        assert_eq!(include_targets(xml), ["a.xml", "sub/b.xml"]);
+        let message = parse_xml_reader(xml.as_bytes(), "test".to_string())
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("a.xml") && message.contains("sub/b.xml"));
+    }
+
+    #[test]
+    fn test_include_errors_even_with_local_parameters() {
+        let xml = r#"<ForceField>
+          <AtomTypes><Type name="C" class="C" element="C" mass="12.01"/></AtomTypes>
+          <Include file="more.xml"/>
+        </ForceField>"#;
+        assert_eq!(include_targets(xml), ["more.xml"]);
+    }
+
+    #[test]
+    fn test_include_without_file_attribute_errors() {
+        let res = parse_xml_reader(
+            r#"<ForceField><Include/></ForceField>"#.as_bytes(),
+            "test".to_string(),
+        );
+        assert!(
+            matches!(res, Err(ParseError::MissingAttribute(_))),
+            "{res:?}"
+        );
+    }
+
+    #[test]
+    fn test_empty_force_field_errors() {
+        for xml in [
+            "",
+            "<ForceField/>",
+            "<ForceField><Script>x</Script></ForceField>",
+        ] {
+            let res = parse_xml_reader(xml.as_bytes(), "test".to_string());
+            assert!(
+                matches!(res, Err(ParseError::EmptyForceField(_))),
+                "{xml:?}: {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_include_nested_in_a_section_errors() {
+        let ty = r#"<Type name="C" class="C" element="C" mass="12.01"/>"#;
+        for xml in [
+            format!(
+                r#"<ForceField><AtomTypes>{ty}<Include file="x.xml"/></AtomTypes></ForceField>"#
+            ),
+            r#"<ForceField><Residues><Residue name="A"><Include file="x.xml"/></Residue></Residues></ForceField>"#.to_string(),
+            r#"<ForceField><HarmonicBondForce><Include file="x.xml"></Include></HarmonicBondForce></ForceField>"#.to_string(),
+        ] {
+            assert_eq!(include_targets(&xml), ["x.xml"], "{xml}");
         }
     }
 }

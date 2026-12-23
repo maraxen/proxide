@@ -60,6 +60,10 @@ assets/
 - `charmm36.xml` - CHARMM36 (complete)
 - `charmm36_protein.xml` - CHARMM36 proteins only
 
+`charmm36.xml`, `opc_standard.xml` and `openmm_bundled/amber*-all.xml` only
+`<Include>` other files. proxide does not resolve includes and raises an error
+for them.
+
 ## Updating Assets
 
 To update these files from the source repositories:
