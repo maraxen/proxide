@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -10,7 +12,6 @@ import numpy as np
 from flax.struct import dataclass, field
 
 from proxide.io.parsing import backend as rw
-from proxide.physics.constants import DEFAULT_EPSILON, DEFAULT_SIGMA
 from proxide.physics.force_fields.components import (
   AnglePotentialParams,
   AtomTypeParams,
@@ -127,21 +128,21 @@ class FullForceField:
     """Get charge for a specific atom."""
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
-      return 0.0
+      raise ValueError(f"{residue}:{atom} is not in this force field")
     return float(self.atom_params.charges[atom_id])
 
   def get_lj_params(self, residue: str, atom: str) -> tuple[float, float]:
     """Get Lennard-Jones parameters for a specific atom."""
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
-      return DEFAULT_SIGMA, DEFAULT_EPSILON
+      raise ValueError(f"{residue}:{atom} is not in this force field")
     return float(self.atom_params.sigmas[atom_id]), float(self.atom_params.epsilons[atom_id])
 
   def get_gbsa_params(self, residue: str, atom: str) -> tuple[float, float]:
     """Get GBSA parameters for a specific atom."""
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
-      return 0.0, 0.0
+      raise ValueError(f"{residue}:{atom} is not in this force field")
     return float(self.atom_params.radii[atom_id]), float(self.atom_params.scales[atom_id])
 
 
@@ -183,6 +184,10 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   radii_list = []
   scales_list = []
 
+  # Atoms with no Lennard-Jones entry by type or by class. They are collected
+  # and raised after the loop, never filled with a default.
+  unmatched_lj: list[tuple[str, str, str, str]] = []
+
   idx = 0
   # Sort templates for deterministic order
   sorted_templates = sorted(ff_data.residue_templates, key=lambda x: x["name"])
@@ -210,17 +215,21 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       # Charge: atom.charge (from residue def) usually takes precedence
       charge = atom.get("charge", 0.0)
 
-      # VdW
+      # VdW: the entry for the atom's type, then for its class. An atom with
+      # neither has no value in the file, so it is an error, not a default.
       nb = nb_by_type.get(atom_type)
-      if nb:
-        sigma = nb.get("sigma", DEFAULT_SIGMA)
-        epsilon = nb.get("epsilon", DEFAULT_EPSILON)
+      if nb is None:
+        nb = nb_by_type.get(class_name)
+      if nb is not None:
+        sigma = nb["sigma"]
+        epsilon = nb["epsilon"]
         # If charge not in atom, check nb? usually nb charge is 0 or global
         if "charge" not in atom and "charge" in nb:
           charge = nb["charge"]
       else:
-        sigma = DEFAULT_SIGMA
-        epsilon = DEFAULT_EPSILON
+        unmatched_lj.append((res_name, atom_name, atom_type, class_name))
+        sigma = None
+        epsilon = None
 
       # GBSA
       gbsa = gbsa_by_type.get(atom_type)
@@ -238,6 +247,18 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       scales_list.append(scale)
 
       idx += 1
+
+  if unmatched_lj:
+    shown = unmatched_lj[:_UNMATCHED_LJ_SHOWN]
+    residues = {res for res, _, _, _ in unmatched_lj}
+    types = {typ for _, _, typ, _ in unmatched_lj}
+    listed = ", ".join(f"{res}:{name} (type {typ}, class {cls})" for res, name, typ, cls in shown)
+    raise ValueError(
+      f"{source_file}: no Lennard-Jones entry by type or by class for "
+      f"{len(unmatched_lj)} atoms in {len(residues)} residues ({len(types)} types). "
+      f"First {len(shown)}: {listed}. "
+      f"{len(unmatched_lj) - len(shown)} more atoms not listed."
+    )
 
   atom_params = AtomTypeParams(
     charges=jnp.array(charges_list, dtype=jnp.float32),
@@ -326,38 +347,103 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   )
 
 
+def _assets_dir() -> Path:
+  """Return the shipped force field assets folder (src/proxide/assets)."""
+  return Path(__file__).parent.parent.parent / "assets"
+
+
+def resolve_force_field_path(name: str | os.PathLike[str]) -> Path:
+  """Resolve a force field name or path to the XML file it names.
+
+  Rules, applied in order:
+
+  1. An existing file at ``name``, absolute or relative to the working
+     directory, is used as is.
+  2. A name with a directory part is looked up only under the assets folder,
+     as written and then with ``.xml`` appended. Nothing else is searched.
+  3. A bare name uses ``<assets>/<name>.xml`` if that file exists in the assets
+     root. Otherwise it uses the only file of that name in the assets
+     subdirectories. Several such files raise an error that lists them.
+
+  Directories never match.
+
+  Args:
+    name: A file path, a name under the assets folder, or a bare name.
+
+  Returns:
+    The path of the XML file that the name refers to.
+
+  Raises:
+    ValueError: If no file matches, or a bare name matches several files.
+  """
+  name = os.fspath(name)
+  candidate = Path(name)
+  if candidate.is_file():
+    return candidate
+
+  asset_dir = _assets_dir()
+
+  if candidate.is_absolute() or ".." in candidate.parts:
+    raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
+
+  if len(candidate.parts) > 1:
+    for option in (asset_dir / candidate, asset_dir / f"{name}.xml"):
+      if option.is_file():
+        return option
+    raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
+
+  for option in (asset_dir / name, asset_dir / f"{name}.xml"):
+    if option.is_file():
+      return option
+
+  wanted = {name, f"{name}.xml"}
+  matches = sorted(
+    p for p in asset_dir.rglob("*") if p.name in wanted and p.is_file() and p.parent != asset_dir
+  )
+  if len(matches) == 1:
+    return matches[0]
+  if not matches:
+    raise ValueError(f"Force field file not found: {name} (checked {asset_dir})")
+  listed = ", ".join(str(p.relative_to(asset_dir)) for p in matches)
+  example = matches[0].relative_to(asset_dir).with_suffix("").as_posix()
+  raise ValueError(
+    f"Force field name {name!r} is ambiguous: it matches {len(matches)} files ({listed}). "
+    f"Pass the path under the assets folder, for example '{example}'."
+  )
+
+
+# Sections the loader does not read. On main the Rust parser already refuses
+# them. The v0.3.0 parser does not refuse <LennardJonesForce>, and then the
+# NonbondedForce placeholders (sigma 1.0, epsilon 0.0) would load as values, so
+# this check runs in Python too. It is carried into 0.3.1, which is built from v0.3.0.
+_UNREAD_SECTIONS = ("LennardJonesForce", "Include")
+_UNMATCHED_LJ_SHOWN = 10
+
+
+def _refuse_unread_sections(path: Path) -> None:
+  root = ET.parse(path).getroot()
+  for tag in _UNREAD_SECTIONS:
+    if root.find(f".//{tag}") is not None:
+      raise ValueError(f"{path}: <{tag}> is not read, so parameters would be lost")
+
+
 def load_force_field(
-  name_or_path: str,
+  name_or_path: str | os.PathLike[str],
 ) -> FullForceField:
-  """Load force field from disk or assets."""
-  path = Path(name_or_path)
+  """Load force field from disk or assets. See ``resolve_force_field_path``.
 
-  # If not absolute/exists, check assets
-  if not path.exists():
-    # Try known assets location
-    # Assuming module path structure: src/priox/assets
-    # We function is in src/priox/physics/force_fields/loader.py
-    # Assets in src/priox/assets
-    # Relative: ../../assets
-    asset_dir = Path(__file__).parent.parent.parent / "assets"
+  Args:
+    name_or_path: A file path, a name under the assets folder, or a bare name.
 
-    # Try direct match in root
-    potential_path = asset_dir / path.name
-    if potential_path.exists():
-      path = potential_path
-    elif (asset_dir / f"{path.name}.xml").exists():
-      path = asset_dir / f"{path.name}.xml"
-    else:
-      # Search recursively in subdirectories
-      found = list(asset_dir.rglob(f"{path.name}"))
-      if not found:
-        found = list(asset_dir.rglob(f"{path.name}.xml"))
-      if found:
-        path = found[0]
-      else:
-        raise ValueError(f"Force field file not found: {name_or_path} (checked {asset_dir})")
+  Returns:
+    The parsed force field.
 
+  Raises:
+    ValueError: If the name does not resolve to exactly one file.
+  """
+  path = resolve_force_field_path(name_or_path)
   ff_data = rw.load_forcefield_rust(path)
+  _refuse_unread_sections(path)
   return _convert_rust_ff_to_full(ff_data, str(path))
 
 

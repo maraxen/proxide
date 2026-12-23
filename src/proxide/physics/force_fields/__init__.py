@@ -7,10 +7,12 @@ from .loader import (
   FullForceField,
   list_available_force_fields,
   load_force_field,
+  resolve_force_field_path,
 )
 
 __all__ = [
   "FullForceField",
   "list_available_force_fields",
   "load_force_field",
+  "resolve_force_field_path",
 ]
