@@ -41,11 +41,23 @@ pub struct HydrogenReport {
 pub struct HydrogenSanitizer<'a> {
     topology: &'a mut Topology,
     ff: &'a ForceField,
+    terminal_templates: bool,
 }
 
 impl<'a> HydrogenSanitizer<'a> {
     pub fn new(topology: &'a mut Topology, ff: &'a ForceField) -> Self {
-        Self { topology, ff }
+        Self {
+            topology,
+            ff,
+            terminal_templates: true,
+        }
+    }
+
+    /// Whether chain ends use the terminal template variants (default true).
+    /// Match this to `ParamOptions::auto_terminal_caps`.
+    pub fn with_terminal_templates(mut self, on: bool) -> Self {
+        self.terminal_templates = on;
+        self
     }
 
     /// Run hydrogen placement on all residues.
@@ -65,12 +77,14 @@ impl<'a> HydrogenSanitizer<'a> {
                 // Same template choice as the parameterizer: the terminal
                 // variant at the ends of a chain's protein residues.
                 let template_name = match ends {
-                    Some((first, last)) if has_backbone(residue) => terminal_template_name(
-                        &residue.name,
-                        res_idx == first,
-                        res_idx == last,
-                        self.ff,
-                    ),
+                    Some((first, last)) if self.terminal_templates && has_backbone(residue) => {
+                        terminal_template_name(
+                            &residue.name,
+                            res_idx == first,
+                            res_idx == last,
+                            self.ff,
+                        )
+                    }
                     _ => residue.name.clone(),
                 };
                 let Some(template) = self.ff.get_residue(&template_name) else {

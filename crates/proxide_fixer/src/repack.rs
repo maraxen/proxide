@@ -156,6 +156,29 @@ fn derive_backbone_angles(
     (phi, psi)
 }
 
+/// Order shell members `((chain index, residue index), burial count)` by
+/// descending count, then chain index, then residue index.
+pub(crate) fn sort_by_burial(members: &mut [((usize, usize), usize)]) {
+    members.sort_by_key(|&(member, count)| (std::cmp::Reverse(count), member));
+}
+
+/// True if the residue's SG is within 2.5 A of another residue's SG.
+fn has_sg_partner(topology: &Topology, chain_idx: usize, res_idx: usize) -> bool {
+    const SG_SG_BOND_ANGSTROM: f32 = 2.5;
+    let Some(sg) = find_atom(&topology.chains[chain_idx].residues[res_idx], "SG") else {
+        return false;
+    };
+    topology.chains.iter().enumerate().any(|(c, chain)| {
+        chain.residues.iter().enumerate().any(|(r, residue)| {
+            (c, r) != (chain_idx, res_idx)
+                && find_atom(residue, "SG").is_some_and(|other| {
+                    let d2: f32 = (0..3).map(|i| (sg[i] - other[i]).powi(2)).sum();
+                    d2.sqrt() <= SG_SG_BOND_ANGSTROM
+                })
+        })
+    })
+}
+
 /// Find an atom by name in a residue.
 fn find_atom(residue: &Residue, name: &str) -> Option<[f32; 3]> {
     residue
@@ -556,8 +579,8 @@ impl<'a> SidechainRepacker<'a> {
             })
             .collect();
 
-        // Sort by descending burial count (most buried first)
-        burial_counts.sort_by_key(|b| std::cmp::Reverse(b.1));
+        // Most buried first; ties keep structure order.
+        sort_by_burial(&mut burial_counts);
 
         // Repack each shell residue with BestRotamer mode
         for ((chain_idx, res_idx), _) in burial_counts {
@@ -570,6 +593,12 @@ impl<'a> SidechainRepacker<'a> {
 
             // Skip GLY and ALA
             if aa == "GLY" || aa == "ALA" {
+                continue;
+            }
+
+            // Moving a bonded SG would break the disulfide. Residues may still
+            // be named CYS here, because mutations run before the CYX rename.
+            if (aa == "CYS" || aa == "CYX") && has_sg_partner(self.topology, chain_idx, res_idx) {
                 continue;
             }
 
