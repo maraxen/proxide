@@ -82,7 +82,7 @@ Test names are new; each must fail on the base commit first, except where marked
 
 FR-16 passes when the command prints nothing until the owner's approval is recorded in backlog 7406. FR-17 also needs a converged adversarial review.
 
-Test design:
+## Test design
 
 - PROPKA tests use output captured from real PROPKA on 1CRN with residue 1 mutated to GLU, ASP and HIS. A fake `propka3` placed on `PATH` replays it, so CI runs the installed-PROPKA branch.
 - FR-5 uses 1CRN prepared with hydrogens, then ARG10ALA. No bond may be longer than 2.2 A. The unmutated structure is the control.
