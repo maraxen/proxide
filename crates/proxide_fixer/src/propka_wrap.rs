@@ -69,7 +69,13 @@ struct RunDir(std::path::PathBuf);
 
 impl RunDir {
     fn create() -> std::io::Result<Self> {
-        let base = std::env::temp_dir();
+        Self::create_in(&std::env::temp_dir())
+    }
+
+    /// A new run directory under `base`. The path is made absolute first, since
+    /// PROPKA runs with this directory as its working directory.
+    fn create_in(base: &std::path::Path) -> std::io::Result<Self> {
+        let base = std::path::absolute(base)?;
         loop {
             let n = RUN_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let path = base.join(format!("proxide_propka_{}_{n}", std::process::id()));
@@ -91,6 +97,18 @@ impl Drop for RunDir {
             );
         }
     }
+}
+
+/// Whether `command` can be found: on `PATH` for a bare program name, or as a file
+/// for a path. Nothing is run, so "not installed" is known before PROPKA is started
+/// or its input is written.
+pub(crate) fn is_available(command: &PropkaCommand) -> bool {
+    let program = std::path::Path::new(&command.program);
+    if program.components().count() > 1 {
+        return program.is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 /// Run PROPKA on `pdb_text` at the given pH and return its side-chain pKa rows.
@@ -262,9 +280,13 @@ Prediction done.
 
     #[test]
     fn test_run_propka_not_installed() {
-        // If propka3 is not on PATH, this should return NotInstalled
-        // (test may be skipped in CI if propka3 is installed)
-        let result = run_propka(&PropkaCommand::default(), "", 7.4);
+        // A program name that does not exist is "not installed", whether or not
+        // propka3 is on PATH.
+        let command = PropkaCommand {
+            program: "proxide-no-such-propka".into(),
+            args: Vec::new(),
+        };
+        let result = run_propka(&command, "", 7.4);
         assert!(
             matches!(result, Err(PropkaError::NotInstalled)),
             "ENOENT must map to NotInstalled (propka3 absent in CI), got {:?}",
@@ -352,5 +374,16 @@ Prediction done.
             before,
             "the caller's working directory changed"
         );
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    #[test]
+    fn review_m8_run_directory_is_absolute_for_a_relative_base() {
+        // TMPDIR may be relative. PROPKA runs with the run directory as its
+        // working directory, so the path it is given must not depend on that.
+        let run = super::RunDir::create_in(std::path::Path::new(".")).expect("run dir");
+        assert!(run.0.is_absolute(), "{}", run.0.display());
     }
 }

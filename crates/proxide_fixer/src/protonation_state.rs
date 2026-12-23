@@ -52,11 +52,16 @@ pub struct ProtonationReport {
 /// Chain letters used in the PDB written for PROPKA, one per chain in order.
 const TEMP_CHAIN_LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
+/// Residue names PROPKA ignores (`ignore_residues` in its `propka.cfg`). They are
+/// not written, so they neither count toward the PDB limits nor need a key.
+const PROPKA_IGNORED_RESIDUES: [&str; 2] = ["HOH", "H2O"];
+
 /// The PDB written for PROPKA, and the key of each residue in PROPKA's table.
 struct TempStructure {
     pdb: String,
-    /// `keys[chain][residue]` is `(chain letter, residue number)` in the PDB.
-    keys: Vec<Vec<(String, i32)>>,
+    /// `keys[chain][residue]` is `Some((chain letter, residue number))` in the
+    /// PDB, or `None` if the residue is not written (see `PROPKA_IGNORED_RESIDUES`).
+    keys: Vec<Vec<Option<(String, i32)>>>,
 }
 
 /// Sanitizer for pH-dependent protonation state assignment.
@@ -96,6 +101,11 @@ impl<'a> ProtonationStateSanitizer<'a> {
             return Err(ProtonationStateError::NonFinitePh { ph: self.ph });
         }
 
+        // Decided before the structure is written: a structure that PDB columns
+        // cannot hold is an error only when PROPKA would read it.
+        if !propka_wrap::is_available(&self.command) {
+            return self.fallback_ph_7_4();
+        }
         let structure = self.temp_structure()?;
         match propka_wrap::run_propka(&self.command, &structure.pdb, self.ph) {
             Ok(pka_table) => {
@@ -106,43 +116,58 @@ impl<'a> ProtonationStateSanitizer<'a> {
                     unassigned,
                 })
             }
-            Err(PropkaError::NotInstalled) => {
-                // PROPKA3 not on PATH; the fixed rules are only valid at pH 7.4.
-                // Anything else would silently certify a pH that was never used.
-                // The pH is finite here (checked above).
-                if (self.ph - FALLBACK_PH).abs() > 1e-6 {
-                    return Err(ProtonationStateError::PhNeedsPropka { ph: self.ph });
-                }
-                warn!("PROPKA3 not found; using fixed pH-7.4 protonation rules");
-
-                let renamed = self.assign_fixed_ph_7_4()?;
-                Ok(ProtonationReport {
-                    renamed,
-                    used_propka: false,
-                    unassigned: Vec::new(),
-                })
-            }
+            Err(PropkaError::NotInstalled) => self.fallback_ph_7_4(),
             // PROPKA3 was found but failed; hard error
             Err(e) => Err(ProtonationStateError::Propka(e)),
         }
     }
 
+    /// The rule-based names, used when PROPKA3 is not installed.
+    fn fallback_ph_7_4(&mut self) -> Result<ProtonationReport, ProtonationStateError> {
+        // The fixed rules are only valid at pH 7.4. Anything else would silently
+        // certify a pH that was never used. The pH is finite (checked by `run`).
+        if (self.ph - FALLBACK_PH).abs() > 1e-6 {
+            return Err(ProtonationStateError::PhNeedsPropka { ph: self.ph });
+        }
+        warn!("PROPKA3 not found; using fixed pH-7.4 protonation rules");
+        let renamed = self.assign_fixed_ph_7_4()?;
+        Ok(ProtonationReport {
+            renamed,
+            used_propka: false,
+            unassigned: Vec::new(),
+        })
+    }
+
     /// Write the topology as PDB text for PROPKA.
     ///
-    /// Chain `i` gets the `i`-th letter of [`TEMP_CHAIN_LETTERS`], and residues
-    /// are numbered 1, 2, ... across all chains. Original chain ids, residue
-    /// numbers and insertion codes are not written, so any of them is accepted.
-    /// Residue numbers and atom serials must fit the PDB columns, else this is
-    /// an error.
+    /// Residues in `PROPKA_IGNORED_RESIDUES` are not written. The written chain `i`
+    /// gets the `i`-th letter of [`TEMP_CHAIN_LETTERS`], and written residues are
+    /// numbered 1, 2, ... across all chains. Original chain ids, residue numbers and
+    /// insertion codes are not written, so any of them is accepted. Occupancy and
+    /// B-factor are written as 1.00 and 0.00: PROPKA copies them to its output but
+    /// does not use them for pKa values. A count or a field that does not fit the
+    /// PDB columns is an error.
     fn temp_structure(&self) -> Result<TempStructure, ProtonationStateError> {
-        if self.topology.chains.len() > TEMP_CHAIN_LETTERS.len() {
+        let written = |residue: &Residue| !PROPKA_IGNORED_RESIDUES.contains(&residue.name.as_str());
+        let written_chains = self
+            .topology
+            .chains
+            .iter()
+            .filter(|c| c.residues.iter().any(written))
+            .count();
+        if written_chains > TEMP_CHAIN_LETTERS.len() {
             return Err(ProtonationStateError::TempPdb(format!(
-                "{} chains, at most {} fit",
-                self.topology.chains.len(),
+                "{written_chains} chains, at most {} fit",
                 TEMP_CHAIN_LETTERS.len()
             )));
         }
-        let residues: usize = self.topology.chains.iter().map(|c| c.residues.len()).sum();
+        let residues = self
+            .topology
+            .chains
+            .iter()
+            .flat_map(|c| &c.residues)
+            .filter(|r| written(r))
+            .count();
         if residues > 9999 {
             return Err(ProtonationStateError::TempPdb(format!(
                 "{residues} residues, at most 9999 fit"
@@ -153,19 +178,31 @@ impl<'a> ProtonationStateSanitizer<'a> {
         let mut keys = Vec::with_capacity(self.topology.chains.len());
         let mut serial: usize = 0;
         let mut number: i32 = 0;
-        for (chain_index, chain) in self.topology.chains.iter().enumerate() {
-            let letter = (TEMP_CHAIN_LETTERS[chain_index] as char).to_string();
+        let mut letter_index = 0;
+        for chain in &self.topology.chains {
+            let letter = if chain.residues.iter().any(written) {
+                letter_index += 1;
+                Some((TEMP_CHAIN_LETTERS[letter_index - 1] as char).to_string())
+            } else {
+                None
+            };
             let mut chain_keys = Vec::with_capacity(chain.residues.len());
             for residue in &chain.residues {
+                let Some(letter) = letter.as_ref().filter(|_| written(residue)) else {
+                    chain_keys.push(None);
+                    continue;
+                };
                 number += 1;
-                chain_keys.push((letter.clone(), number));
+                chain_keys.push(Some((letter.clone(), number)));
                 for atom in &residue.atoms {
                     serial += 1;
-                    pdb.push_str(&pdb_atom_line(serial, atom, residue, &letter, number)?);
+                    pdb.push_str(&pdb_atom_line(serial, atom, residue, letter, number)?);
                 }
             }
             keys.push(chain_keys);
-            pdb.push_str("TER\n");
+            if letter.is_some() {
+                pdb.push_str("TER\n");
+            }
         }
         pdb.push_str("END\n");
         Ok(TempStructure { pdb, keys })
@@ -179,7 +216,7 @@ impl<'a> ProtonationStateSanitizer<'a> {
     fn assign_by_pka(
         &mut self,
         pka_table: &PkaTable,
-        keys: &[Vec<(String, i32)>],
+        keys: &[Vec<Option<(String, i32)>>],
     ) -> (Vec<RenamedResidue>, Vec<ResidueRef>) {
         let mut renamed = Vec::new();
         let mut unassigned = Vec::new();
@@ -188,8 +225,9 @@ impl<'a> ProtonationStateSanitizer<'a> {
             let chain_id = chain.id.clone();
             for (residue, key) in chain.residues.iter_mut().zip(chain_keys) {
                 let group = base_residue_name(&residue.name);
-                let row = pka_table
-                    .get(key)
+                let row = key
+                    .as_ref()
+                    .and_then(|key| pka_table.get(key))
                     .filter(|row| row.group == group && SIDE_CHAIN_GROUPS.contains(&group));
                 let Some(row) = row else {
                     if is_titratable(&residue.name) {
@@ -303,7 +341,7 @@ impl<'a> ProtonationStateSanitizer<'a> {
 }
 
 /// Residues whose PROPKA row decides their protonation name.
-fn is_titratable(name: &str) -> bool {
+pub(crate) fn is_titratable(name: &str) -> bool {
     matches!(name, "ASP" | "GLU" | "HIS" | "LYS" | "CYS" | "TYR")
 }
 
@@ -337,10 +375,9 @@ fn pdb_atom_line(
     for c in &coords {
         fit("coordinate", c, 8)?;
     }
-    let occupancy = format!("{:.2}", atom.occupancy);
-    fit("occupancy", &occupancy, 6)?;
-    let b_factor = format!("{:.2}", atom.b_factor);
-    fit("B-factor", &b_factor, 6)?;
+    // PROPKA does not use these for pKa values; see `temp_structure`.
+    let occupancy = "1.00";
+    let b_factor = "0.00";
 
     let record = if atom.is_hetatm { "HETATM" } else { "ATOM  " };
     Ok(format!(
@@ -422,7 +459,11 @@ mod tests {
         // Test: PROPKA3 not on PATH -> fallback to fixed pH-7.4 rules
         // NO panic, NO error. Should succeed and return used_propka=false.
         let mut topology = make_test_topology();
-        let mut sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
+        let mut sanitizer =
+            ProtonationStateSanitizer::new(&mut topology, 7.4).with_command(PropkaCommand {
+                program: "proxide-no-such-propka".into(),
+                args: Vec::new(),
+            });
 
         let result = sanitizer.run();
 
@@ -449,7 +490,11 @@ mod tests {
         let mut topology = make_test_topology();
         let before = topology.chains[0].residues[0].name.clone();
         for ph in [2.0_f32, 6.5, 13.0] {
-            let mut sanitizer = ProtonationStateSanitizer::new(&mut topology, ph);
+            let mut sanitizer =
+                ProtonationStateSanitizer::new(&mut topology, ph).with_command(PropkaCommand {
+                    program: "proxide-no-such-propka".into(),
+                    args: Vec::new(),
+                });
             match sanitizer.run() {
                 Err(ProtonationStateError::PhNeedsPropka { ph: got }) => assert_eq!(got, ph),
                 other => panic!("pH {ph}: expected PhNeedsPropka, got {other:?}"),
@@ -565,7 +610,7 @@ mod tests {
         };
         table.insert(("A".to_string(), 1), row(8.0)); // pKa 8.0 > pH 7.4 => protonated => HIP
         table.insert(("A".to_string(), 2), row(5.0)); // pKa 5.0 < pH 7.4 => neutral  => HIE
-        let keys = vec![vec![("A".to_string(), 1), ("A".to_string(), 2)]];
+        let keys = vec![vec![Some(("A".to_string(), 1)), Some(("A".to_string(), 2))]];
         let mut sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
         let (renamed, _) = sanitizer.assign_by_pka(&table, &keys);
         assert!(
@@ -733,7 +778,7 @@ mod tests {
         topology.chains.push(second);
         let sanitizer = ProtonationStateSanitizer::new(&mut topology, 7.4);
         let structure = sanitizer.temp_structure().expect("fits the columns");
-        let mut keys: Vec<(String, i32)> = structure.keys.concat();
+        let mut keys: Vec<(String, i32)> = structure.keys.concat().into_iter().flatten().collect();
         let total = keys.len();
         keys.sort();
         keys.dedup();
@@ -758,5 +803,151 @@ mod tests {
             sanitizer.temp_structure(),
             Err(ProtonationStateError::TempPdb(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::models::{Chain, Residue};
+    use crate::propka_wrap::test_support::replay;
+
+    fn crambin() -> Topology {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../proxide-io/tests/data/1CRN.pdb"
+        );
+        let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(path).expect("1CRN");
+        Topology::from_raw_atom_data(&raw)
+    }
+
+    /// A PROPKA command that does not exist, so PROPKA is "not installed".
+    fn missing_propka() -> PropkaCommand {
+        PropkaCommand {
+            program: "proxide-no-such-propka".into(),
+            args: Vec::new(),
+        }
+    }
+
+    fn water() -> Residue {
+        let mut water = crambin().chains[0].residues[0].clone();
+        water.name = "HOH".to_string();
+        water.atoms.truncate(1);
+        water.atoms[0].name = "O".to_string();
+        water.atoms[0].element = "O".to_string();
+        water.atoms[0].is_hetatm = true;
+        water
+    }
+
+    fn marker(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("review_{tag}_{}.marker", std::process::id()))
+    }
+
+    #[test]
+    fn review_m1_misfit_structure_runs_on_the_fallback_without_propka() {
+        // A 4-character residue name, a B-factor of 1000 and x = -1000 do not fit
+        // PDB columns. Without PROPKA nothing is written, so this must still run.
+        let mut topology = crambin();
+        topology.chains[0].residues[0].name = "TIP3".to_string();
+        topology.chains[0].residues[1].atoms[0].b_factor = 1000.0;
+        topology.chains[0].residues[2].atoms[0].coords[0] = -1000.0;
+        let report = ProtonationStateSanitizer::new(&mut topology, FALLBACK_PH)
+            .with_command(missing_propka())
+            .run()
+            .expect("without PROPKA, a structure that does not fit PDB columns is not refused");
+        assert!(!report.used_propka);
+        assert_eq!(topology.chains[0].residues[0].name, "TIP3");
+    }
+
+    #[test]
+    fn review_m1_misfit_structure_with_propka_is_still_an_error() {
+        // With PROPKA on PATH the structure must still be refused, before PROPKA runs.
+        let marker = marker("m1");
+        let _ = std::fs::remove_file(&marker);
+        let mut topology = crambin();
+        topology.chains[0].residues[2].atoms[0].coords[0] = -1000.0;
+        let command = replay("1crn_res1_GLU.pka", &marker);
+        let result = ProtonationStateSanitizer::new(&mut topology, FALLBACK_PH)
+            .with_command(command)
+            .run();
+        assert!(
+            matches!(result, Err(ProtonationStateError::TempPdb(_))),
+            "{result:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "PROPKA ran on a structure that does not fit"
+        );
+    }
+
+    #[test]
+    fn review_m2_waters_do_not_count_toward_the_limits() {
+        // 10,000 waters after the protein would be over the residue limit if they
+        // were written. PROPKA ignores them, so the protein's names must not change.
+        let baseline = ProtonationStateSanitizer::new(&mut crambin(), 10.2)
+            .with_command(replay("1crn_res1_GLU.pka", &marker("m2_base")))
+            .run()
+            .expect("baseline")
+            .renamed;
+        assert!(!baseline.is_empty(), "the capture must rename something");
+
+        let mut topology = crambin();
+        topology.chains[0]
+            .residues
+            .extend(std::iter::repeat_with(water).take(10_000));
+        let report = ProtonationStateSanitizer::new(&mut topology, 10.2)
+            .with_command(replay("1crn_res1_GLU.pka", &marker("m2_water")))
+            .run()
+            .expect("waters are not written, so they do not count");
+        assert_eq!(report.renamed, baseline);
+    }
+
+    #[test]
+    fn review_m2_water_only_chains_do_not_use_up_chain_letters() {
+        // 62 water-only chains plus the protein is 63 chains, one more than the
+        // letters available. Water-only chains are not written.
+        let mut topology = crambin();
+        for i in 0..62 {
+            topology.chains.push(Chain {
+                id: format!("W{i}"),
+                residues: vec![water()],
+            });
+        }
+        ProtonationStateSanitizer::new(&mut topology, FALLBACK_PH)
+            .temp_structure()
+            .expect("water-only chains are not written, so they do not count");
+    }
+
+    #[test]
+    fn review_m2_occupancy_and_b_factor_cannot_refuse_the_structure() {
+        // PROPKA does not read occupancy or B-factor for its pKa values, so both
+        // are written as 1.00 and 0.00.
+        let mut topology = crambin();
+        topology.chains[0].residues[0].atoms[0].occupancy = 12_345.0;
+        topology.chains[0].residues[0].atoms[0].b_factor = 99_999.0;
+        let structure = ProtonationStateSanitizer::new(&mut topology, FALLBACK_PH)
+            .temp_structure()
+            .expect("occupancy and B-factor are not written from the structure");
+        assert!(
+            structure.pdb.lines().any(|l| l.contains("  1.00  0.00")),
+            "the first atom is written with 1.00 and 0.00"
+        );
+    }
+
+    #[test]
+    fn review_m5_bonded_cysteine_keeps_its_name_above_ph_99_99() {
+        // Intact 1CRN: PROPKA prints 99.99 for CYS 3. At pH 100 the pKa test alone
+        // would rename it CYM, so only the bonded-cysteine guard keeps it CYS.
+        let mut topology = crambin();
+        let report = ProtonationStateSanitizer::new(&mut topology, 100.0)
+            .with_command(replay("1crn_intact.pka", &marker("m5")))
+            .run()
+            .expect("run");
+        assert!(
+            !report.renamed.iter().any(|r| r.1 == 3),
+            "{:?}",
+            report.renamed
+        );
+        assert_eq!(topology.chains[0].residues[2].name, "CYS");
     }
 }

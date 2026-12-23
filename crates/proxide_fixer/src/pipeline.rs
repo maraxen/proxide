@@ -86,6 +86,8 @@ fn strip_hydrogens_of_changed(
 /// Bring the report in line with the structure that will be returned. Only
 /// atoms that are still there stay in `approximate_atoms`, and each protonation
 /// rename gives the residue's final name. A rename whose residue is gone is dropped.
+/// An unassigned titratable residue stays listed only while its final name is
+/// still titratable: repack can bond a cysteine, which is then CYX.
 fn reconcile_report(topology: &Topology, report: &mut SystemPrepReport) {
     let residue_at = |chain: &str, res_id: i32, insertion_code: char| {
         topology
@@ -106,6 +108,11 @@ fn reconcile_report(topology: &Topology, report: &mut SystemPrepReport) {
         }
     }
     report.protonation_renames = kept;
+    #[cfg(feature = "protonation")]
+    report.unassigned_titratable.retain(|id| {
+        residue_at(&id.chain, id.res_id, id.insertion_code)
+            .is_some_and(|r| crate::protonation_state::is_titratable(&r.name))
+    });
 }
 
 /// Residue names of the terminal caps, which input may not carry yet.
@@ -338,7 +345,7 @@ pub struct SystemPrepReport {
     /// Whether PROPKA3 assigned the protonation states (`false`: the pH-7.4
     /// rules did). `None` if the protonation step did not run.
     pub used_propka: Option<bool>,
-    /// Residues the protonation step renamed: `(chain, res_id, new_name)`.
+    /// Residues the protonation step renamed: `(chain, res_id, insertion_code, new_name)`.
     pub protonation_renames: Vec<(String, i32, char, String)>,
     /// Template hydrogens that could not be placed.
     pub unplaced_hydrogens: Vec<AtomId>,
@@ -385,6 +392,7 @@ pub struct SystemPrep<'a> {
     lib: Option<&'a RotamerLibrary>,
     config: SystemPrepConfig,
     /// The PROPKA program. `propka3` unless a test replaces it.
+    #[cfg(feature = "protonation")]
     propka: crate::propka_wrap::PropkaCommand,
 }
 
@@ -403,6 +411,7 @@ impl<'a> SystemPrep<'a> {
             ideals,
             lib,
             config,
+            #[cfg(feature = "protonation")]
             propka: crate::propka_wrap::PropkaCommand::default(),
         }
     }
@@ -1610,6 +1619,7 @@ mod tests {
     }
 
     /// Crambin with residue 1 named `name`, and PROPKA replaced by `command`.
+    #[cfg(feature = "protonation")]
     fn crambin_run_with_propka(
         name: &str,
         capture: &str,
@@ -1628,6 +1638,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "protonation")]
     fn sp236_propka_no_row_makes_the_result_incomplete() {
         let marker =
             std::env::temp_dir().join(format!("sp236_pipeline_{}.marker", std::process::id()));
@@ -1644,6 +1655,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "protonation")]
     fn sp236_ph_finite_is_checked_before_propka_in_run() {
         let marker =
             std::env::temp_dir().join(format!("sp236_ph_run_{}.marker", std::process::id()));
@@ -1686,8 +1698,6 @@ mod tests {
             .coords
     }
 
-    /// 1CRN with residue 10 renamed and cut back to CB, repacked under the
-    /// default config.
     /// Crambin with residue `res_id` named `name`, then residue `target` mutated
     /// to ALA with its neighbourhood repacked. `res_id` is next to `target`, so
     /// it is in the repacked shell.
@@ -1859,12 +1869,19 @@ mod tests {
 
     #[test]
     fn sp236_mutation_hydrogens_without_placement_are_incomplete() {
-        let mut topology = prepared_crambin().topology;
+        let before = prepared_crambin().topology;
+        let neighbour_h = hydrogen_names(&before, 9);
+        let mut topology = before;
         let config = repack_config(vec![mutation(10, "ALA")], false);
         let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config).expect("mutated");
         assert!(
             !system.is_complete(),
             "the missing hydrogens must be reported"
+        );
+        assert_eq!(
+            hydrogen_names(&system.topology, 9),
+            neighbour_h,
+            "residue 9, next to the mutation, keeps its hydrogens"
         );
         let side_chain_h: Vec<String> = hydrogen_names(&system.topology, 10)
             .into_iter()
@@ -1946,6 +1963,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "protonation")]
     fn sp236_report_live_renames_carry_the_insertion_code_and_final_name() {
         // TYR 29 with insertion code B. Its PROPKA pKa is 10.09, so at pH 10.2
         // it is renamed TYM. The rename must name residue 29 with code B.
@@ -1981,6 +1999,8 @@ mod tests {
         }
     }
 
+    /// 1CRN with residue 10 renamed and cut back to CB, repacked under the
+    /// default config, with PROPKA not installed (so pH 7.4 uses the fixed rules).
     fn repack_residue_10_as(name: &str) -> PreparedSystem {
         let mut topology = crambin();
         let residue = residue_mut(&mut topology, 10);
@@ -1992,8 +2012,18 @@ mod tests {
             repack_sidechains: true,
             ..Default::default()
         };
-        run_with(&mut topology, &ff14sb(), Some(&rotlib()), config)
-            .unwrap_or_else(|e| panic!("{name}: {e}"))
+        let lib = rotlib();
+        let ff = ff14sb();
+        let ideals = ideals();
+        let mut prep = SystemPrep::new(&mut topology, &ff, &ideals, Some(&lib), config);
+        #[cfg(feature = "protonation")]
+        {
+            prep.propka = crate::propka_wrap::PropkaCommand {
+                program: "proxide-no-such-propka".into(),
+                args: Vec::new(),
+            };
+        }
+        prep.run().unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
     fn assert_rebuilt(system: &PreparedSystem, name: &str, atoms: &[&str]) {
@@ -2305,5 +2335,85 @@ mod tests {
         let geometry = geometry_of(&["ALA", "GLY", "ALA", "GLY"]);
         let names: Vec<&str> = geometry.iter().map(|g| g.residue_name.as_str()).collect();
         assert_eq!(names, ["ALA", "GLY"]);
+    }
+
+    /// Crambin with CYS 3's SG removed, run with repack on and PROPKA replaced by
+    /// the stand-in that replays `capture`.
+    #[cfg(feature = "protonation")]
+    fn run_without_cys3_sg(
+        capture: &str,
+        ph: f32,
+        marker: &std::path::Path,
+    ) -> (PreparedSystem, Topology) {
+        let mut topology = crambin();
+        residue_mut(&mut topology, 3)
+            .atoms
+            .retain(|a| a.name != "SG");
+        let lib = rotlib();
+        let ff = ff14sb();
+        let ideals = ideals();
+        let config = SystemPrepConfig {
+            ph,
+            repack_sidechains: true,
+            require_complete: false,
+            ..Default::default()
+        };
+        let mut prep = SystemPrep::new(&mut topology, &ff, &ideals, Some(&lib), config);
+        prep.propka = crate::propka_wrap::test_support::replay(capture, marker);
+        let system = prep.run().expect("prepared");
+        (system, topology)
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn review_m3_unassigned_entry_is_dropped_once_repack_bonds_the_cysteine() {
+        // PROPKA prints no row for CYS 3 without its SG. Repack rebuilds the SG
+        // and renames the residue CYX, so it is not a titratable residue any more.
+        let marker = std::env::temp_dir().join(format!("review_m3_{}.marker", std::process::id()));
+        let (system, _) = run_without_cys3_sg("1crn_cys3_noSG.pka", 7.4, &marker);
+        assert_eq!(system.topology.chains[0].residues[2].name, "CYX");
+        assert!(
+            system.report.unassigned_titratable.is_empty(),
+            "{:?}",
+            system.report.unassigned_titratable
+        );
+        assert_eq!(system.incomplete_counts().unassigned_titratable, 0);
+        assert!(system.is_complete(), "{:?}", system.incomplete_counts());
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn review_m3_neighbour_rename_carries_its_final_name_at_ph_11() {
+        // At pH 11 PROPKA's pKa 9.51 for CYS 40 makes it CYM. Repack then bonds
+        // it to the rebuilt SG of CYS 3, so the final name is CYX.
+        let marker = std::env::temp_dir().join(format!("review_m3b_{}.marker", std::process::id()));
+        let (system, _) = run_without_cys3_sg("1crn_cys3_noSG.pka", 11.0, &marker);
+        let renames = &system.report.protonation_renames;
+        assert!(
+            renames.contains(&("A".to_string(), 40, ' ', "CYX".to_string())),
+            "{renames:?}"
+        );
+        let name_40 = &system.topology.chains[0]
+            .residues
+            .iter()
+            .find(|r| r.res_id == 40)
+            .unwrap()
+            .name;
+        assert_eq!(name_40, "CYX");
+    }
+
+    #[test]
+    #[cfg(feature = "protonation")]
+    fn review_m6_non_finite_ph_leaves_the_topology_unchanged() {
+        // The disulfide step renames CYS 3 and CYS 40 to CYX before the protonation
+        // step. A NaN pH must be refused before any of that changes the structure.
+        let mut topology = crambin();
+        let before = format!("{topology:?}");
+        let config = SystemPrepConfig {
+            ph: f32::NAN,
+            ..Default::default()
+        };
+        assert!(run(&mut topology, config).is_err());
+        assert_eq!(format!("{topology:?}"), before);
     }
 }
