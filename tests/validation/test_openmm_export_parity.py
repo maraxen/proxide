@@ -149,6 +149,68 @@ def test_protein_export_torsions_with_impropers_match_openmm(ubiquitin):
     )
 
 
+def _openmm_reference_system(ubq):
+    from openmm import app
+
+    forcefield = app.ForceField(ubq["path"])
+    pdb = app.PDBFile(ubq["pdb"])
+    system = forcefield.createSystem(
+        pdb.topology,
+        nonbondedMethod=app.NoCutoff,
+        constraints=None,
+        rigidWater=False,
+        removeCMMotion=False,
+    )
+    return system, pdb.positions
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_torsions_with_injected_openmm_impropers_match_openmm(ubiquitin):
+    """Impropers are exact once given OpenMM's quads and parameters (the export is not at fault).
+
+    The improper terms are the OpenMM torsions whose atom quad is not a proper dihedral of
+    proxide's list. They are injected into the Protein, and the torsion total must match.
+    The parser's own improper list still differs (see the xfail above).
+    """
+    import openmm as mm
+    from openmm import unit as u
+
+    reference, positions = _openmm_reference_system(ubiquitin)
+    torsion = [f for f in reference.getForces() if isinstance(f, mm.PeriodicTorsionForce)][0]
+    protein = _parameterized_protein(ubiquitin)
+    proper = set()
+    for row in np.asarray(protein.proper_dihedrals):
+        quad = tuple(int(x) for x in row)
+        proper.add(min(quad, quad[::-1]))
+    improper_rows, improper_params = [], []
+    for i in range(torsion.getNumTorsions()):
+        a, b, c, d, per, phase, k = torsion.getTorsionParameters(i)
+        key = min((a, b, c, d), (d, c, b, a))
+        if key in proper:
+            continue
+        improper_rows.append([a, b, c, d])
+        improper_params.append(
+            [
+                per,
+                phase.value_in_unit(u.radian),
+                k.value_in_unit(u.kilojoule_per_mole) / 4.184,
+            ]
+        )
+    assert len(improper_rows) > 0, "the OpenMM reference has no improper terms to inject"
+    injected = dataclasses.replace(
+        protein,
+        impropers=np.asarray(improper_rows, dtype=np.int32),
+        improper_params=np.asarray(improper_params, dtype=np.float32),
+    )
+    omm = _energies_by_class(injected.to_openmm_system(), positions)
+    ref = _energies_by_class(reference, positions)
+    _assert_parity(
+        {"PeriodicTorsionForce": _torsion_total(omm)},
+        {"PeriodicTorsionForce": ref["PeriodicTorsionForce"]},
+        ["PeriodicTorsionForce"],
+    )
+
+
 @requires_optional("openmm", extra="openmm")
 def test_protein_export_without_parameters_raises():
     from proxide import CoordFormat, OutputSpec, parse_structure
@@ -532,6 +594,51 @@ def test_atomic_export_cmap_raises():
     constants = dataclasses.replace(system.constants, cmap_grid=jnp.zeros((24, 24)))
     with pytest.raises(ValueError, match="CMAP"):
         dataclasses.replace(system, topology=topology, constants=constants).to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_nan_parameter_raises():
+    """A NaN charge is an unknown; the export raises rather than writing it."""
+    system = _ring_system(4)
+    charges = np.asarray(system.constants.charges).copy()
+    charges[1] = np.nan
+    constants = dataclasses.replace(system.constants, charges=jnp.asarray(charges))
+    with pytest.raises(ValueError, match="non-finite"):
+        dataclasses.replace(system, constants=constants).to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_padding_atom_mask_raises():
+    """An atom_mask with a padding atom is refused: the export needs every atom valid."""
+    system = _ring_system(4)
+    mask = jnp.asarray([1.0, 1.0, 1.0, 0.0])
+    with pytest.raises(ValueError, match="padding"):
+        dataclasses.replace(system, atom_mask=mask).to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_atomic_export_non_integer_periodicity_raises():
+    """A torsion periodicity must be a positive integer; 1.5 is refused."""
+    system = _ring_system(4)
+    constants = dataclasses.replace(
+        system.constants,
+        dihedral_params=jnp.asarray(np.tile([1.5, 0.0, 1.0], (len(system.topology.proper_dihedrals), 1))),
+    )
+    with pytest.raises(ValueError, match="positive integer"):
+        dataclasses.replace(system, constants=constants).to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_duplicate_14_row_with_other_values_raises(ubiquitin):
+    """Two pairs_14 rows for one pair must agree; a conflicting duplicate is refused."""
+    protein = _parameterized_protein(ubiquitin)
+    pairs = np.asarray(protein.pairs_14)
+    params = np.asarray(protein.exception_14_params).copy()
+    pairs = np.vstack([pairs, pairs[:1]])
+    params = np.vstack([params, params[:1] * np.array([1.0, 1.0, 2.0])])  # different epsilon
+    flagged = dataclasses.replace(protein, pairs_14=pairs, exception_14_params=params)
+    with pytest.raises(ValueError, match="two different parameter rows"):
+        flagged.to_openmm_system()
 
 
 @requires_optional("openmm", extra="openmm")
