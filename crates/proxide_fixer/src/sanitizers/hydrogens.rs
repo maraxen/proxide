@@ -1,7 +1,9 @@
+use super::{chain_ends, has_backbone, AtomId};
 use crate::models::{Atom, Residue, Topology};
 use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::ForceField;
 use proxide_geometry::geometry::nerf::Nerf;
+use proxide_physics::physics::md_params::terminal_template_name;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -23,6 +25,10 @@ pub struct HydrogenReport {
     pub per_residue: Vec<(String, i32, usize)>,
     /// Residue names that had no template in the force field
     pub missing_template: Vec<String>,
+    /// The hydrogens added. Their coordinates are approximate.
+    pub added: Vec<AtomId>,
+    /// Template hydrogens that could not be placed
+    pub unplaced: Vec<AtomId>,
 }
 
 /// HydrogenSanitizer places missing hydrogen atoms using force field templates.
@@ -49,79 +55,80 @@ impl<'a> HydrogenSanitizer<'a> {
         let mut per_residue = Vec::new();
         let mut missing_template = Vec::new();
 
+        let mut added = Vec::new();
+        let mut unplaced = Vec::new();
+
         // Iterate over all residues
         for chain in &mut self.topology.chains {
-            for residue in &mut chain.residues {
-                // Try to get the template from force field
-                match self.ff.get_residue(&residue.name) {
-                    Some(template) => {
-                        // Find hydrogen atoms in template
-                        let template_h_names: std::collections::HashSet<String> = template
-                            .atoms
-                            .iter()
-                            .filter(|a| a.name.starts_with('H'))
-                            .map(|a| a.name.clone())
-                            .collect();
+            let ends = chain_ends(&chain.residues);
+            for (res_idx, residue) in chain.residues.iter_mut().enumerate() {
+                // Same template choice as the parameterizer: the terminal
+                // variant at the ends of a chain's protein residues.
+                let template_name = match ends {
+                    Some((first, last)) if has_backbone(residue) => terminal_template_name(
+                        &residue.name,
+                        res_idx == first,
+                        res_idx == last,
+                        self.ff,
+                    ),
+                    _ => residue.name.clone(),
+                };
+                let Some(template) = self.ff.get_residue(&template_name) else {
+                    missing_template.push(residue.name.clone());
+                    continue;
+                };
 
-                        // Find hydrogen atoms already present in residue
-                        let present_h_names: std::collections::HashSet<String> = residue
-                            .atoms
-                            .iter()
-                            .filter(|a| is_hydrogen(&a.element))
-                            .map(|a| a.name.clone())
-                            .collect();
+                let present: std::collections::HashSet<&str> =
+                    residue.atoms.iter().map(|a| a.name.as_str()).collect();
+                // An H1 stands in for the H of a template without H1.
+                let h1_covers_h =
+                    present.contains("H1") && !template.atoms.iter().any(|a| a.name == "H1");
 
-                        // Compute missing hydrogens
-                        let missing_h_names: Vec<String> = template_h_names
-                            .difference(&present_h_names)
-                            .cloned()
-                            .collect();
+                // Missing H grouped by parent so multiple H on one parent (e.g.
+                // methyl CB) get distinct torsions and do not collapse. Template
+                // order keeps the result the same from run to run.
+                let mut groups: std::collections::BTreeMap<String, Vec<String>> =
+                    std::collections::BTreeMap::new();
+                let mut orphans = Vec::new();
+                for h_name in template.atoms.iter().map(|a| &a.name) {
+                    if !h_name.starts_with('H')
+                        || present.contains(h_name.as_str())
+                        || (h_name == "H" && h1_covers_h)
+                    {
+                        continue;
+                    }
+                    match Self::find_parent_atom(h_name, template) {
+                        Some(parent) => groups.entry(parent).or_default().push(h_name.clone()),
+                        None => orphans.push(h_name.clone()),
+                    }
+                }
+                unplaced.extend(orphans.iter().map(|h| AtomId::new(&chain.id, residue, h)));
 
-                        if !missing_h_names.is_empty() {
-                            // Group missing H by parent so multiple H on one parent
-                            // (e.g. methyl CB) get distinct torsions and do not collapse.
-                            let mut groups: std::collections::BTreeMap<String, Vec<String>> =
-                                std::collections::BTreeMap::new();
-                            for h_name in &missing_h_names {
-                                if let Some(parent_name) = Self::find_parent_atom(h_name, template)
-                                {
-                                    groups.entry(parent_name).or_default().push(h_name.clone());
-                                }
+                let mut residue_placed = 0usize;
+                for (parent_name, h_list) in groups {
+                    let n = h_list.len();
+                    for (idx, h_name) in h_list.iter().enumerate() {
+                        let torsion = if n > 1 {
+                            (idx as f32) * (360.0 / n as f32)
+                        } else {
+                            0.0f32
+                        };
+                        let id = AtomId::new(&chain.id, residue, h_name);
+                        match Self::place_hydrogen_atom(residue, h_name, &parent_name, torsion) {
+                            Ok(()) => {
+                                residue_placed += 1;
+                                added.push(id);
                             }
-                            let mut residue_placed = 0usize;
-                            for (parent_name, h_list) in groups {
-                                let n = h_list.len();
-                                for (idx, h_name) in h_list.iter().enumerate() {
-                                    let torsion = if n > 1 {
-                                        (idx as f32) * (360.0 / n as f32)
-                                    } else {
-                                        0.0f32
-                                    };
-                                    if Self::place_hydrogen_atom(
-                                        residue,
-                                        h_name,
-                                        &parent_name,
-                                        torsion,
-                                    )
-                                    .is_ok()
-                                    {
-                                        residue_placed += 1;
-                                    }
-                                }
-                            }
-                            if residue_placed > 0 {
-                                placed_total += residue_placed;
-                                per_residue.push((
-                                    residue.name.clone(),
-                                    residue.res_id,
-                                    residue_placed,
-                                ));
+                            Err(e) => {
+                                log::warn!("{id:?} not placed: {e}");
+                                unplaced.push(id);
                             }
                         }
                     }
-                    None => {
-                        missing_template.push(residue.name.clone());
-                    }
+                }
+                if residue_placed > 0 {
+                    placed_total += residue_placed;
+                    per_residue.push((residue.name.clone(), residue.res_id, residue_placed));
                 }
             }
         }
@@ -130,6 +137,8 @@ impl<'a> HydrogenSanitizer<'a> {
             placed: placed_total,
             per_residue,
             missing_template,
+            added,
+            unplaced,
         })
     }
 
@@ -207,6 +216,11 @@ impl<'a> HydrogenSanitizer<'a> {
         ];
 
         let h_coords = Nerf::place_atom(&prev_atoms, bond_length, bond_angle, torsion);
+        if h_coords.iter().any(|c| !c.is_finite()) {
+            return Err(HydrogenError::PlacementFailed(format!(
+                "non-finite coordinates for {h_name}"
+            )));
+        }
 
         // Create new hydrogen atom
         let serial = residue.atoms.iter().map(|a| a.serial).max().unwrap_or(0) + 1;
@@ -321,6 +335,8 @@ mod tests {
             placed: 0,
             per_residue: vec![],
             missing_template: vec![],
+            added: vec![],
+            unplaced: vec![],
         };
         assert_eq!(report.placed, 0);
         assert!(report.per_residue.is_empty());
@@ -630,5 +646,95 @@ mod tests {
             .filter(|a| a.name == "H")
             .count();
         assert_eq!(h_count, 1, "Existing D-element H must not be duplicated");
+    }
+
+    fn heavy(name: &str, element: &str, coords: [f32; 3]) -> Atom {
+        Atom {
+            name: name.to_string(),
+            element: element.to_string(),
+            coords,
+            alt_loc: ' ',
+            serial: 1,
+            b_factor: 0.0,
+            occupancy: 1.0,
+            is_hetatm: false,
+        }
+    }
+
+    fn one_residue(atoms: Vec<Atom>) -> Topology {
+        Topology {
+            chains: vec![Chain {
+                id: "A".to_string(),
+                residues: vec![Residue {
+                    name: "ALA".to_string(),
+                    res_id: 1,
+                    insertion_code: ' ',
+                    atoms,
+                }],
+            }],
+        }
+    }
+
+    fn backbone() -> Vec<Atom> {
+        vec![
+            heavy("N", "N", [0.0, 0.0, 0.0]),
+            heavy("CA", "C", [1.5, 0.0, 0.0]),
+            heavy("C", "C", [2.0, 1.4, 0.0]),
+            heavy("O", "O", [1.2, 2.3, 0.0]),
+            heavy("CB", "C", [2.0, -0.8, -1.2]),
+        ]
+    }
+
+    #[test]
+    fn sp_fr6_no_h_beside_h1_to_h3() {
+        let mut ff = create_test_forcefield();
+        let mut n_term = ff.residue_templates[0].clone();
+        n_term.name = "NALA".to_string();
+        n_term.atoms.retain(|a| a.name != "H");
+        n_term.bonds.retain(|(_, b)| b != "H");
+        for name in ["H1", "H2", "H3"] {
+            n_term.atoms.push(ResidueAtom {
+                name: name.to_string(),
+                atom_type: "H".to_string(),
+                charge: None,
+            });
+            n_term.bonds.push(("N".to_string(), name.to_string()));
+        }
+        ff.residue_templates.push(n_term);
+        ff.build_indices();
+
+        let mut atoms = backbone();
+        for name in ["H1", "H2", "H3"] {
+            atoms.push(heavy(name, "H", [-0.5, 0.5, 0.5]));
+        }
+        let mut topology = one_residue(atoms);
+        let report = HydrogenSanitizer::new(&mut topology, &ff).run().unwrap();
+        assert!(report.added.iter().all(|a| a.atom != "H"));
+        assert!(report.added.iter().any(|a| a.atom == "HA"));
+    }
+
+    #[test]
+    fn sp_fr6_unplaced_hydrogen_is_recorded() {
+        let ff = create_test_forcefield();
+        // No CB, so HB1 to HB3 have no parent to sit on.
+        let mut atoms = backbone();
+        atoms.retain(|a| a.name != "CB");
+        let mut topology = one_residue(atoms);
+        let report = HydrogenSanitizer::new(&mut topology, &ff).run().unwrap();
+        let unplaced: Vec<&str> = report.unplaced.iter().map(|a| a.atom.as_str()).collect();
+        assert_eq!(unplaced, ["HB1", "HB2", "HB3"]);
+    }
+
+    #[test]
+    fn sp_fr6_placed_atoms_are_listed_as_approximate() {
+        let ff = create_test_forcefield();
+        let mut topology = one_residue(backbone());
+        let h = HydrogenSanitizer::new(&mut topology, &ff).run().unwrap();
+        assert_eq!(h.added.len(), h.placed);
+        let caps = crate::sanitizers::capping::CappingSanitizer::new(&mut topology)
+            .run()
+            .unwrap();
+        let caps: Vec<&str> = caps.iter().map(|a| a.atom.as_str()).collect();
+        assert_eq!(caps, ["H1", "H2", "H3", "OXT"]);
     }
 }
