@@ -1,5 +1,6 @@
 """Tests for force field loading and component access."""
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -394,3 +395,41 @@ def test_no_invented_lennard_jones_getters_raise() -> None:
         ff.get_lj_params("GLY", "CA")
     with pytest.raises(ValueError, match="GLY:CA is not in this force field"):
         ff.get_gbsa_params("GLY", "CA")
+
+
+# --- Sections the loader must refuse (sp236 review B1) --------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "tag"),
+    [
+        ("charmm/charmm36_protein", "LennardJonesForce"),
+        ("charmm/charmm36", "Include"),
+    ],
+)
+def test_unread_section_is_refused_before_conversion(
+    name: str, tag: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file with an unread section raises naming the file and the element.
+
+    The Rust parser stub returns nothing, so without the loader's own check the
+    call would fail later, in conversion, with a different error.
+    """
+    monkeypatch.setattr(backend, "load_forcefield_rust", lambda path: None)
+    with pytest.raises(ValueError, match=f"<{tag}> is not read") as info:
+        load_force_field(name)
+    assert f"{name}.xml" in str(info.value)
+
+
+@pytest.mark.parametrize("name", ["amber/GLYCAM_06j-1", "amber/phosaa10"])
+def test_unmatched_atom_message_is_bounded_and_states_omission(name: str) -> None:
+    """The error gives counts, the first ten atoms, and how many atoms it leaves out."""
+    with pytest.raises(ValueError, match="no Lennard-Jones entry by type or by class") as info:
+        load_force_field(name)
+    message = str(info.value)
+    assert len(message) < 2000
+    total = int(re.search(r"for (\d+) atoms", message).group(1))
+    omitted = int(re.search(r"(\d+) more atoms not listed", message).group(1))
+    assert message.count("(type ") == 10
+    assert omitted == total - 10
+

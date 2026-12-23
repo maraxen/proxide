@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -185,7 +186,7 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
 
   # Atoms with no Lennard-Jones entry by type or by class. They are collected
   # and raised after the loop, never filled with a default.
-  unmatched_lj: list[str] = []
+  unmatched_lj: list[tuple[str, str, str, str]] = []
 
   idx = 0
   # Sort templates for deterministic order
@@ -226,7 +227,7 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
         if "charge" not in atom and "charge" in nb:
           charge = nb["charge"]
       else:
-        unmatched_lj.append(f"{res_name}:{atom_name} (type {atom_type}, class {class_name})")
+        unmatched_lj.append((res_name, atom_name, atom_type, class_name))
         sigma = None
         epsilon = None
 
@@ -248,9 +249,15 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       idx += 1
 
   if unmatched_lj:
+    shown = unmatched_lj[:_UNMATCHED_LJ_SHOWN]
+    residues = {res for res, _, _, _ in unmatched_lj}
+    types = {typ for _, _, typ, _ in unmatched_lj}
+    listed = ", ".join(f"{res}:{name} (type {typ}, class {cls})" for res, name, typ, cls in shown)
     raise ValueError(
       f"{source_file}: no Lennard-Jones entry by type or by class for "
-      f"{len(unmatched_lj)} atoms: " + "; ".join(unmatched_lj)
+      f"{len(unmatched_lj)} atoms in {len(residues)} residues ({len(types)} types). "
+      f"First {len(shown)}: {listed}. "
+      f"{len(unmatched_lj) - len(shown)} more atoms not listed."
     )
 
   atom_params = AtomTypeParams(
@@ -405,6 +412,21 @@ def resolve_force_field_path(name: str | os.PathLike[str]) -> Path:
   )
 
 
+# Sections the loader does not read. On main the Rust parser already refuses
+# them. The v0.3.0 parser does not refuse <LennardJonesForce>, and then the
+# NonbondedForce placeholders (sigma 1.0, epsilon 0.0) would load as values, so
+# this check runs in Python too. It is carried into 0.3.1, which is built from v0.3.0.
+_UNREAD_SECTIONS = ("LennardJonesForce", "Include")
+_UNMATCHED_LJ_SHOWN = 10
+
+
+def _refuse_unread_sections(path: Path) -> None:
+  root = ET.parse(path).getroot()
+  for tag in _UNREAD_SECTIONS:
+    if root.find(f".//{tag}") is not None:
+      raise ValueError(f"{path}: <{tag}> is not read, so parameters would be lost")
+
+
 def load_force_field(
   name_or_path: str | os.PathLike[str],
 ) -> FullForceField:
@@ -421,6 +443,7 @@ def load_force_field(
   """
   path = resolve_force_field_path(name_or_path)
   ff_data = rw.load_forcefield_rust(path)
+  _refuse_unread_sections(path)
   return _convert_rust_ff_to_full(ff_data, str(path))
 
 
