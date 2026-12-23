@@ -41,11 +41,13 @@ pub struct ICValidationReport {
 }
 
 impl ICValidationReport {
-    /// True if no atom has a Missing source.
+    /// True if at least one atom was checked and none has a Missing source.
+    /// An empty report checked nothing, so it is not covered.
     pub fn fully_covered(&self) -> bool {
-        self.entries
-            .iter()
-            .all(|e| e.length_source != ICSource::Missing && e.angle_source != ICSource::Missing)
+        !self.entries.is_empty()
+            && self.entries.iter().all(|e| {
+                e.length_source != ICSource::Missing && e.angle_source != ICSource::Missing
+            })
     }
 
     /// Count of atoms using EnghHuberFallback for at least one quantity (length or angle).
@@ -78,6 +80,9 @@ impl ICValidationReport {
 ///      - Else: source = Missing, log error
 ///   4. Return Err(RotlibError) if any Missing survives.
 ///
+/// It is also an error if `charmm_resname` is not a residue of the loaded CHARMM
+/// file, or if a side-chain atom of the template has no bond entry.
+///
 /// **Proline handling:** Skips PRO/CPR/TPR entirely, returning Ok with an empty report,
 /// leaving the ring geometry untouched (guard against #820 regression).
 pub fn validate_and_fill_ic(
@@ -92,12 +97,25 @@ pub fn validate_and_fill_ic(
         });
     }
 
+    if !ideals.has_residue(charmm_resname) {
+        return Err(RotlibError::InvalidFormat(format!(
+            "residue {charmm_resname} not found in the CHARMM force field"
+        )));
+    }
+
     let mut entries = Vec::new();
     let mut missing_atoms = Vec::new();
 
     for atom_idx in 3..template.num_atoms() {
         let Some(bond) = template.bonds[atom_idx] else {
-            continue;
+            // The carbonyl O is backbone; every other atom here is side chain.
+            if template.atom_names[atom_idx] == "O" {
+                continue;
+            }
+            return Err(RotlibError::InvalidFormat(format!(
+                "{} side-chain atom {} has no bond entry",
+                template.code, template.atom_names[atom_idx]
+            )));
         };
         let atom_name = template.atom_names[atom_idx].clone();
         let parent_idx = bond.parent_idx;
@@ -325,6 +343,34 @@ mod tests {
             (before_angle - 110.5).abs() < 0.5,
             "Before should be placeholder 110.5°"
         );
+    }
+
+    fn ideals() -> CharmmIdeals {
+        super::super::charmm_ic::load_charmm_ideals(&charmm_ffxml_path()).expect("load CHARMM36")
+    }
+
+    #[test]
+    fn sp_fr9_unknown_charmm_name_errors() {
+        let mut template = standard_residue_template("GLU").expect("GLU template");
+        let err = validate_and_fill_ic(&mut template, &ideals(), "UNK").unwrap_err();
+        assert!(err.to_string().contains("residue UNK not found"), "{err}");
+    }
+
+    #[test]
+    fn sp_fr9_side_chain_atom_without_bond_errors() {
+        let mut template = standard_residue_template("GLU").expect("GLU template");
+        let cg = template.atom_index("CG").expect("CG");
+        template.bonds[cg] = None;
+        let err = validate_and_fill_ic(&mut template, &ideals(), "GLU").unwrap_err();
+        assert!(err.to_string().contains("CG has no bond entry"), "{err}");
+    }
+
+    #[test]
+    fn sp_fr9_empty_report_is_not_covered() {
+        let report = ICValidationReport {
+            entries: Vec::new(),
+        };
+        assert!(!report.fully_covered());
     }
 
     #[test]
