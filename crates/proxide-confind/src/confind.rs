@@ -6,7 +6,7 @@
 //! - Zheng, W., & Grigoryan, G. (2017). "Sequence statistics of tertiary structural motifs
 //!   reflect protein stability." *PLoS ONE*, 12(5), e0178272.
 
-use crate::cache::{build_backbone_grid_with, cache_residue, ResidueCache};
+use crate::cache::{build_backbone_grid_with, cache_residue, ResidueCache, ResidueState};
 use crate::config::{ConFindConfig, ConfigError, ResidueScope};
 use crate::contact_list::ContactList;
 use crate::coords::{ProteinBackbone, ResidueIndex};
@@ -409,9 +409,10 @@ impl ConFind {
 
     /// Crowdedness `C(i)` per `config.crowdedness_mode` (spec §2.4): the pruned fraction of
     /// prior mass (`ProbabilityWeighted`) or of rotamer count (`PrunedCountFraction`).
-    /// Independent of the analysis scope and of the freedom options.
+    /// Independent of the analysis scope and of the freedom options. A native glycine gives
+    /// 0; inconsistent rotamer data is an error (see [`ResidueCache::crowdedness`]).
     pub fn crowdedness(&self, ri: ResidueIndex) -> Result<f64, ConFindError> {
-        Ok(self.cached(ri)?.crowdedness(self.config.crowdedness_mode))
+        self.cached(ri)?.crowdedness(self.config.crowdedness_mode)
     }
 
     /// Freedom `F(i)` per `config.freedom_mode` (spec §2.5), with collision mass accumulated
@@ -419,7 +420,7 @@ impl ConFind {
     ///
     /// Computed on demand; does not require a preceding [`contacts`](Self::contacts) call.
     /// Returns [`ConFindError::OutOfScope`] if `ri` is not in the scope. Errors while
-    /// caching `ri` or any neighbour propagate.
+    /// caching `ri` or any neighbour propagate. A native glycine gives 0.
     pub fn freedom(&self, ri: ResidueIndex) -> Result<f64, ConFindError> {
         if !self.in_scope(ri) {
             return Err(ConFindError::OutOfScope(ri));
@@ -436,6 +437,12 @@ impl ConFind {
             }
         }
 
+        // After the neighbour loop, so that a neighbour's library error still propagates.
+        if cache_i.state == ResidueState::NativeGlycine {
+            self.freedom_cache.insert(ri, 0.0);
+            return Ok(0.0);
+        }
+
         let masses = collision_masses(&cache_i, &neighbour_caches, self.config.cutoffs.d_cont);
         let contested: Vec<f64> = masses.into_iter().filter(|&m| m > 0.0).collect();
         let cut = &self.config.cutoffs;
@@ -446,7 +453,7 @@ impl ConFind {
             cache_i.n_library,
             cut.tau_lo,
             cut.tau_hi,
-        );
+        )?;
         self.freedom_cache.insert(ri, value);
         Ok(value)
     }

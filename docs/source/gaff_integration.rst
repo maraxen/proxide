@@ -48,7 +48,7 @@ You can also parameterize a structure using an OpenMM-style XML force field file
 
     spec = rust.OutputSpec()
     spec.parameterize_md = True
-    spec.force_field = "amber14-all.xml"  # Path to XML file
+    spec.force_field = "amber14/protein.ff14SB.xml"  # Path to XML file
     spec.add_hydrogens = True  # Often required for parameterization
 
     protein = rust.parse_structure("1crn.pdb", spec=spec)
