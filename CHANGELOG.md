@@ -13,16 +13,18 @@ they exist only in source builds that opt in.
 
 ### Added
 - `project_to_mpnn_batch` accepts `modified_residue_typing` (`"parent_residue"`, the default, or `"unknown"`). It previously always typed MSE as MET, even for callers who asked `parse_structure` for `"unknown"`.
+- Rust: `parse_bonded_geometry_only_xml` and `BondedGeometry` read bonded geometry, including from CHARMM files: residue names, atom classes and harmonic bonds and angles. Charges and nonbonded parameters are not accessible. `proxide-rotlib` uses it.
 
 ### Fixed
 - The `oxidize.pyi` stubs for `parse_pdb` and `parse_mmcif` declare `altloc="all"`, the default the extension has. Runtime behaviour is unchanged.
 
 ### Changed (behaviour)
 - `proxide-confind` reports an error instead of a number when rotamer data is missing or inconsistent. An amino acid with no rotamer in a residue's backbone bin, a negative or non-finite rotamer weight, and inconsistent counts or masses are errors; `confind` then exits non-zero and writes no output file. `evaluate_candidates`, `ResidueCache::crowdedness` and `compute_freedom` now return `Result`, and `ResidueCache` has a new `state` field. Native glycine still reports crowdedness 0 and freedom 0.
-- The force-field XML parser (`load_forcefield`, `load_force_field`, `parse_forcefield_xml`, `OutputSpec.force_field`) now raises for files with `<Include>` and for documents where nothing was parsed, instead of returning success. Other unsupported sections are still ignored without an error. In particular, the CHARMM `LennardJonesForce` section is not read, so CHARMM36 files load with zero Lennard-Jones epsilon for every atom type. Urey-Bradley and NBFIX terms are not read either.
+- The force-field XML parser (`load_forcefield`, `load_force_field`, `parse_forcefield_xml`, `OutputSpec.force_field`) now raises for files with `<Include>` and for documents where nothing was parsed, instead of returning success. Other unsupported sections are still ignored without an error. Urey-Bradley terms are not read.
   - A file with `<Include>` raises an error naming the included files. Includes are not resolved. Shipped files affected: `charmm/charmm36.xml`, `water/opc_standard.xml`, `openmm_bundled/amber14-all.xml` and `openmm_bundled/amber19-all.xml`.
   - A document that yields no supported parameters or templates raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
-- Rust: `ParseError` has two new variants, `UnsupportedInclude` and `EmptyForceField`.
+- A force-field file with a `<LennardJonesForce>` block now raises. proxide does not read that block, so these files loaded with zero Lennard-Jones epsilon on every atom. 24 shipped files are affected: the CHARMM36 protein, full and water/ion files and `charmm_polar_2019.xml` and `charmm_polar_2023.xml`.
+- Rust: `ParseError` has three new variants, `UnsupportedInclude`, `EmptyForceField` and `UnsupportedLennardJonesForce`.
 
 ## [0.3.0] - 2026-11-24
 
