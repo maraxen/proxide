@@ -1591,9 +1591,9 @@ mod tests {
                 }],
             });
 
-        // Set up 4-atom linear topology: N-CA-C-N
+        // Set up 4-atom linear topology: N-CA-C-N2 (names are unique within a residue)
         let mut raw = RawAtomData::with_capacity(4);
-        for (i, name) in ["N", "CA", "C", "N"].iter().enumerate() {
+        for (i, name) in ["N", "CA", "C", "N2"].iter().enumerate() {
             raw.add_atom(AtomRecord {
                 serial: (i + 1) as i32,
                 atom_name: name.to_string(),
@@ -1603,7 +1603,7 @@ mod tests {
                 x: i as f32,
                 y: 0.0,
                 z: 0.0,
-                element: (if *name == "N" { "N" } else { "C" }).to_string(),
+                element: (if name.starts_with('N') { "N" } else { "C" }).to_string(),
                 ..AtomRecord::default()
             });
         }

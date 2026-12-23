@@ -1174,6 +1174,7 @@ mod tests {
 
     // --- feature off ---
 
+    #[cfg(not(all(feature = "disulfide", feature = "protonation", feature = "capping")))]
     fn assert_feature_off(config: SystemPrepConfig, feature: &str) {
         let mut topology = build_test_topology();
         match run(&mut topology, config) {
