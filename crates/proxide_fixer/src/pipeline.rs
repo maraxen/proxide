@@ -37,6 +37,52 @@ fn heavy_atoms(topology: &Topology) -> Vec<Vec<(String, [f32; 3])>> {
         .collect()
 }
 
+/// Remove the hydrogens of every residue whose heavy atoms differ from `before`,
+/// and list its changed and new heavy atoms as approximate. Amide hydrogens stay,
+/// except on a proline, which has none. The hydrogen step places them again.
+/// Returns true if any residue changed.
+fn strip_hydrogens_of_changed(
+    topology: &mut Topology,
+    before: &[Vec<(String, [f32; 3])>],
+    report: &mut SystemPrepReport,
+) -> bool {
+    let after = heavy_atoms(topology);
+    let mut any_changed = false;
+    let mut changed = before.iter().zip(&after);
+    for chain in &mut topology.chains {
+        for residue in &mut chain.residues {
+            let Some((old, new)) = changed.next() else {
+                continue;
+            };
+            if old == new {
+                continue;
+            }
+            any_changed = true;
+            for atom in new.iter().filter(|a| !old.contains(a)) {
+                let id = AtomId::new(&chain.id, residue, &atom.0);
+                if !report.approximate_atoms.contains(&id) {
+                    report.approximate_atoms.push(id);
+                }
+            }
+            let keep_amide = residue.name != "PRO";
+            let removed: Vec<AtomId> = residue
+                .atoms
+                .iter()
+                .filter(|a| {
+                    is_hydrogen(&a.element)
+                        && !(keep_amide && AMIDE_HYDROGENS.contains(&a.name.as_str()))
+                })
+                .map(|a| AtomId::new(&chain.id, residue, &a.name))
+                .collect();
+            residue
+                .atoms
+                .retain(|a| !removed.iter().any(|id| id.atom == a.name));
+            report.approximate_atoms.retain(|id| !removed.contains(id));
+        }
+    }
+    any_changed
+}
+
 /// Residue names of the terminal caps, which input may not carry yet.
 const CAP_RESIDUE_NAMES: [&str; 4] = ["ACE", "NME", "NHE", "NH2"];
 
@@ -488,9 +534,12 @@ impl<'a> SystemPrep<'a> {
             return Ok(());
         }
         let lib = self.lib.ok_or(SystemPrepError::MutationsNeedLibrary)?;
+        let before = heavy_atoms(self.topology);
         let mutation_report = crate::mutate::Mutator::new(self.topology, lib)
             .apply(&self.config.mutations)
             .map_err(SystemPrepError::Mutation)?;
+        // The rebuilt residues and their neighbours no longer fit their hydrogens.
+        strip_hydrogens_of_changed(self.topology, &before, report);
 
         // A failed rebuild only warns, so check the side chains are there.
         for request in &self.config.mutations {
@@ -548,38 +597,7 @@ impl<'a> SystemPrep<'a> {
         );
         self.check_side_chains(lib)?;
 
-        let after = heavy_atoms(self.topology);
-        let mut changed = before.iter().zip(&after);
-        let mut any_changed = false;
-        for chain in &mut self.topology.chains {
-            for residue in &mut chain.residues {
-                let Some((old, new)) = changed.next() else {
-                    continue;
-                };
-                if old == new {
-                    continue;
-                }
-                any_changed = true;
-                for atom in new.iter().filter(|a| !old.contains(a)) {
-                    let id = AtomId::new(&chain.id, residue, &atom.0);
-                    if !report.approximate_atoms.contains(&id) {
-                        report.approximate_atoms.push(id);
-                    }
-                }
-                let removed: Vec<AtomId> = residue
-                    .atoms
-                    .iter()
-                    .filter(|a| {
-                        is_hydrogen(&a.element) && !AMIDE_HYDROGENS.contains(&a.name.as_str())
-                    })
-                    .map(|a| AtomId::new(&chain.id, residue, &a.name))
-                    .collect();
-                residue
-                    .atoms
-                    .retain(|a| !removed.iter().any(|id| id.atom == a.name));
-                report.approximate_atoms.retain(|id| !removed.contains(id));
-            }
-        }
+        let any_changed = strip_hydrogens_of_changed(self.topology, &before, report);
         // A rebuilt SG can land within bonding distance of another cysteine's SG.
         // Step 1 renames such a pair to CYX; do the same here, before the
         // hydrogens are placed, so neither half gets an HG.
@@ -1644,6 +1662,224 @@ mod tests {
 
     /// 1CRN with residue 10 renamed and cut back to CB, repacked under the
     /// default config.
+    /// Crambin with residue `res_id` named `name`, then residue `target` mutated
+    /// to ALA with its neighbourhood repacked. `res_id` is next to `target`, so
+    /// it is in the repacked shell.
+    fn mutated_with_neighbour(res_id: i32, name: &str, target: i32) -> PreparedSystem {
+        let mut topology = crambin();
+        residue_mut(&mut topology, res_id).name = name.to_string();
+        let config = SystemPrepConfig {
+            repack_sidechains: true,
+            mutations: vec![mutation(target, "ALA")],
+            ..Default::default()
+        };
+        run_with(&mut topology, &ff14sb(), Some(&rotlib()), config)
+            .unwrap_or_else(|e| panic!("{name} at {res_id}: {e}"))
+    }
+
+    /// Heavy atoms of every residue, in topology order, with their coordinates.
+    fn heavy_atom_table(topology: &Topology) -> Vec<(i32, String, Vec<(String, [f32; 3])>)> {
+        topology.chains[0]
+            .residues
+            .iter()
+            .map(|r| {
+                let atoms = r
+                    .atoms
+                    .iter()
+                    .filter(|a| !is_hydrogen(&a.element))
+                    .map(|a| (a.name.clone(), a.coords))
+                    .collect();
+                (r.res_id, r.name.clone(), atoms)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sp236_mutation_variants_repack_as_the_standard_residue() {
+        // A neighbour named with a variant is repacked exactly as the same
+        // residue named with its standard name, and keeps its variant name.
+        let input = heavy_atom_table(&crambin());
+        for (variant, standard, res_id, target) in [
+            ("TYM", "TYR", 29, 28),
+            ("HIE", "HIS", 29, 28),
+            ("HIP", "HIS", 29, 28),
+            ("HID", "HIS", 29, 28),
+            ("CYM", "CYS", 3, 2),
+            ("CYH", "CYS", 3, 2),
+        ] {
+            let by_variant = mutated_with_neighbour(res_id, variant, target);
+            let by_standard = mutated_with_neighbour(res_id, standard, target);
+            let variant_table = heavy_atom_table(&by_variant.topology);
+            let standard_table = heavy_atom_table(&by_standard.topology);
+            let index = (res_id - 1) as usize;
+            // A bonded cysteine is renamed to CYX by the disulfide step in both runs,
+            // so for cysteines the test compares with the standard run's name.
+            if standard == "TYR" || standard == "HIS" {
+                assert_eq!(variant_table[index].1, variant, "{variant} keeps its name");
+            } else {
+                assert_eq!(
+                    variant_table[index].1, standard_table[index].1,
+                    "{variant} is named as {standard} is"
+                );
+            }
+            assert_eq!(
+                variant_table[index].2, standard_table[index].2,
+                "{variant} at {res_id} is repacked as {standard}"
+            );
+            if standard == "TYR" || standard == "HIS" {
+                assert_ne!(
+                    variant_table[index].2, input[index].2,
+                    "{variant} at {res_id} was not repacked, so the test proves nothing"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sp236_mutation_variants_keep_a_bonded_sg() {
+        // CYH 3 is bonded to CYS 40. The repack must not move its SG, whatever
+        // its name.
+        let mut topology = crambin();
+        residue_mut(&mut topology, 3).name = "CYH".to_string();
+        let before = coords_of(&topology, 3, "SG");
+        let lib = rotlib();
+        crate::repack::SidechainRepacker::new(&mut topology, &lib)
+            .repack_neighbourhood(&[("A".to_string(), 4, ' ')], 8.0)
+            .expect("repack with a CYH neighbour");
+        assert_eq!(coords_of(&topology, 3, "SG"), before);
+        assert_eq!(residue_mut(&mut topology, 3).name, "CYH");
+    }
+
+    /// The longest bond of `system`, in angstrom.
+    fn longest_bond(system: &PreparedSystem) -> f32 {
+        let coords: Vec<[f32; 3]> = system
+            .topology
+            .chains
+            .iter()
+            .flat_map(|c| &c.residues)
+            .flat_map(|r| r.atoms.iter().map(|a| a.coords))
+            .collect();
+        system
+            .bonds
+            .iter()
+            .map(|b| {
+                let (x, y) = (coords[b.atoms[0]], coords[b.atoms[1]]);
+                (0..3).map(|i| (x[i] - y[i]).powi(2)).sum::<f32>().sqrt()
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// Names of the hydrogens of residue `res_id`.
+    fn hydrogen_names(topology: &Topology, res_id: i32) -> Vec<String> {
+        topology.chains[0]
+            .residues
+            .iter()
+            .find(|r| r.res_id == res_id)
+            .expect("residue")
+            .atoms
+            .iter()
+            .filter(|a| is_hydrogen(&a.element))
+            .map(|a| a.name.clone())
+            .collect()
+    }
+
+    /// Crambin with its hydrogens placed, unmutated.
+    fn prepared_crambin() -> PreparedSystem {
+        run(&mut crambin(), SystemPrepConfig::default()).expect("crambin prepared")
+    }
+
+    fn repack_config(
+        mutations: Vec<crate::mutate::MutationRequest>,
+        place: bool,
+    ) -> SystemPrepConfig {
+        SystemPrepConfig {
+            repack_sidechains: true,
+            place_hydrogens: place,
+            mutations,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn sp236_mutation_hydrogens_are_placed_again() {
+        let prepared = prepared_crambin();
+        assert!(
+            prepared.is_complete(),
+            "control: the unmutated structure is complete"
+        );
+        assert!(
+            longest_bond(&prepared) <= 2.2,
+            "control bond {}",
+            longest_bond(&prepared)
+        );
+
+        let mut topology = prepared.topology.clone();
+        let config = repack_config(vec![mutation(10, "ALA")], true);
+        let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config).expect("mutated");
+        assert!(
+            system.is_complete(),
+            "mutated: {:?}",
+            system.incomplete_counts()
+        );
+        assert!(
+            longest_bond(&system) <= 2.2,
+            "mutated: longest bond {}",
+            longest_bond(&system)
+        );
+    }
+
+    #[test]
+    fn sp236_mutation_hydrogens_without_placement_are_incomplete() {
+        let mut topology = prepared_crambin().topology;
+        let config = repack_config(vec![mutation(10, "ALA")], false);
+        let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config).expect("mutated");
+        assert!(
+            !system.is_complete(),
+            "the missing hydrogens must be reported"
+        );
+        let side_chain_h: Vec<String> = hydrogen_names(&system.topology, 10)
+            .into_iter()
+            .filter(|n| n != "H")
+            .collect();
+        assert!(
+            side_chain_h.is_empty(),
+            "no old hydrogens kept: {side_chain_h:?}"
+        );
+    }
+
+    #[test]
+    fn sp236_mutation_hydrogens_neighbour_without_template_is_incomplete() {
+        // TYM has no template in ff14SB. Its hydrogens, which the mutation
+        // makes stale, are removed and not placed.
+        let mut topology = prepared_crambin().topology;
+        residue_mut(&mut topology, 29).name = "TYM".to_string();
+        let config = repack_config(vec![mutation(28, "ALA")], true);
+        let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config).expect("mutated");
+        let stale: Vec<String> = hydrogen_names(&system.topology, 29)
+            .into_iter()
+            .filter(|n| n != "H")
+            .collect();
+        assert!(stale.is_empty(), "old hydrogens kept on TYM 29: {stale:?}");
+        assert!(
+            !system.is_complete(),
+            "TYM 29 has no template, so the result is incomplete"
+        );
+    }
+
+    #[test]
+    fn sp236_mutation_hydrogens_proline_has_no_amide_hydrogen() {
+        let mut topology = prepared_crambin().topology;
+        let config = repack_config(vec![mutation(10, "PRO")], true);
+        let system = run_with(&mut topology, &ff14sb(), Some(&rotlib()), config)
+            .expect("mutated to proline");
+        assert!(
+            !hydrogen_names(&system.topology, 10)
+                .iter()
+                .any(|n| n == "H"),
+            "a proline has no amide hydrogen"
+        );
+    }
+
     fn repack_residue_10_as(name: &str) -> PreparedSystem {
         let mut topology = crambin();
         let residue = residue_mut(&mut topology, 10);
