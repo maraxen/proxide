@@ -1004,6 +1004,54 @@ mod tests {
         }
     }
 
+    /// The residue numbers of the chain ends the system lists as untreated.
+    fn listed_ends(system: &PreparedSystem) -> Vec<i32> {
+        system
+            .missing_terminal_templates
+            .iter()
+            .map(|r| r.res_id)
+            .collect()
+    }
+
+    #[test]
+    fn sp_fr3_single_residue_chain_lists_its_uncovered_c_terminus() {
+        let ff = ff14sb();
+        let mut topology = Topology {
+            chains: vec![chain("A", vec![residue(&ff, "NALA", 1, 0.0)])],
+        };
+        let config = SystemPrepConfig {
+            patch_termini: false,
+            ..Default::default()
+        };
+        // NALA covers the N terminus only; nothing treats the C terminus.
+        let system = run(&mut topology, config).unwrap();
+        assert_eq!(listed_ends(&system), [1]);
+        assert!(!system.is_complete());
+    }
+
+    #[test]
+    fn sp_fr3_unpatched_ends_without_terminal_templates_are_listed() {
+        let ff = ff14sb();
+        let mut topology = Topology {
+            chains: vec![chain(
+                "A",
+                vec![
+                    residue(&ff, "ALA", 1, 0.0),
+                    residue(&ff, "ALA", 2, 3.8),
+                    residue(&ff, "ALA", 3, 7.6),
+                ],
+            )],
+        };
+        let mut config = SystemPrepConfig {
+            patch_termini: false,
+            ..Default::default()
+        };
+        config.param_options.auto_terminal_caps = false;
+        let system = run(&mut topology, config).unwrap();
+        assert_eq!(listed_ends(&system), [1, 3]);
+        assert!(!system.is_complete());
+    }
+
     // --- FR-7 ---
 
     fn mutation(res_id: i32, target: &str) -> crate::mutate::MutationRequest {

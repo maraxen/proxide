@@ -158,8 +158,9 @@ pub struct MDParameters {
     /// `(residue index, template atom name)` for every template atom that the
     /// residue lacks.
     pub missing_template_atoms: Vec<(usize, String)>,
-    /// Indices of chain-terminal residues whose terminal template is absent
-    /// from the force field, so the internal one was looked up instead.
+    /// Indices of chain-terminal residues with a chain end that no terminal
+    /// template covers: the force field has none, terminal templates are off,
+    /// or the residue is both ends of its chain and gets only one variant.
     pub missing_terminal_templates: Vec<usize>,
 }
 
@@ -307,20 +308,22 @@ pub fn parameterize_structure(
     // Process each residue
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
         // Determine template name (with terminal caps if enabled)
+        let chain_id = &res_info.chain_id;
+        let is_n_term = res_idx == 0 || processed.residue_info[res_idx - 1].chain_id != *chain_id;
+        let is_c_term = res_idx + 1 == processed.num_residues
+            || processed.residue_info[res_idx + 1].chain_id != *chain_id;
         let template_name = if options.auto_terminal_caps {
-            let chain_id = &res_info.chain_id;
-            let is_n_term =
-                res_idx == 0 || processed.residue_info[res_idx - 1].chain_id != *chain_id;
-            let is_c_term = res_idx + 1 == processed.num_residues
-                || processed.residue_info[res_idx + 1].chain_id != *chain_id;
-            let name = terminal_template_name(&res_info.res_name, is_n_term, is_c_term, ff);
-            if (is_n_term || is_c_term) && name == res_info.res_name {
-                missing_terminal_templates.push(res_idx);
-            }
-            name
+            terminal_template_name(&res_info.res_name, is_n_term, is_c_term, ff)
         } else {
             res_info.res_name.clone()
         };
+        // One template covers one end, so a chain end is treated only if the
+        // chosen template is the variant for it. A single-residue chain has two
+        // ends, and with terminal templates off neither is covered.
+        let covers = |prefix: &str| template_name.strip_prefix(prefix) == Some(&res_info.res_name);
+        if (is_n_term && !covers("N")) || (is_c_term && !covers("C")) {
+            missing_terminal_templates.push(res_idx);
+        }
 
         // Look up template
         let template = match ff.get_residue(&template_name) {
@@ -1620,18 +1623,15 @@ mod tests {
             "C".to_string(),
             "N".to_string(),
         ];
-        let mut topology = proxide_core::forcefield::Topology::new(bonds, &elements);
-
-        // Dihedral N-CA-C-N
-        topology
-            .proper_dihedrals
-            .push(proxide_core::forcefield::Dihedral::new_proper(0, 1, 2, 3));
+        let topology = proxide_core::forcefield::Topology::new(bonds, &elements);
 
         let options = ParamOptions::default();
         let params = parameterize_structure(&structure, &topology, &ff, &options).unwrap();
 
-        assert!(!params.dihedral_params.is_empty());
-        assert!(!params.pairs_14.is_empty()); // Check 1-4 exception scaling logic
+        assert!(params.unparameterized_atoms.is_empty());
+        assert_eq!(params.dihedrals, vec![[0, 1, 2, 3]]);
+        assert_eq!(params.dihedral_params, vec![[3.0, 0.0, 1.5]]);
+        assert_eq!(params.pairs_14, vec![[0, 3]]); // Check 1-4 exception scaling logic
     }
 
     #[test]
