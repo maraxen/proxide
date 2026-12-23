@@ -132,7 +132,7 @@ fn is_water_residue(res_name: &str) -> bool {
 }
 
 /// Check if a residue is an ion (NA, CL, MG, ZN, CA, K).
-fn is_ion(r: &Residue) -> bool {
+pub(crate) fn is_ion(r: &Residue) -> bool {
     matches!(r.name.as_str(), "NA" | "CL" | "MG" | "ZN" | "CA" | "K")
 }
 

@@ -97,6 +97,8 @@ pub struct SystemPrepReport {
     pub mutation: Option<crate::mutate::MutationReport>,
     /// Solvation report (None if solvation was skipped).
     pub solvation: Option<crate::solvate::SolvationReport>,
+    /// Consecutive protein residues `(upstream, downstream)` with no C-N bond.
+    pub omitted_peptide_bonds: Vec<(crate::prepared::ResidueRef, crate::prepared::ResidueRef)>,
 }
 
 /// System preparation pipeline: threads sanitizers in dependency order.
