@@ -11,6 +11,7 @@ Superseded and archived docs: [HISTORY.md](HISTORY.md).
 - [260601_rotlib-fixture-expansion](handoffs/260601_rotlib-fixture-expansion.md) — Expand rotlib parity test fixtures: GLY/PRO coverage, real backbone diversity, distogram tests beyond small.pdb
 
 ## Plans
+- [261223_sprint-236-plan](plans/261223_sprint-236-plan.md) — Requirements, acceptance commands, assumptions, order and gates for the five tracks of sprint 236.
 - [260616_cargo-publish-new-crates](plans/260616_cargo-publish-new-crates.md)
 - [260602_rotlib-confind-actions](plans/260602_rotlib-confind-actions.md) — Implementation plan for post-NLM-synthesis code and doc actions in proxide-rotlib and proxide-confind
 - [260529_rotlib_impl_plan](plans/260529_rotlib_impl_plan.md)
