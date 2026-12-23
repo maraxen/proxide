@@ -586,6 +586,12 @@ def project_to_openmm_system(
       "OpenMM is required for MD parameterization. Install with: micromamba install openmm"
     ) from e
 
+  if system.topology.cmap_indices is not None or system.constants.cmap_grid is not None:
+    # AtomicSystem has no CMAP path: exporting without it would drop the term silently.
+    raise ValueError(
+      "AtomicSystem.to_openmm_system: CMAP terms are not exported from AtomicSystem; "
+      "use Protein.to_openmm_system, which carries the CMAP grids"
+    )
   coulomb14scale = spec.coulomb14scale if spec is not None else 1.0
   lj14scale = spec.lj14scale if spec is not None else 1.0
   return _build_openmm_system(

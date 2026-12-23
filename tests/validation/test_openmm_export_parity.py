@@ -525,6 +525,16 @@ def test_atomic_export_torsion_phase_is_radians():
 
 
 @requires_optional("openmm", extra="openmm")
+def test_atomic_export_cmap_raises():
+    """AtomicSystem with CMAP data is refused: exporting it without the CMAP force drops the term."""
+    system = _ring_system(4)
+    topology = dataclasses.replace(system.topology, cmap_indices=jnp.zeros((1, 5), dtype=jnp.int32))
+    constants = dataclasses.replace(system.constants, cmap_grid=jnp.zeros((24, 24)))
+    with pytest.raises(ValueError, match="CMAP"):
+        dataclasses.replace(system, topology=topology, constants=constants).to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
 def test_atomic_export_zero_bond_row_raises():
     """A zero bond row is how the parser marks a missing parameter; the export refuses it."""
     system = _ring_system(4)
