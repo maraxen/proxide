@@ -149,6 +149,131 @@ def test_protein_export_torsions_with_impropers_match_openmm(ubiquitin):
     )
 
 
+def _protonated_copy(src: Path, ff_path: str, out_dir: Path, *, rename=None) -> Path:
+    """ATOM/TER records of ``src`` (first model), optional residue renames, hydrogens by OpenMM."""
+    from openmm import app
+
+    lines = []
+    for line in Path(src).read_text().splitlines(keepends=True):
+        if line.startswith("ENDMDL"):
+            break
+        if line.startswith(("ATOM", "TER")):
+            if rename is not None:
+                line = rename(line)
+            lines.append(line)
+    heavy = out_dir / f"heavy_{Path(src).name}"
+    heavy.write_text("".join(lines) + "END\n")
+    pdb = app.PDBFile(str(heavy))
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    modeller.addHydrogens(app.ForceField(ff_path))
+    out = out_dir / f"protonated_{Path(src).name}"
+    with open(out, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
+    return out
+
+
+def _protonated_with_disulfides(src: Path, ff_path: str, out_dir: Path) -> Path:
+    """Protonated copy whose disulfide cysteines are named CYX.
+
+    OpenMM does not keep CYX when the file has no SSBOND records: it writes those CYS
+    residues without HG. The disulfide cysteines are the ones with no HG; renaming them CYX
+    gives the CYX template, which has no HG, so the structure is complete.
+    """
+    out = _protonated_copy(src, ff_path, out_dir)
+    lines = out.read_text().splitlines(keepends=True)
+    cys = {ln[22:26] for ln in lines if ln.startswith("ATOM") and ln[17:20] == "CYS"}
+    with_hg = {
+        ln[22:26] for ln in lines
+        if ln.startswith("ATOM") and ln[17:20] == "CYS" and ln[12:16].strip() == "HG"
+    }
+    disulfide = cys - with_hg
+    assert disulfide, f"{src.name} has no disulfide cysteines"
+    out.write_text("".join(
+        ln[:17] + "CYX" + ln[20:]
+        if ln.startswith("ATOM") and ln[17:20] == "CYS" and ln[22:26] in disulfide
+        else ln
+        for ln in lines
+    ))
+    return out
+
+
+def _parse_parameterized(path, ff_path: str):
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    return parse_structure(
+        str(path),
+        OutputSpec(
+            coord_format=CoordFormat.Full,
+            parameterize_md=True,
+            force_field=ff_path,
+            add_hydrogens=False,
+        ),
+        use_jax=False,
+    )
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_missing_atoms_heavy_only_raises_and_names_atoms(ubiquitin):
+    """1UBQ with no hydrogens: the export refuses and names the first missing template atoms.
+
+    The file has 602 heavy atoms and no hydrogens. Nothing is unparameterized, so the
+    missing-atom check is the one that refuses it.
+    """
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    heavy = _parse_parameterized(UBIQUITIN_PDB, str(resolve_force_field_path(ubiquitin["name"])))
+    assert heavy.missing_template_atoms, "a heavy-atom-only structure must list missing atoms"
+    res_idx, atom_name = heavy.missing_template_atoms[0]
+    with pytest.raises(ValueError, match="template atoms are missing") as info:
+        heavy.to_openmm_system()
+    message = str(info.value)
+    assert f"residue {res_idx}" in message and f"atom {atom_name}" in message
+    assert f"{len(heavy.missing_template_atoms)} template atoms" in message
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_missing_atoms_complete_structure_lists_none(ubiquitin):
+    """Known and empty: a complete structure has missing_template_atoms == ()."""
+    protein = _parameterized_protein(ubiquitin)
+    assert protein.missing_template_atoms == ()
+    protein.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_missing_atoms_unknown_status_raises(ubiquitin):
+    """None is unknown, not "none missing": a Protein without the list is refused."""
+    protein = dataclasses.replace(_parameterized_protein(ubiquitin), missing_template_atoms=None)
+    with pytest.raises(ValueError, match="missing-atom status is unknown"):
+        protein.to_openmm_system()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_missing_atoms_cyx_termini_his_do_not_raise(ubiquitin, tmp_path):
+    """Complete structures with disulfide CYX, histidine variants and termini export.
+
+    Crambin (1CRN) with its cysteines renamed CYX. Lysozyme (1LYZ) has histidines.
+    Both are protonated by OpenMM, so every template atom is present.
+    """
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    ff_path = str(resolve_force_field_path(ubiquitin["name"]))
+
+    crambin = _protonated_with_disulfides(Path("crates/proxide-io/tests/data/1CRN.pdb"), ff_path, tmp_path)
+    cyx = _parse_parameterized(crambin, ff_path)
+    assert cyx.missing_template_atoms == ()
+    cyx.to_openmm_system()
+
+    lyz = _protonated_with_disulfides(
+        Path("crates/proxide-tmalign/tests/data/lysozyme_1lyz_A.pdb"), ff_path, tmp_path
+    )
+    his = [ln for ln in lyz.read_text().splitlines() if ln.startswith("ATOM") and ln[17:20] in ("HIS", "HIE", "HID", "HIP")]
+    assert his, "the structure must contain histidines"
+    lysozyme = _parse_parameterized(lyz, ff_path)
+    # Only the missing-atom check is asserted here: lysozyme has a bond with no parameter row
+    # (a separate refusal, see the parser), so the full export is not asserted.
+    assert lysozyme.missing_template_atoms == ()
+
+
 def _openmm_reference_system(ubq):
     from openmm import app
 

@@ -138,19 +138,29 @@ def test_protein_openmm_masses_follow_its_elements_not_carbon(tmp_path):
 
     from proxide.physics.force_fields.loader import resolve_force_field_path
 
-    # Protein atoms only (ATOM records): a Protein with unparameterized atoms is refused
-    # (sprint 236 FR-23), and the 12 waters of the file have no ff14SB parameters.
-    atom_only = tmp_path / "5awl_protein.pdb"
-    atom_only.write_text("".join(
+    # Protein atoms only (ATOM records), hydrogens placed by OpenMM from the force field. A
+    # structure with missing template atoms is refused (sprint 236), and the 12 waters of
+    # the file have no ff14SB parameters, so the copy keeps the protein records only.
+    from openmm import app
+
+    ff_path = str(resolve_force_field_path("protein.ff14SB.xml"))
+    heavy = tmp_path / "5awl_protein.pdb"
+    heavy.write_text("".join(
         line for line in Path("tests/data/5awl.pdb").read_text().splitlines(keepends=True)
         if line.startswith(("ATOM", "TER", "END"))
     ))
+    pdb = app.PDBFile(str(heavy))
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    modeller.addHydrogens(app.ForceField(ff_path))
+    complete = tmp_path / "5awl_protonated.pdb"
+    with open(complete, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
     protein = parse_structure(
-        atom_only,
+        complete,
         OutputSpec(
             coord_format=CoordFormat.Full,
             parameterize_md=True,
-            force_field=str(resolve_force_field_path("protein.ff14SB.xml")),
+            force_field=ff_path,
             add_hydrogens=False,
         ),
     )
@@ -158,7 +168,8 @@ def test_protein_openmm_masses_follow_its_elements_not_carbon(tmp_path):
     masses = [omm.getParticleMass(i).value_in_unit(u.dalton) for i in range(omm.getNumParticles())]
     expected = [Element.getBySymbol(e.capitalize()).mass.value_in_unit(u.dalton) for e in protein.elements]
     assert masses == pytest.approx(expected)
-    assert {round(m, 3) for m in masses} == {12.011, 14.007, 15.999}  # C, N, O -- not all carbon
+    # C, N, O and H (from OpenMM's hydrogens) -- not all carbon
+    assert {12.011, 14.007, 15.999, 1.008} <= {round(m, 3) for m in masses}
 
     no_elements = AtomicSystem.from_arrays(coordinates=jnp.zeros((2, 3)), atom_mask=jnp.ones(2))
     with pytest.raises(ValueError, match="no element symbols"):
