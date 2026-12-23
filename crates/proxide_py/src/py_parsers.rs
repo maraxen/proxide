@@ -1709,8 +1709,12 @@ fn process_models(
 ///
 /// Returns a dict with keys: aatype, residue_index, chain_index, mask,
 /// rbf_features, neighbor_indices, physics_features (optional)
+///
+/// `modified_residue_typing` (`"parent_residue"` | `"unknown"`, default
+/// `"parent_residue"`) sets how MSE is typed in `aatype`, as the `OutputSpec` field of
+/// the same name does for `parse_structure`.
 #[pyfunction]
-#[pyo3(signature = (path, num_neighbors=30, noise_std=None, noise_seed=0, compute_physics=false, numbering="auth"))]
+#[pyo3(signature = (path, num_neighbors=30, noise_std=None, noise_seed=0, compute_physics=false, numbering="auth", modified_residue_typing="parent_residue"))] // gitleaks:allow (signature default, not a secret)
 pub fn project_to_mpnn_batch(
     py: Python,
     path: String,
@@ -1719,10 +1723,18 @@ pub fn project_to_mpnn_batch(
     noise_seed: u64,
     compute_physics: bool,
     numbering: &str,
+    modified_residue_typing: &str,
 ) -> PyResult<PyObject> {
     use numpy::PyArray1;
     use numpy::PyArrayMethods;
     let numbering = parse_numbering(numbering)?;
+    let classification = ResidueClassificationConfig {
+        modified_residue_typing: processing::ModifiedResidueTyping::from_name(
+            modified_residue_typing,
+        )
+        .map_err(pyo3::exceptions::PyValueError::new_err)?,
+        ..Default::default()
+    };
     // 1. Parse the structure
     let (raw_data_all, model_ids) = if path.ends_with(".cif") || path.ends_with(".mmcif") {
         formats::mmcif::parse_mmcif_file_with(&path, numbering).map_err(|e| {
@@ -1751,9 +1763,10 @@ pub fn project_to_mpnn_batch(
     let filtered = processing::filter_models(&raw_data_all, &model_ids, &[first_model]);
 
     // 3. Process structure
-    let mut structure = ProcessedStructure::from_raw(filtered).map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!("Structure processing failed: {}", e))
-    })?;
+    let mut structure = ProcessedStructure::from_raw_with_config(filtered, classification)
+        .map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("Structure processing failed: {}", e))
+        })?;
 
     // Normalize protonation states
     let default_ph = 7.0; // PDB default
