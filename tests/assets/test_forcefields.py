@@ -1,13 +1,17 @@
 """Tests for force field loading and component access."""
 
+from pathlib import Path
+
 import jax.numpy as jnp
 import pytest
 
+from proxide.io.parsing import backend
 from proxide.physics.force_fields import (
     FullForceField,
     list_available_force_fields,
     load_force_field,
 )
+from proxide.physics.force_fields import loader as loader_module
 from proxide.physics.force_fields.components import (
     AnglePotentialParams,
     AtomTypeParams,
@@ -149,3 +153,144 @@ class TestForceFieldLoading:
         assert "periodicity" in term
         assert "phase" in term
         assert "k" in term
+
+
+# --- Name resolution (sp236 FR-9 to FR-12) -------------------------------------
+#
+# These tests go through load_force_field with the Rust loader replaced by a
+# stub that records the path it was given, so they run on the old and the new
+# resolver alike and fail for the reason they name.
+
+ASSET_DIR = Path(loader_module.__file__).parent.parent.parent / "assets"
+LISTED_NAMES = list_available_force_fields()
+
+
+class _ResolvedPath(Exception):
+    """Raised by the stub loader to hand back the path load_force_field chose."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(str(path))
+        self.path = path
+
+
+def _stub_rust_loader(monkeypatch: pytest.MonkeyPatch) -> None:
+    def record(path: Path) -> None:
+        raise _ResolvedPath(Path(path))
+
+    monkeypatch.setattr(backend, "load_forcefield_rust", record)
+
+
+def _resolved_path(monkeypatch: pytest.MonkeyPatch, name: str) -> Path:
+    _stub_rust_loader(monkeypatch)
+    with pytest.raises(_ResolvedPath) as info:
+        load_force_field(name)
+    return info.value.path
+
+
+def _ambiguous_bare_names() -> dict[str, list[str]]:
+    """Bare names with several files under assets and no file in the assets root."""
+    by_stem: dict[str, list[str]] = {}
+    for xml_file in ASSET_DIR.rglob("*.xml"):
+        by_stem.setdefault(xml_file.stem, []).append(str(xml_file.relative_to(ASSET_DIR)))
+    return {
+        stem: sorted(files)
+        for stem, files in by_stem.items()
+        if len(files) > 1 and not (ASSET_DIR / f"{stem}.xml").is_file()
+    }
+
+
+@pytest.mark.parametrize("name", LISTED_NAMES)
+def test_listed_name_resolves_to_its_file(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every listed name loads the file it names, whatever the working directory."""
+    monkeypatch.chdir(tmp_path)
+    resolved = _resolved_path(monkeypatch, name)
+    assert resolved.resolve() == (ASSET_DIR / f"{name}.xml").resolve()
+
+
+def test_directory_mismatch_raises(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A name with a directory is looked up only under assets, never elsewhere."""
+    monkeypatch.chdir(tmp_path)
+    _stub_rust_loader(monkeypatch)
+    # openmm_bundled/amber14 names a directory (there is no amber14.xml file);
+    # amber/tip3p names openmm_bundled/tip3p.xml elsewhere; amber/no_such_file
+    # matches nothing.
+    for name in ("openmm_bundled/amber14", "amber/tip3p", "amber/no_such_file"):
+        with pytest.raises(ValueError, match="not found"):
+            load_force_field(name)
+
+
+def test_bare_name_ambiguous_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A bare name with several matches and no root file raises and lists them."""
+    monkeypatch.chdir(tmp_path)
+    _stub_rust_loader(monkeypatch)
+    ambiguous = _ambiguous_bare_names()
+    assert "tip3p" in ambiguous
+    assert "charmm36" in ambiguous
+    for stem, candidates in ambiguous.items():
+        with pytest.raises(ValueError, match="ambiguous") as info:
+            load_force_field(stem)
+        for candidate in candidates:
+            assert candidate in str(info.value)
+
+
+def test_bare_name_with_root_file_uses_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A bare name with a file in the assets root uses that file."""
+    monkeypatch.chdir(tmp_path)
+    assert _resolved_path(monkeypatch, "protein.ff14SB") == ASSET_DIR / "protein.ff14SB.xml"
+    assert _resolved_path(monkeypatch, "protein.ff14SB.xml") == ASSET_DIR / "protein.ff14SB.xml"
+
+
+def test_never_a_directory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A directory never resolves, neither in the working directory nor in assets."""
+    (tmp_path / "protein.ff14SB").mkdir()
+    monkeypatch.chdir(tmp_path)
+    resolved = _resolved_path(monkeypatch, "protein.ff14SB")
+    assert resolved.is_file()
+    assert resolved == ASSET_DIR / "protein.ff14SB.xml"
+
+    _stub_rust_loader(monkeypatch)
+    with pytest.raises(ValueError, match="not found"):
+        load_force_field("amber")  # a directory under assets, with no amber.xml
+
+
+def test_path_objects_are_accepted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A pathlib.Path resolves like the equivalent str, bare, with a folder, or absolute."""
+    monkeypatch.chdir(tmp_path)
+    assert _resolved_path(monkeypatch, Path("charmm36_cgenff.xml")) == (
+        ASSET_DIR / "charmm" / "charmm36_cgenff.xml"
+    )
+    assert _resolved_path(monkeypatch, Path("amber/phosaa10")) == ASSET_DIR / "amber" / "phosaa10.xml"
+    subfolder = tmp_path / "sub"
+    subfolder.mkdir()
+    (subfolder / "custom.xml").write_text("<ForceField/>")
+    assert _resolved_path(monkeypatch, subfolder / "custom.xml") == subfolder / "custom.xml"
+
+
+def test_ambiguity_hint_names_a_real_match(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The example in an ambiguity error is one of the files that matched."""
+    monkeypatch.chdir(tmp_path)
+    _stub_rust_loader(monkeypatch)
+    for stem, candidates in _ambiguous_bare_names().items():
+        with pytest.raises(ValueError, match="ambiguous") as info:
+            load_force_field(stem)
+        example = str(info.value).split("for example '", 1)[1].split("'", 1)[0]
+        assert f"{example}.xml" in candidates, (stem, example)
+
+
+def test_resolver_is_exported_from_package() -> None:
+    """resolve_force_field_path is public: exported from proxide.physics.force_fields."""
+    import proxide.physics.force_fields as force_fields_package
+
+    assert "resolve_force_field_path" in force_fields_package.__all__
+    assert force_fields_package.resolve_force_field_path is loader_module.resolve_force_field_path
+
+
+def test_existing_file_at_relative_path_is_used(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A file in the working directory is used as is (documented behaviour)."""
+    (tmp_path / "custom.xml").write_text("<ForceField/>")
+    monkeypatch.chdir(tmp_path)
+    assert _resolved_path(monkeypatch, "custom.xml") == Path("custom.xml")
