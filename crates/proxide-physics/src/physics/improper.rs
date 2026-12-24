@@ -45,7 +45,8 @@ pub struct ImproperAtom<'a> {
     /// the template's (ARG NH2 hydrogens, PHE and TYR ring atoms, LEU and VAL methyls,
     /// methylene hydrogens). Then the written order of some impropers differs and their
     /// energies and forces differ slightly. Files in template order match. Documented in the
-    /// CHANGELOG and the user docs; see `b1_template_index_is_taken_by_name` in the tests.
+    /// CHANGELOG and the user docs (`docs/source/improper_torsions.rst`); see
+    /// `test_arg_hydrogen_file_order_changes_proxide_impropers_through_the_cache`.
     pub template_index: Option<usize>,
 }
 

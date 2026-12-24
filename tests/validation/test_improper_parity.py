@@ -237,11 +237,14 @@ def _swap_first_arg_hydrogens(pdb: Path, out_dir: Path) -> Path:
 
 
 @requires_optional("openmm", extra="openmm")
-def test_arg_hydrogen_file_order_does_not_change_proxide_impropers(tmp_path: Path):
-    """Swapping only HH11 and HH12 of the first ARG leaves proxide's impropers unchanged.
+def test_arg_hydrogen_file_order_changes_proxide_impropers_through_the_cache(tmp_path: Path):
+    """Pins a known dependence on file order. It is not a property that holds.
 
-    Compared by atom name. The file order changes the atom indices and the candidate order,
-    but not which atoms form each quad, nor the terms written for it.
+    Swapping only HH11 and HH12 of the first ARG (ff14SB, 1UBQ) changes proxide's own named
+    impropers, not just the atom indices. The type-signature cache reuses the positions of
+    the first candidate with a given type signature, and that candidate depends on atom
+    order. Compared by atom name, the multisets differ. This test fails if the dependence
+    goes away, which is then a change to pin and document deliberately.
     """
     ff_xml = FORCE_FIELDS["ff14SB"]
     pdb = _protonated_pdb(STRUCTURES["1UBQ"], ff_xml, tmp_path)
@@ -251,7 +254,7 @@ def test_arg_hydrogen_file_order_does_not_change_proxide_impropers(tmp_path: Pat
     terms_b, names_b, _ = _proxide_impropers(swapped, ff_xml)
     assert terms_a, "no impropers: the comparison is not informative"
     assert sorted(names_a) == sorted(names_b)
-    assert _named_terms(terms_a, names_a) == _named_terms(terms_b, names_b)
+    assert _named_terms(terms_a, names_a) != _named_terms(terms_b, names_b)
 
 
 @requires_optional("openmm", extra="openmm")

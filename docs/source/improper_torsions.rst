@@ -34,5 +34,6 @@ their energies and forces. The difference is small: on yeast triosephosphate iso
 ``protein.ff14SB.xml``, exchanging the HH11 and HH12 lines of the first ARG changes the
 OpenMM energy by 0.034 kJ/mol. Files in template order match OpenMM.
 
-Proxide keeps the name-based index on purpose. Proxide's impropers do not change when only that
-pair of lines is exchanged. The result is still not independent of atom order in general.
+Proxide keeps the name-based index on purpose. Its result is still not independent of atom order:
+the type-signature cache also depends on it, so exchanging that pair of lines changes proxide's
+own named impropers for 1UBQ with ``protein.ff14SB.xml``.
