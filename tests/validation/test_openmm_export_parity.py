@@ -31,12 +31,6 @@ TERM_CLASSES = (
     "NonbondedForce",
     "CMAPTorsionForce",
 )
-# Reason recorded on the torsion-with-impropers xfail; see the report of sprint 236.
-IMPROPER_XFAIL = (
-    "A15 failed: proxide's improper list differs from OpenMM's (fewer terms, "
-    "different atom order), so torsions-with-impropers differ by about 27 kJ/mol "
-    "on 1UBQ. Fix the parser's improper list (Rust, out of scope for this change)."
-)
 
 
 def _energies_by_class(system, positions) -> dict[str, float]:
@@ -101,6 +95,7 @@ def ubiquitin(request, tmp_path_factory):
         "positions": pdb.positions,
         "atom_names": [a.name for a in pdb.topology.atoms()],
         "reference": _energies_by_class(reference, pdb.positions),
+        "reference_system": reference,
     }
 
 
@@ -136,17 +131,54 @@ def test_protein_export_bonds_angles_nonbonded_cmap_match_openmm(ubiquitin):
 
 
 @requires_optional("openmm", extra="openmm")
-@pytest.mark.xfail(strict=True, reason=IMPROPER_XFAIL)
 def test_protein_export_torsions_with_impropers_match_openmm(ubiquitin):
-    """Torsions with impropers, summed over proxide's proper and improper forces."""
+    """Proper and improper torsions match createSystem: energy and forces (FR-25, debt 4378).
+
+    The energy is summed over every PeriodicTorsionForce of the export, so the impropers
+    are included. Forces are compared atom by atom. The fixture gives both FFs.
+    """
     protein = _parameterized_protein(ubiquitin)
-    omm = _energies_by_class(protein.to_openmm_system(), ubiquitin["positions"])
-    ref = ubiquitin["reference"]
-    _assert_parity(
-        {"PeriodicTorsionForce": _torsion_total(omm)},
-        {"PeriodicTorsionForce": ref["PeriodicTorsionForce"]},
-        ["PeriodicTorsionForce"],
+    omm_e, omm_f = _torsion_energy_and_forces(protein.to_openmm_system(), ubiquitin["positions"])
+    ref_e, ref_f = _torsion_energy_and_forces(ubiquitin["reference_system"], ubiquitin["positions"])
+    assert abs(omm_e - ref_e) <= 0.01 + 1e-5 * abs(ref_e), (omm_e, ref_e)
+    assert np.max(np.abs(omm_f - ref_f)) <= 0.01, "torsion forces differ from OpenMM"
+
+@requires_optional("openmm", extra="openmm")
+def test_protein_export_empty_impropers_shapes_export_like_none(ubiquitin):
+    """No impropers: the parser gives (0, 4) and (0, 0, 3) arrays; the export accepts them.
+
+    The result must equal the export of a Protein whose impropers are None.
+    """
+    protein = _parameterized_protein(ubiquitin)
+    empty = dataclasses.replace(
+        protein,
+        impropers=np.zeros((0, 4), dtype=np.int32),
+        improper_params=np.zeros((0, 0, 3), dtype=np.float32),
     )
+    absent = dataclasses.replace(protein, impropers=None, improper_params=None)
+    e_empty, f_empty = _torsion_energy_and_forces(empty.to_openmm_system(), ubiquitin["positions"])
+    e_absent, f_absent = _torsion_energy_and_forces(absent.to_openmm_system(), ubiquitin["positions"])
+    assert e_empty == pytest.approx(e_absent, abs=1e-9)
+    assert np.array_equal(f_empty, f_absent)
+
+
+def _torsion_energy_and_forces(system, positions):
+    """Energy (kJ/mol) and forces (kJ/mol/nm) of all PeriodicTorsionForce terms together."""
+    import openmm as mm
+    from openmm import unit as u
+
+    for i, force in enumerate(system.getForces()):
+        force.setForceGroup(1 if isinstance(force, mm.PeriodicTorsionForce) else 0)
+    context = mm.Context(
+        system, mm.VerletIntegrator(0.001), mm.Platform.getPlatformByName("Reference")
+    )
+    context.setPositions(positions)
+    state = context.getState(getEnergy=True, getForces=True, groups={1})
+    energy = state.getPotentialEnergy().value_in_unit(u.kilojoule_per_mole)
+    forces = np.asarray(
+        state.getForces(asNumpy=True).value_in_unit(u.kilojoule_per_mole / u.nanometer)
+    )
+    return energy, forces
 
 
 def _protonated_copy(src: Path, ff_path: str, out_dir: Path, *, rename=None) -> Path:
@@ -295,7 +327,6 @@ def test_protein_export_torsions_with_injected_openmm_impropers_match_openmm(ubi
 
     The improper terms are the OpenMM torsions whose atom quad is not a proper dihedral of
     proxide's list. They are injected into the Protein, and the torsion total must match.
-    The parser's own improper list still differs (see the xfail above).
     """
     import openmm as mm
     from openmm import unit as u

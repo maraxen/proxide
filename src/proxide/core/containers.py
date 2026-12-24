@@ -363,8 +363,11 @@ class Protein:
     arguments are refused. ``constrained_bonds`` stay in ``bonds``: the system
     is unconstrained. Not exported: implicit solvent.
 
-    Known gap: the improper torsion term does not yet match OpenMM (sprint 236
-    A15); see tests/validation/test_openmm_export_parity.py.
+    Impropers match OpenMM's createSystem for the same file, energy and forces (FR-25, debt
+    4378). The atom-order difference in docs/source/improper_torsions.rst applies here too: for
+    files that list interchangeable atoms out of template order (ARG NH1/NH2 hydrogens, PHE and
+    TYR ring atoms, LEU and VAL methyls, methylene hydrogens), some impropers are written in
+    another order and their energies and forces can differ slightly.
 
     Args:
       coulomb14scale: Must be None; refused otherwise.
