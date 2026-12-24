@@ -240,7 +240,7 @@ impl<'a> LoopModeller<'a> {
 
 /// Write `topology` to a minimal fixed-column PDB file at `path`.
 ///
-/// Uses the same column layout as `ProtonationStateSanitizer::write_temp_pdb`.
+/// Uses the same column layout as `ProtonationStateSanitizer::temp_structure`.
 fn write_topology_to_pdb(topology: &Topology, path: &Path) -> Result<(), LoopModellingError> {
     let mut file = std::fs::File::create(path)?;
     writeln!(file, "REMARK  Temporary PDB for Modeller loop modelling")?;
