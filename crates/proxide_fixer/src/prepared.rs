@@ -151,6 +151,9 @@ pub struct IncompleteCounts {
     pub omitted_template_bonds: usize,
     pub unbonded_atoms: usize,
     pub unpaired_cyx: usize,
+    /// Titratable side chains PROPKA gave no pKa row for. See
+    /// [`crate::pipeline::SystemPrepReport::unassigned_titratable`].
+    pub unassigned_titratable: usize,
 }
 
 /// The sum of the charges that are known, and how many atoms have none.
@@ -218,6 +221,7 @@ impl PreparedSystem {
             omitted_template_bonds: self.omitted_template_bonds.len(),
             unbonded_atoms: self.unbonded_atoms.len(),
             unpaired_cyx: self.unpaired_cyx.len(),
+            unassigned_titratable: self.report.unassigned_titratable.len(),
         }
     }
 

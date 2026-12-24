@@ -227,7 +227,7 @@ pub(crate) fn base_residue_name(name: &str) -> &str {
         "ASH" => "ASP",
         "GLH" => "GLU",
         "LYN" => "LYS",
-        "CYM" | "CYX" => "CYS",
+        "CYM" | "CYX" | "CYH" => "CYS",
         "TYM" => "TYR",
         other => other,
     }
@@ -610,10 +610,14 @@ impl<'a> SidechainRepacker<'a> {
             if aa == "GLY" || aa == "ALA" {
                 continue;
             }
+            // Protonation and tautomer names use the library of the standard residue.
+            // The name itself is kept.
+            let lib_aa = base_residue_name(&aa);
 
-            // Moving a bonded SG would break the disulfide. Residues may still
-            // be named CYS here, because mutations run before the CYX rename.
-            if (aa == "CYS" || aa == "CYX") && has_sg_partner(self.topology, chain_idx, res_idx) {
+            // Moving a bonded SG would break the disulfide, whatever the name.
+            // Residues may still be named CYS here, because mutations run before
+            // the CYX rename.
+            if lib_aa == "CYS" && has_sg_partner(self.topology, chain_idx, res_idx) {
                 continue;
             }
 
@@ -657,7 +661,7 @@ impl<'a> SidechainRepacker<'a> {
             let c = c_atom.unwrap();
 
             // Get number of rotamers
-            let nr = match self.lib.num_rotamers(&aa, phi, psi, false) {
+            let nr = match self.lib.num_rotamers(lib_aa, phi, psi, false) {
                 Ok(n) => n,
                 Err(_) => {
                     warn!(
@@ -694,10 +698,13 @@ impl<'a> SidechainRepacker<'a> {
 
             for rot_idx in 0..nr {
                 // Get rotamer probability
-                if let Ok(prob) = self.lib.rotamer_probability(&aa, phi, psi, false, rot_idx) {
+                if let Ok(prob) = self
+                    .lib
+                    .rotamer_probability(lib_aa, phi, psi, false, rot_idx)
+                {
                     // Place the rotamer
                     if let Ok(placed_rot) = self.lib.place_rotamer(
-                        &aa,
+                        lib_aa,
                         phi,
                         psi,
                         rot_idx,
@@ -735,7 +742,7 @@ impl<'a> SidechainRepacker<'a> {
 
             // Place the best rotamer
             if let Ok(best_placed) = self.lib.place_rotamer(
-                &aa,
+                lib_aa,
                 phi,
                 psi,
                 best_rot,
