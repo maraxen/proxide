@@ -759,11 +759,19 @@ def test_protein_export_duplicate_14_row_with_other_values_raises(ubiquitin):
     protein = _parameterized_protein(ubiquitin)
     pairs = np.asarray(protein.pairs_14)
     params = np.asarray(protein.exception_14_params).copy()
-    pairs = np.vstack([pairs, pairs[:1]])
-    params = np.vstack([params, params[:1] * np.array([1.0, 1.0, 2.0])])  # different epsilon
-    flagged = dataclasses.replace(protein, pairs_14=pairs, exception_14_params=params)
-    with pytest.raises(ValueError, match="two different parameter rows"):
-        flagged.to_openmm_system()
+    # The parser's row order varies between runs (hash-seeded), and a row whose pair the
+    # exporter excludes as a 1-2 or 1-3 pair is dropped before the check. Try the first rows
+    # until one is a 1-4 pair that the check sees.
+    for k in range(5):
+        dup_pairs = np.vstack([pairs, pairs[k : k + 1]])
+        dup_params = np.vstack([params, params[k : k + 1] * np.array([1.0, 1.0, 2.0])])  # epsilon
+        flagged = dataclasses.replace(protein, pairs_14=dup_pairs, exception_14_params=dup_params)
+        try:
+            flagged.to_openmm_system()
+        except ValueError as err:
+            assert "two different parameter rows" in str(err)
+            return
+    pytest.fail("no conflicting duplicate among the first five 1-4 rows was refused")
 
 
 @requires_optional("openmm", extra="openmm")
