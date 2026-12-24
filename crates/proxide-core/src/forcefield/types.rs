@@ -104,19 +104,36 @@ pub struct ProperTorsionParam {
     pub terms: Vec<TorsionTerm>,
 }
 
+/// How the three outer atoms of an improper quad are ordered once a rule matches.
+///
+/// Mirrors the `ordering` attribute of OpenMM's `<PeriodicTorsionForce>`. Absent means
+/// [`ImproperOrdering::Default`]. Other OpenMM values (`charmm`, `smirnoff`) are not
+/// implemented and are rejected at parse time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImproperOrdering {
+    /// OpenMM `default`: element and mass rules pick the order of the two leading atoms.
+    #[default]
+    Default,
+    /// OpenMM `amber`: residue and template-atom indices pick the order.
+    Amber,
+}
+
 /// Improper torsion parameters (for planarity)
 #[derive(Debug, Clone)]
 pub struct ImproperTorsionParam {
-    /// Atom type/class 1
+    /// Atom type/class 1: the central atom. OpenMM's `_matchImproper` matches this slot
+    /// against the centre of each candidate quad.
     pub class1: String,
-    /// Atom type/class 2 (central atom)
+    /// Atom type/class 2 (first outer atom slot; `""` is a wildcard)
     pub class2: String,
-    /// Atom type/class 3
+    /// Atom type/class 3 (second outer atom slot)
     pub class3: String,
-    /// Atom type/class 4
+    /// Atom type/class 4 (third outer atom slot)
     pub class4: String,
     /// Torsion terms
     pub terms: Vec<TorsionTerm>,
+    /// Outer-atom ordering from the enclosing `<PeriodicTorsionForce>` element
+    pub ordering: ImproperOrdering,
 }
 
 /// Nonbonded (Lennard-Jones) parameters per atom type
