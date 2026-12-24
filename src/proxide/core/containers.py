@@ -54,18 +54,51 @@ def _missing_template_pairs(value: Any) -> tuple[tuple[int, str], ...] | None:
   return tuple((int(i), str(n)) for i, n in value)
 
 
-def _raise_missing_template_atoms(residue_names: Any, missing: tuple[tuple[int, str], ...]) -> None:
+def _describe_missing_residue(protein: Any, res_idx: int) -> str:
+  """Name a residue for the missing-atom message, from the fields the Protein holds.
+
+  Residue name and number are used where the layout keeps them. The Full layout keeps no
+  residue names, so there the position is given as a 0-based index. The chain is named
+  whenever the Protein records it.
+  """
+  chain_of = protein.chain_index
+  chain_ids = protein.chain_ids
+  chain = ""
+  if chain_of is not None and chain_ids is not None and res_idx < len(chain_of):
+    chain = f" chain {chain_ids[int(chain_of[res_idx])]}"
+  names = protein.residue_names
+  numbers = protein.residue_index
+  if names is None or res_idx >= len(names):
+    return f"residue at 0-based index {res_idx}{chain} (residue names are not kept in Full)"
+  number = f" {int(numbers[res_idx])}" if numbers is not None and res_idx < len(numbers) else ""
+  return f"{names[res_idx]}{number}{chain} (0-based index {res_idx})"
+
+
+def _raise_missing_template_atoms(protein: Any, missing: tuple[tuple[int, str], ...]) -> None:
   """Raise, naming the first few template atoms that the structure lacks, and the total."""
-  shown = []
-  for res_idx, atom_name in missing[:5]:
-    named = residue_names is not None and res_idx < len(residue_names)
-    res = f" ({residue_names[res_idx]})" if named else ""
-    shown.append(f"residue {res_idx}{res} atom {atom_name}")
+  shown = [
+    f"{_describe_missing_residue(protein, res_idx)} atom {atom_name}"
+    for res_idx, atom_name in missing[:5]
+  ]
+  by_residue: dict[int, list[str]] = {}
+  for res_idx, atom_name in missing:
+    by_residue.setdefault(res_idx, []).append(atom_name)
+  cys_hint = ""
+  names = protein.residue_names
+  if names is not None and any(
+    names[r] == "CYS" and atoms == ["HG"] for r, atoms in by_residue.items() if r < len(names)
+  ):
+    cys_hint = (
+      " A cysteine missing only HG is probably in a disulfide: if its SG is bonded to another SG,"
+      " name both cysteines CYX (a bonded SG carries no HG, so adding H with Modeller"
+      " will not help)."
+    )
   total = len(missing)
   raise ValueError(
     f"Protein.to_openmm_system: {total} template atoms are missing from the structure, "
     f"e.g. {'; '.join(shown)}. Hydrogens are missing if the file had none: add them with "
     "the force field (OpenMM's Modeller.addHydrogens) and parse with add_hydrogens=False."
+    + cys_hint
   )
 
 
@@ -408,7 +441,7 @@ class Protein:
         "parameterize_md=True to check for missing atoms"
       )
     if len(self.missing_template_atoms):
-      _raise_missing_template_atoms(self.residue_names, self.missing_template_atoms)
+      _raise_missing_template_atoms(self, self.missing_template_atoms)
     if self.urey_bradley_bonds is not None and np.size(self.urey_bradley_bonds):
       raise ValueError(
         "Protein.to_openmm_system: urey_bradley_bonds present; "

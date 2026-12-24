@@ -227,7 +227,7 @@ def test_protein_export_missing_atoms_heavy_only_raises_and_names_atoms(ubiquiti
     with pytest.raises(ValueError, match="template atoms are missing") as info:
         heavy.to_openmm_system()
     message = str(info.value)
-    assert f"residue {res_idx}" in message and f"atom {atom_name}" in message
+    assert f"0-based index {res_idx}" in message and f"atom {atom_name}" in message
     assert f"{len(heavy.missing_template_atoms)} template atoms" in message
 
 
@@ -1031,3 +1031,113 @@ def test_atomic_export_no_box_is_no_cutoff_or_cutoff_non_periodic():
     assert nb.getNonbondedMethod() == mm.NonbondedForce.CutoffNonPeriodic
     assert nb.getCutoffDistance().value_in_unit(u.nanometer) == pytest.approx(1.2)
 
+
+
+def _two_chain_proteins(tmp_path):
+    """Crambin in chains A and B, chain B with one HA removed (its residue 1).
+
+    Chain A is complete, so the missing list is exactly ((46, "HA"),): residue 46 is the
+    first residue of chain B. Returns the Full and the Atom37 parse of the same file.
+    """
+    from proxide import CoordFormat, OutputSpec, parse_structure
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    ff_path = str(resolve_force_field_path(FORCE_FIELDS[0]))
+    src = _protonated_with_disulfides(Path("crates/proxide-io/tests/data/1CRN.pdb"), ff_path, tmp_path)
+    atoms = [ln for ln in src.read_text().splitlines(keepends=True) if ln.startswith("ATOM")]
+    chain_a = [ln[:21] + "A" + ln[22:] for ln in atoms]
+    chain_b = [ln[:21] + "B" + ln[22:] for ln in atoms]
+    drop = next(i for i, ln in enumerate(chain_b) if ln[12:16].strip() == "HA" and ln[22:26].strip() == "1")
+    del chain_b[drop]
+    out = tmp_path / "two_chain_1crn.pdb"
+    out.write_text("".join(chain_a) + "TER\n" + "".join(chain_b) + "TER\nEND\n")
+    full = _parse_parameterized(out, ff_path)
+    atom37 = parse_structure(
+        str(out), OutputSpec(coord_format=CoordFormat.Atom37), use_jax=False
+    )
+    return full, atom37
+
+
+@requires_optional("openmm", extra="openmm")
+def test_missing_atoms_chain_filter_remaps_to_chain_b_index(tmp_path):
+    from proxide.io.parsing.backend import _filter_protein_by_chains
+
+    full, _ = _two_chain_proteins(tmp_path)
+    assert full.missing_template_atoms == ((46, "HA"),)
+    assert _filter_protein_by_chains(full, "B").missing_template_atoms == ((0, "HA"),)
+    assert _filter_protein_by_chains(full, "A").missing_template_atoms == ()
+
+
+@requires_optional("openmm", extra="openmm")
+def test_missing_atoms_truncation_full_is_unknown_atom37_remaps_with_offset(tmp_path):
+    from proxide.ops.transforms import truncate_protein
+
+    full, atom37 = _two_chain_proteins(tmp_path)
+    assert truncate_protein(full, 20, strategy="center_crop").missing_template_atoms is None
+
+    n = atom37.coordinates.shape[0]
+    every = dataclasses.replace(atom37, missing_template_atoms=tuple((i, "HA") for i in range(n)))
+    cut = truncate_protein(every, 40, strategy="center_crop")
+    # The crop's first residue sits at some offset in the original; find it from coordinates.
+    start = next(
+        s for s in range(n)
+        if np.array_equal(np.asarray(atom37.coordinates[s]), np.asarray(cut.coordinates[0]))
+    )
+    assert start > 0, "the crop must not start at residue 0, or the offset is not tested"
+    assert cut.missing_template_atoms == tuple((i, "HA") for i in range(len(cut.aatype)))
+
+
+@requires_optional("openmm", extra="openmm")
+def test_missing_atoms_concatenation_offsets_and_unknown_part_is_unknown(tmp_path):
+    from proxide.ops.transforms import concatenate_proteins_for_inter_mode
+
+    _, atom37 = _two_chain_proteins(tmp_path)
+    n = len(atom37.aatype)
+    first = dataclasses.replace(atom37, missing_template_atoms=((3, "HA"),))
+    second = dataclasses.replace(atom37, missing_template_atoms=((2, "HG"),))
+    both = concatenate_proteins_for_inter_mode([first, second])
+    assert both.missing_template_atoms == ((3, "HA"), (n + 2, "HG"))
+    unknown = dataclasses.replace(atom37, missing_template_atoms=None)
+    assert concatenate_proteins_for_inter_mode([first, unknown]).missing_template_atoms is None
+
+
+@requires_optional("openmm", extra="openmm")
+def test_missing_atoms_stacking_into_a_batch_is_unknown(tmp_path):
+    from proxide.ops.transforms import pad_and_collate_proteins
+
+    _, atom37 = _two_chain_proteins(tmp_path)
+    known = dataclasses.replace(atom37, missing_template_atoms=((3, "HA"),))
+    assert pad_and_collate_proteins([known, known]).missing_template_atoms is None
+
+
+@requires_optional("openmm", extra="openmm")
+def test_missing_atoms_message_names_residue_chain_and_cys_hint(tmp_path):
+    """L1: Full has no residue names, so the message gives a 0-based index and the chain.
+
+    L2: a stock disulfide cysteine (no HG, SG bonded to another SG) names CYX in the message.
+    """
+    from proxide import CoordFormat, OutputSpec, parse_structure
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    full, _ = _two_chain_proteins(tmp_path)
+    with pytest.raises(ValueError, match=r"residue at 0-based index 46 chain B"):
+        full.to_openmm_system()
+
+    ff_path = str(resolve_force_field_path(FORCE_FIELDS[0]))
+    stock = _protonated_copy(Path("crates/proxide-io/tests/data/1CRN.pdb"), ff_path, tmp_path)
+    atom37 = parse_structure(
+        str(stock),
+        OutputSpec(
+            coord_format=CoordFormat.Atom37,
+            parameterize_md=True,
+            force_field=ff_path,
+            add_hydrogens=False,
+        ),
+        use_jax=False,
+    )
+    assert all(name == "HG" for _, name in atom37.missing_template_atoms)
+    with pytest.raises(ValueError, match="CYS") as excinfo:
+        atom37.to_openmm_system()
+    message = str(excinfo.value)
+    assert "chain A" in message
+    assert "name both cysteines CYX" in message
