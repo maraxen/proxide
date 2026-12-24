@@ -1598,6 +1598,16 @@ fn process_models(
                 arr.reshape((params.impropers.len(), params.max_improper_terms, 3))
                     .unwrap(),
             )?;
+        } else {
+            // L1: no parameterized impropers. The topology-only list written above has
+            // (i, j, k, l) with the centre at index 1, a different meaning from the
+            // parameterized `(a, b, centre, c)`. Return an empty (0, 4), not that list.
+            let empty: &[usize] = &[];
+            let arr = PyArray1::from_slice_bound(py, empty);
+            dict_bound.set_item("impropers", arr.reshape((0, 4)).unwrap())?;
+            let empty_terms: &[f32] = &[];
+            let arr = PyArray1::from_slice_bound(py, empty_terms);
+            dict_bound.set_item("improper_params", arr.reshape((0, 0, 3)).unwrap())?;
         }
 
         if !params.pairs_14.is_empty() {
