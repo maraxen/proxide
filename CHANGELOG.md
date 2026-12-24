@@ -13,9 +13,15 @@ they exist only in source builds that opt in.
 
 ## [0.3.1] - 2026-12-23
 
-A patch release for wrong force-field values that loaded without an error. If you used 0.3.0 or earlier with ff19SB through `load_force_field`, with a CHARMM36 file, or with a force-field name under `openmm_bundled/` or `amber/`, check your results. Several calls that returned wrong values now raise. The Cargo workspace is `0.3.1-alpha.1` (crates.io stays pre-release).
+A patch release for wrong force-field values that were assigned without an error. If you used 0.3.0 or earlier with `parameterize_md=True` and an Amber protein, DNA or RNA force field, about half of the improper torsions could be missing (see **Fixed**). Also check results from ff19SB through `load_force_field`, from a CHARMM36 file, and from a force-field name under `openmm_bundled/` or `amber/`. Several calls that returned wrong values now raise. The Cargo workspace is `0.3.1-alpha.1` (crates.io stays pre-release).
 
 ### Fixed
+- **Changed (behaviour)**: `parse_structure` with `parameterize_md=True` assigns the improper torsions that OpenMM assigns for the same force-field file. Before, many were missing: on ubiquitin (1UBQ) with ff14SB, 114 of 216, and 75 of 76 backbone carbonyl carbons had none. Energies and forces change for structures parameterized with one of the 45 shipped files that declare impropers and load. The topology-only output (no `parameterize_md`) is unchanged.
+  - In a parameterized structure, each row of `impropers` is now `(a, b, centre, c)`, with the central atom at index 2, as in OpenMM. It was at index 1.
+  - The file's `ordering` attribute is read. A value other than `default` or `amber` raises.
+  - A parameterized structure with no impropers returns `impropers` of shape (0, 4), not the topology-only list. Water takes part in no improper.
+  - A residue `<Atom>` with an empty `type` raises. So does an improper that needs the mass of an element proxide does not tabulate or, with `amber` ordering, one that involves an atom with no residue template.
+  - Known difference: with `amber` ordering, a file that lists interchangeable atoms out of template order (for example ARG HH12 before HH11) can give another atom order for some impropers than OpenMM. See `docs/source/improper_torsions.rst`.
 - `load_force_field` loads the file the name says. Before, 59 of the 124 listed names could load a directory or a same-named file from another folder, mostly names under `openmm_bundled/` and `amber/`, and which file you got could differ between installations.
 - `load_force_field` no longer invents Lennard-Jones values. `protein.ff19SB` and its copies `amber/protein.ff19SB` and `openmm_bundled/amber19/protein.ff19SB` now load the sigma and epsilon the file gives for 84 atoms each, not 3.5 and 0.1. `parse_structure` was not affected by this one.
 
@@ -29,7 +35,12 @@ A patch release for wrong force-field values that loaded without an error. If yo
 - **Changed (behaviour)**: a file from which nothing was parsed raises. Shipped files affected: `openmm_bundled/amoeba{2009,2013,2018}_gk.xml` and `openmm_bundled/implicit/{gbn,gbn2,hct,obc1,obc2}.xml`.
 - **Changed (behaviour)**: a bare name shared by several files raises and lists them: `DNA.OL15`, `DNA.OL21`, `DNA.bsc1`, `GLYCAM_06j-1`, `RNA.OL3`, `charmm36`, `lipid17`, `opc`, `opc3`, `protein.ff15ipq`, `spce`, `tip3p`, `tip3p-pme-b`, `tip3p-pme-f`, `tip3pfb`, `tip4p2005`, `tip4pew`, `tip4pfb`, `tip5p`, `tip5pew`, `water`. Pass the path under the assets folder, e.g. `openmm_bundled/amber19/tip3p`. A name with a folder is looked up only under the assets folder, and never resolves to a directory.
 - **Changed (behaviour)**: `load_force_field` raises for a file with atoms that have no Lennard-Jones entry by type or class: `amber/phosaa10`, `amber/GLYCAM_06j-1`, `openmm_bundled/amber14/GLYCAM_06j-1` and `charmm/charmm36_cgenff`. `get_charge`, `get_lj_params` and `get_gbsa_params` raise for an atom the force field does not hold.
-- Rust: `ParseError` has three new variants, `UnsupportedInclude`, `EmptyForceField` and `UnsupportedLennardJonesForce`.
+- Rust: `ParseError` has four new variants, `UnsupportedInclude`, `EmptyForceField`, `UnsupportedLennardJonesForce` and `UnsupportedImproperOrdering`. `ParamError` has a new variant `Improper`. `ImproperTorsionParam` has a new field `ordering`.
+
+### Known problems
+- **Adding hydrogens** (`add_hydrogens=True`) gives wrong structures. If the file already has hydrogens, proxide adds a second set. If it has none, too few are placed. On 1UBQ with ff14SB the net charge came out as +19.3 and -23.1. Add hydrogens with another tool, such as OpenMM's `Modeller.addHydrogens`, and parse with `add_hydrogens=False`. `OutputSpec` defaults to `False`, but `proxide.io.parsing.backend.load_rust` defaults to `True`.
+- **Disulfides named CYS** are parameterized as free cysteines, without a warning. Name both bonded cysteines CYX before you parse.
+- **OpenMM export**: `Protein.to_openmm_system()` writes atom masses but no force-field terms, so every energy is zero. `AtomicSystem.to_openmm_system()` reads angles and torsion phases as degrees, although proxide stores radians. Do not use either for energies in this release.
 
 ## [0.3.0] - 2026-11-24
 

@@ -6,9 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
+use super::improper::{assign_impropers, ImproperAtom};
 use proxide_core::forcefield::{
-    ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, ImproperTorsionParam,
-    NonbondedException, NonbondedParam, ProperTorsionParam, Topology,
+    ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, NonbondedException,
+    NonbondedParam, ProperTorsionParam, Topology,
 };
 use proxide_core::processing::ProcessedStructure;
 use proxide_geometry::geometry::topology::assign_template_hydrogens;
@@ -39,6 +40,9 @@ pub enum ParamError {
         indices: Vec<usize>,
         n_atoms: usize,
     },
+
+    #[error(transparent)]
+    Improper(#[from] super::improper::ImproperError),
 }
 
 /// How to handle missing residue templates
@@ -275,6 +279,8 @@ pub fn parameterize_structure(
     // Mapping from (class1, class2) -> BondParam
     // We need atom classes for lookup, so let's store them
     let mut atom_classes = vec![String::new(); n_atoms];
+    // Index of each typed atom within its residue template (OpenMM `atomTemplateIndexes`)
+    let mut atom_template_index: Vec<Option<usize>> = vec![None; n_atoms];
 
     // Process each residue
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
@@ -365,6 +371,10 @@ pub fn parameterize_structure(
                     template_atom.atom_type.clone()
                 };
                 atom_classes[atom_idx] = atom_class.clone();
+                atom_template_index[atom_idx] = template
+                    .atoms
+                    .iter()
+                    .position(|a| a.name == template_atom.name);
 
                 if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
                     sigmas[atom_idx] = nb.sigma;
@@ -428,6 +438,10 @@ pub fn parameterize_structure(
                         template_atom.atom_type.clone()
                     };
                     atom_classes[h_idx] = atom_class.clone();
+                    atom_template_index[h_idx] = template
+                        .atoms
+                        .iter()
+                        .position(|a| a.name == template_atom.name);
 
                     if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
                         sigmas[h_idx] = nb.sigma;
@@ -686,34 +700,73 @@ pub fn parameterize_structure(
         }
     }
 
+    // Impropers follow OpenMM's PeriodicTorsionGenerator: candidates from every atom with
+    // three or more bonds, rule choice, and the `ordering` atom order (see `improper`).
+    let mut residue_of: Vec<Option<usize>> = vec![None; n_atoms];
+    for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
+        for slot in residue_of
+            .iter_mut()
+            .skip(res_info.start_atom)
+            .take(res_info.num_atoms)
+        {
+            *slot = Some(res_idx);
+        }
+    }
+    let improper_atoms: Vec<ImproperAtom<'_>> = (0..n_atoms)
+        .map(|i| ImproperAtom {
+            atom_type: &atom_types[i],
+            class: &atom_classes[i],
+            element: &processed.raw_atoms.elements[i],
+            residue: residue_of[i],
+            template_index: atom_template_index[i],
+        })
+        .collect();
+    // Solvent never takes part in an improper. Bond inference runs over the whole system, so
+    // a water O next to a carbonyl C is bonded to it; left in, that water would be a
+    // candidate outer atom with no residue template. Drop solvent atoms from the adjacency
+    // the improper code sees: as centres, and as neighbours. Ligand and ion atoms are not
+    // solvent and stay, so an untemplated one still reports `MissingResidueOrTemplate`.
+    let mut is_solvent = vec![false; n_atoms];
+    for &idx in &processed.solvent_atoms {
+        is_solvent[idx] = true;
+    }
+    let improper_adjacency: HashMap<usize, Vec<usize>> = topology
+        .adjacency
+        .iter()
+        .filter(|(centre, _)| !is_solvent[**centre])
+        .map(|(centre, neighbours)| {
+            (
+                *centre,
+                neighbours
+                    .iter()
+                    .copied()
+                    .filter(|&n| !is_solvent[n])
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut assigned =
+        assign_impropers(&improper_adjacency, &improper_atoms, &ff.improper_torsions)?;
+    // Quads are unique, so this sort is total. It keeps the output order the callers saw
+    // before, when impropers came from a sorted topology list.
+    assigned.sort_by_key(|a| a.quad);
+
     let mut impropers_vec = Vec::new();
     let mut all_improper_terms = Vec::new();
     let mut max_improper_terms = 0;
-    for imp in &topology.improper_dihedrals {
-        if let Some(params) = lookup_improper(
-            ImproperLookupParams {
-                c1: &atom_classes[imp.i],
-                t1: &atom_types[imp.i],
-                c_center: &atom_classes[imp.j],
-                t_center: &atom_types[imp.j],
-                c3: &atom_classes[imp.k],
-                t3: &atom_types[imp.k],
-                c4: &atom_classes[imp.l],
-                t4: &atom_types[imp.l],
-            },
-            ff,
-        ) {
-            let mut terms_collected = Vec::new();
-            for term in &params.terms {
-                if term.k.abs() > 1e-6 {
-                    terms_collected.push([term.periodicity as f32, term.phase, term.k]);
-                }
-            }
-            if !terms_collected.is_empty() {
-                max_improper_terms = max_improper_terms.max(terms_collected.len());
-                impropers_vec.push([imp.i, imp.j, imp.k, imp.l]);
-                all_improper_terms.push(terms_collected);
-            }
+    for assignment in assigned {
+        // OpenMM adds one torsion per term with a non-zero k
+        let terms_collected: Vec<[f32; 3]> = assignment
+            .rule
+            .terms
+            .iter()
+            .filter(|term| term.k != 0.0)
+            .map(|term| [term.periodicity as f32, term.phase, term.k])
+            .collect();
+        if !terms_collected.is_empty() {
+            max_improper_terms = max_improper_terms.max(terms_collected.len());
+            impropers_vec.push(assignment.quad);
+            all_improper_terms.push(terms_collected);
         }
     }
 
@@ -1110,81 +1163,6 @@ fn lookup_proper<'a>(
     }
 }
 
-struct ImproperLookupParams<'a> {
-    c1: &'a str,
-    t1: &'a str,
-    c_center: &'a str,
-    t_center: &'a str,
-    c3: &'a str,
-    t3: &'a str,
-    c4: &'a str,
-    t4: &'a str,
-}
-
-// TODO(parity): Proxide places the improper center atom at position j (index 1) in the
-// quad (i, j=center, k, l), following the topology.rs `new_improper` convention. OpenMM's
-// PeriodicTorsionForce places the center at position k (index 2): (other_a, other_b, CENTER,
-// other_c). This axis mismatch means ~25 of the impropers we generate are not recognized by
-// OpenMM's atom-ordered lookup, and ~9 additional quads OpenMM registers are not generated
-// at all by `generate_improper_dihedrals`. Combined, ~34 OpenMM torsion terms are absent
-// from prolix. For nearly-planar sp2 centers (carbonyl, amide) the energy contribution is
-// ~0.003 kcal/mol total (angles near the minimum), so this has negligible numerical impact,
-// but the topology is architecturally wrong. Fix: change `new_improper` to put center at
-// index 2, then update `ImproperLookupParams` ordering to match.
-fn lookup_improper<'a>(
-    params: ImproperLookupParams<'a>,
-    ff: &'a ForceField,
-) -> Option<&'a ImproperTorsionParam> {
-    let mut best_match: Option<&'a ImproperTorsionParam> = None;
-
-    for t in &ff.improper_torsions {
-        // 1. Central atom must match t.class1 (AMBER ff.xml convention: center is class1)
-        if !matches(&t.class1, params.c_center, params.t_center) {
-            continue;
-        }
-
-        // 2. The other 3 atoms (c1, c3, c4) must match t.class2, t.class3, t.class4 in ANY order.
-        let def_others = [&t.class2, &t.class3, &t.class4];
-        let target_others = vec![
-            (params.c1, params.t1),
-            (params.c3, params.t3),
-            (params.c4, params.t4),
-        ];
-
-        // Simple greedy match for the 3 others
-        let mut matched_count = 0;
-        let mut def_used = [false; 3];
-        for (tc, tt) in target_others {
-            for i in 0..3 {
-                if !def_used[i] && matches(def_others[i], tc, tt) {
-                    def_used[i] = true;
-                    matched_count += 1;
-                    break;
-                }
-            }
-        }
-
-        if matched_count == 3 {
-            let has_wildcard = t.class1.is_empty()
-                || t.class1 == "X"
-                || t.class2.is_empty()
-                || t.class2 == "X"
-                || t.class3.is_empty()
-                || t.class3 == "X"
-                || t.class4.is_empty()
-                || t.class4 == "X";
-
-            if best_match.is_none() || !has_wildcard {
-                best_match = Some(t);
-            }
-            if !has_wildcard {
-                break;
-            }
-        }
-    }
-    best_match
-}
-
 #[allow(clippy::too_many_arguments)]
 fn resolve_14_params(
     pairs_14: &[[usize; 2]],
@@ -1498,6 +1476,7 @@ mod tests {
                     phase: std::f32::consts::PI,
                     k: 10.0,
                 }],
+                ordering: proxide_core::forcefield::ImproperOrdering::Default,
             });
 
         // Set up 4-atom linear topology: N-CA-C-N
@@ -2260,5 +2239,324 @@ mod tests {
             Err(ParamError::UnparameterizedAtoms(n)) => assert_eq!(n, 2),
             other => panic!("expected UnparameterizedAtoms(2), got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod improper_assignment_tests {
+    //! Improper assignment checked through the public loader and `parameterize_structure`.
+    //! The XML goes through `parse_xml_reader`, so these tests compile against the code on
+    //! `main` and fail there where they describe the fix.
+    use super::*;
+    use proxide_core::forcefield::{parse_xml_reader, Bond, Topology};
+    use proxide_core::structure::{AtomRecord, RawAtomData};
+    use std::io::Cursor;
+
+    /// Residue `XXX`: CA(CT) C(C) O(O) N(N), so CA is template index 0 and N is index 3.
+    /// Atoms 0..4 of the structure are those four, bonded as C(1)-CA(0), C(1)-O(2), C(1)-N(3):
+    /// the carbonyl carbon is a centre with three neighbours.
+    fn ff_with_impropers(ordering_attr: &str, impropers: &str) -> Result<ForceField, String> {
+        let xml = format!(
+            r#"<ForceField>
+<AtomTypes>
+ <Type name="CT" class="CT" element="C" mass="12.011"/>
+ <Type name="C" class="C" element="C" mass="12.011"/>
+ <Type name="O" class="O" element="O" mass="15.9994"/>
+ <Type name="N" class="N" element="N" mass="14.007"/>
+</AtomTypes>
+<Residues>
+ <Residue name="XXX">
+  <Atom name="CA" type="CT"/>
+  <Atom name="C" type="C"/>
+  <Atom name="O" type="O"/>
+  <Atom name="N" type="N"/>
+ </Residue>
+</Residues>
+<PeriodicTorsionForce{ordering_attr}>
+{impropers}
+</PeriodicTorsionForce>
+</ForceField>"#
+        );
+        parse_xml_reader(Cursor::new(xml.into_bytes()), "improper-test".to_string())
+            .map_err(|e| e.to_string())
+    }
+
+    fn structure() -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(4);
+        for (i, (name, element)) in [("CA", "C"), ("C", "C"), ("O", "O"), ("N", "N")]
+            .iter()
+            .enumerate()
+        {
+            raw.add_atom(AtomRecord {
+                serial: (i + 1) as i32,
+                atom_name: name.to_string(),
+                res_name: "XXX".to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 1,
+                x: i as f32,
+                y: 0.0,
+                z: 0.0,
+                element: element.to_string(),
+                ..AtomRecord::default()
+            });
+        }
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    fn topology(structure: &ProcessedStructure) -> Topology {
+        let bonds = vec![Bond::new(0, 1), Bond::new(1, 2), Bond::new(1, 3)];
+        Topology::new(bonds, &structure.raw_atoms.elements)
+    }
+
+    fn run(ff: &ForceField) -> MDParameters {
+        let s = structure();
+        let t = topology(&s);
+        let options = ParamOptions {
+            auto_terminal_caps: false,
+            ..ParamOptions::default()
+        };
+        parameterize_structure(&s, &t, ff, &options).unwrap()
+    }
+
+    const PI: f32 = std::f32::consts::PI;
+
+    #[test]
+    fn wildcard_slot_listed_first_does_not_steal_the_specific_atom() {
+        // Targets in index order are CA, O, N. The wildcard slot comes first, so a greedy
+        // pass gives it CA, and then O has no slot. Trying the outer atoms in every order
+        // finds CA in slot 3, N in slot 4 and O in the wildcard.
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        // Default ordering: CA and O are the leading atoms; carbon is never swapped in.
+        // The centre is written at index 2, as OpenMM does.
+        assert_eq!(params.impropers, vec![[0, 2, 1, 3]]);
+        assert_eq!(params.improper_params, vec![[2.0, PI, 4.6]]);
+    }
+
+    #[test]
+    fn specific_rule_beats_an_earlier_wildcard_rule() {
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="" class3="" class4="" periodicity1="2" phase1="3.14159265358979" k1="1.0"/>
+<Improper class1="C" class2="CT" class3="O" class4="N" periodicity1="2" phase1="3.14159265358979" k1="5.0"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        assert_eq!(params.impropers.len(), 1);
+        assert_eq!(params.improper_params, vec![[2.0, PI, 5.0]]);
+    }
+
+    #[test]
+    fn specific_rule_beats_a_later_wildcard_rule() {
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="CT" class3="O" class4="N" periodicity1="2" phase1="3.14159265358979" k1="5.0"/>
+<Improper class1="C" class2="" class3="" class4="" periodicity1="2" phase1="3.14159265358979" k1="1.0"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        assert_eq!(params.impropers.len(), 1);
+        assert_eq!(params.improper_params, vec![[2.0, PI, 5.0]]);
+    }
+
+    #[test]
+    fn last_matching_specific_rule_wins_as_in_openmm() {
+        // OpenMM's `_matchImproper` keeps overwriting its match with later specific rules;
+        // only the permutation loop breaks. So the second specific rule wins.
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="CT" class3="O" class4="N" periodicity1="2" phase1="3.14159265358979" k1="5.0"/>
+<Improper class1="C" class2="CT" class3="O" class4="N" periodicity1="2" phase1="3.14159265358979" k1="7.0"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        assert_eq!(params.improper_params, vec![[2.0, PI, 7.0]]);
+    }
+
+    #[test]
+    fn default_ordering_is_used_when_the_attribute_is_absent() {
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="O" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        // Default: O (non-carbon) and CA swap so the carbon leads: (CA, O, C, N)
+        assert_eq!(params.impropers, vec![[0, 2, 1, 3]]);
+    }
+
+    #[test]
+    fn default_ordering_when_named_explicitly() {
+        let ff = ff_with_impropers(
+            r#" ordering="default""#,
+            r#"<Improper class1="C" class2="O" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        assert_eq!(run(&ff).impropers, vec![[0, 2, 1, 3]]);
+    }
+
+    #[test]
+    fn amber_ordering_keeps_the_outer_order_and_centre_at_index_2() {
+        // Same rule as above. Amber keeps the slot order, so O leads and CA follows:
+        // (O, CA, C, N). Default swapped them.
+        let ff = ff_with_impropers(
+            r#" ordering="amber""#,
+            r#"<Improper class1="C" class2="O" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        assert_eq!(params.impropers, vec![[2, 0, 1, 3]]);
+        assert_eq!(params.improper_params, vec![[2.0, PI, 4.6]]);
+    }
+
+    #[test]
+    fn amber_wildcard_rule_orders_by_residue_and_template_index() {
+        // Wildcard rule under amber: CA (template 0) sorts before O (template 2) when the
+        // element check fails, so the pair is written in template order.
+        let ff = ff_with_impropers(
+            r#" ordering="amber""#,
+            r#"<Improper class1="C" class2="" class3="O" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        assert_eq!(params.impropers, vec![[0, 2, 1, 3]]);
+    }
+
+    #[test]
+    fn unknown_ordering_is_a_parse_error_that_names_the_value() {
+        let err = ff_with_impropers(
+            r#" ordering="charmm""#,
+            r#"<Improper class1="C" class2="" class3="" class4="" periodicity1="2" phase1="3.14159265358979" k1="1.0"/>"#,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("charmm"),
+            "error does not name the value: {err}"
+        );
+    }
+
+    /// A residue with real bond lengths (CA-C 1.5, C=O 1.3, C-N 1.6 A), plus a TIP3P-like
+    /// water (HOH, HETATM) whose O sits 1.7 A from the carbonyl C, out of the residue's plane.
+    /// Distance-based inference bonds the water O to C and nothing else in the residue, so
+    /// the carbonyl C has four neighbours: CA, O, N and the water O.
+    fn structure_with_water() -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(7);
+        let residue = [
+            ("CA", "C", [0.0, 0.0, 0.0]),
+            ("C", "C", [1.5, 0.0, 0.0]),
+            ("O", "O", [2.2, -1.1, 0.0]),
+            ("N", "N", [2.4, 1.3, 0.0]),
+        ];
+        for (i, (name, element, [x, y, z])) in residue.iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: (i + 1) as i32,
+                atom_name: name.to_string(),
+                res_name: "XXX".to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 1,
+                x: *x,
+                y: *y,
+                z: *z,
+                element: element.to_string(),
+                ..AtomRecord::default()
+            });
+        }
+        let water = [
+            ("O", "O", [1.5, 0.0, 1.7]),
+            ("H1", "H", [2.46, 0.0, 1.7]),
+            ("H2", "H", [1.26, 0.0, 2.62]),
+        ];
+        for (i, (name, element, [x, y, z])) in water.iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: (5 + i) as i32,
+                atom_name: name.to_string(),
+                res_name: "HOH".to_string(),
+                chain_id: "W".to_string(),
+                res_seq: 100,
+                x: *x,
+                y: *y,
+                z: *z,
+                element: element.to_string(),
+                is_hetatm: true,
+                ..AtomRecord::default()
+            });
+        }
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    /// Bonds inferred from geometry over the whole system, as the loaders do, so the water
+    /// that sits next to the carbonyl is bonded to it.
+    fn inferred_topology(structure: &ProcessedStructure) -> Topology {
+        let coords: &[[f32; 3]] = bytemuck::cast_slice(&structure.raw_atoms.coords);
+        proxide_geometry::geometry::topology::generate_topology(
+            coords,
+            &structure.raw_atoms.elements,
+            1.3,
+        )
+    }
+
+    #[test]
+    fn solvent_water_next_to_a_carbonyl_takes_no_improper_term() {
+        // M1: with the water bonded to C by inference, C has four neighbours. The water O must
+        // not be a candidate outer atom: it has no residue template, so amber ordering would
+        // otherwise fail the whole parse. The impropers must match the structure without water.
+        let ff = ff_with_impropers(
+            r#" ordering="amber""#,
+            r#"<Improper class1="C" class2="" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>
+<Improper class1="C" class2="O" class3="" class4="" periodicity1="2" phase1="3.14159265358979" k1="2.0"/>"#,
+        )
+        .unwrap();
+        let reference = run(&ff);
+        let s = structure_with_water();
+        let t = inferred_topology(&s);
+        assert!(
+            t.adjacency[&1].contains(&4),
+            "precondition: the water O must be bonded to the carbonyl C"
+        );
+        let options = ParamOptions {
+            auto_terminal_caps: false,
+            ..ParamOptions::default()
+        };
+        let params = parameterize_structure(&s, &t, &ff, &options).unwrap();
+        assert_eq!(params.impropers, reference.impropers);
+        assert_eq!(params.improper_params, reference.improper_params);
+        assert!(params.impropers.iter().flatten().all(|&a| a < 4));
+    }
+
+    #[test]
+    fn solvent_water_does_not_change_impropers_under_default_ordering() {
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        let reference = run(&ff);
+        let s = structure_with_water();
+        let t = inferred_topology(&s);
+        let options = ParamOptions {
+            auto_terminal_caps: false,
+            ..ParamOptions::default()
+        };
+        let params = parameterize_structure(&s, &t, &ff, &options).unwrap();
+        assert_eq!(params.impropers, reference.impropers);
+    }
+
+    #[test]
+    fn every_nonzero_term_of_a_rule_is_kept() {
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="" class3="" class4="" periodicity1="1" phase1="0.0" k1="0.0" periodicity2="2" phase2="3.14159265358979" k2="4.6" periodicity3="3" phase3="0.0" k3="0.5"/>"#,
+        )
+        .unwrap();
+        let params = run(&ff);
+        assert_eq!(params.max_improper_terms, 2);
+        assert_eq!(
+            params.improper_params,
+            vec![[2.0, PI, 4.6], [3.0, 0.0, 0.5]]
+        );
     }
 }

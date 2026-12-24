@@ -35,6 +35,12 @@ pub enum ParseError {
     NotImplemented(String),
 
     #[error(
+        "<PeriodicTorsionForce ordering=\"{0}\"> is not supported: only \"default\" (or no \
+         attribute) and \"amber\" are implemented"
+    )]
+    UnsupportedImproperOrdering(String),
+
+    #[error(
         "<Include> is not supported: the force field includes [{}], which would not be loaded",
         .0.join(", ")
     )]
@@ -155,7 +161,10 @@ fn parse_sections(document: &[u8], name: String) -> Result<ForceField, ParseErro
                 b"Residues" => parse_residues(&mut xml_reader, &mut ff)?,
                 b"HarmonicBondForce" => parse_harmonic_bonds(&mut xml_reader, &mut ff)?,
                 b"HarmonicAngleForce" => parse_harmonic_angles(&mut xml_reader, &mut ff)?,
-                b"PeriodicTorsionForce" => parse_periodic_torsions(&mut xml_reader, &mut ff)?,
+                b"PeriodicTorsionForce" => {
+                    let ordering = improper_ordering_attr(e)?;
+                    parse_periodic_torsions(&mut xml_reader, &mut ff, ordering)?
+                }
                 b"NonbondedForce" => parse_nonbonded(&mut xml_reader, &mut ff, e)?,
                 b"GBSAOBCForce" => parse_gbsa_obc(&mut xml_reader, &mut ff)?,
                 b"CMAPTorsionForce" => parse_cmap(&mut xml_reader, &mut ff)?,
@@ -205,6 +214,11 @@ fn read_document<R: std::io::BufRead>(mut reader: R) -> Result<(Vec<u8>, bool), 
             Event::Start(ref e) | Event::Empty(ref e) => match e.name().as_ref() {
                 b"Include" => includes.push(get_attr(e, b"file")?),
                 b"LennardJonesForce" => has_lennard_jones_force = true,
+                // Checked here as well as in the section parser: a self-closing
+                // `<PeriodicTorsionForce ordering="..."/>` never reaches that parser.
+                b"PeriodicTorsionForce" => {
+                    improper_ordering_attr(e)?;
+                }
                 _ => {}
             },
             Event::Eof => break,
@@ -360,9 +374,18 @@ fn parse_single_residue<R: std::io::BufRead>(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Empty(ref e)) => match e.name().as_ref() {
                 b"Atom" => {
+                    let atom_name = get_attr(e, b"name")?;
+                    let atom_type = get_attr(e, b"type")?;
+                    // L2: an empty type is not a type. Impropers would skip the atom without a
+                    // word, so refuse it here, where the residue and atom are still known.
+                    if atom_type.is_empty() {
+                        return Err(ParseError::InvalidValue(format!(
+                            "residue '{name}' atom '{atom_name}' has an empty type"
+                        )));
+                    }
                     atoms.push(ResidueAtom {
-                        name: get_attr(e, b"name")?,
-                        atom_type: get_attr(e, b"type")?,
+                        name: atom_name,
+                        atom_type,
                         charge: get_attr_f32_opt(e, b"charge"),
                     });
                 }
@@ -503,10 +526,23 @@ fn parse_harmonic_angles<R: std::io::BufRead>(
     Ok(())
 }
 
+/// Read the `ordering` attribute of a `<PeriodicTorsionForce>` start tag.
+///
+/// OpenMM applies this attribute to every `<Improper>` in the element. Any value other than
+/// `default` or `amber` is an error that names the value; it is never read as a default.
+fn improper_ordering_attr(e: &BytesStart) -> Result<ImproperOrdering, ParseError> {
+    match get_attr_opt(e, b"ordering").as_deref() {
+        None | Some("default") => Ok(ImproperOrdering::Default),
+        Some("amber") => Ok(ImproperOrdering::Amber),
+        Some(other) => Err(ParseError::UnsupportedImproperOrdering(other.to_string())),
+    }
+}
+
 /// Parse <PeriodicTorsionForce> section
 fn parse_periodic_torsions<R: std::io::BufRead>(
     reader: &mut Reader<R>,
     ff: &mut ForceField,
+    improper_ordering: ImproperOrdering,
 ) -> Result<(), ParseError> {
     let mut buf = Vec::new();
 
@@ -531,6 +567,7 @@ fn parse_periodic_torsions<R: std::io::BufRead>(
                         class3: torsion.2,
                         class4: torsion.3,
                         terms: torsion.4,
+                        ordering: improper_ordering,
                     });
                 }
                 _ => {}
@@ -1068,5 +1105,40 @@ mod tests {
             "test".to_string(),
         );
         assert!(matches!(res, Err(ParseError::UnsupportedInclude(_))));
+    }
+
+    #[test]
+    fn residue_atom_with_empty_type_is_a_parse_error() {
+        let xml = r#"<ForceField><Residues><Residue name="XXX">
+            <Atom name="CA" type=""/>
+        </Residue></Residues></ForceField>"#;
+        let res = parse_xml_reader(xml.as_bytes(), "test".to_string());
+        match res {
+            Err(ParseError::InvalidValue(msg)) => {
+                assert!(msg.contains("XXX") && msg.contains("CA"), "message: {msg}")
+            }
+            other => panic!("expected InvalidValue, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_improper_ordering_is_an_error_on_a_self_closing_element() {
+        // L3: `<PeriodicTorsionForce/>` has no end tag, so it never reached the section parser.
+        let xml = r#"<ForceField><PeriodicTorsionForce ordering="charmm"/></ForceField>"#;
+        let res = parse_xml_reader(xml.as_bytes(), "test".to_string());
+        match res {
+            Err(ParseError::UnsupportedImproperOrdering(v)) => assert_eq!(v, "charmm"),
+            other => panic!("expected UnsupportedImproperOrdering, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unknown_improper_ordering_is_an_error_on_an_open_element() {
+        let xml = r#"<ForceField><PeriodicTorsionForce ordering="charmm"></PeriodicTorsionForce></ForceField>"#;
+        let res = parse_xml_reader(xml.as_bytes(), "test".to_string());
+        assert!(matches!(
+            res,
+            Err(ParseError::UnsupportedImproperOrdering(ref v)) if v == "charmm"
+        ));
     }
 }

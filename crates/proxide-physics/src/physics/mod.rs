@@ -9,6 +9,7 @@ pub mod electrostatics;
 pub mod frame;
 pub mod gb_params;
 pub mod gbsa;
+pub mod improper;
 pub mod md_params;
 pub mod vdw;
 pub mod water;
