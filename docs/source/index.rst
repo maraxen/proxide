@@ -15,6 +15,7 @@ Proxide Documentation
 
   api/modules
   gaff_integration
+  improper_torsions
 
 Key Features
 ------------

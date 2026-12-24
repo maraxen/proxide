@@ -187,3 +187,102 @@ class TestImproperParity:
         assert abs(e_ref - e_prx) < ENERGY_TOL_KJ, (
             f"improper energy differs: OpenMM {e_ref:.6f}, proxide {e_prx:.6f} kJ/mol"
         )
+
+
+# --- Atom-order behaviour (B1 ruling, 2026-12-23) -------------------------------------------
+#
+# Proxide takes an atom's template index from its name. OpenMM maps atoms to template
+# positions with its own residue matcher. For `amber` ordering the two can disagree when a
+# file lists interchangeable atoms in an order other than the template's, so the written
+# order of some impropers, and hence energies and forces, differ slightly. Files written in
+# template order match. The known difference is documented in the CHANGELOG and the user
+# docs. What holds, and is pinned here, is that proxide's result does not depend on the order
+# in which the input file lists the two hydrogens of one ARG NH1/NH2 group, once atoms are
+# matched by name.
+
+
+def _named_terms(torsions, names):
+    """Key every term by its atom names, so output indices drop out of the comparison."""
+    out = []
+    for quad, per, phase, k in torsions:
+        out.append(
+            (tuple(names[i] for i in quad), per, round(phase, 3), round(k, 3))
+        )
+    return Counter(out)
+
+
+def _swap_first_arg_hydrogens(pdb: Path, out_dir: Path) -> Path:
+    """Copy of ``pdb`` with the HH11 and HH12 lines of the first ARG exchanged in file order."""
+    lines = pdb.read_text().splitlines(keepends=True)
+    arg_lines = [
+        i for i, line in enumerate(lines)
+        if line.startswith(("ATOM", "HETATM")) and line[17:20] == "ARG"
+    ]
+    assert arg_lines, "structure has no ARG"
+    first_res = min(int(lines[i][22:26]) for i in arg_lines)
+    hh11 = hh12 = None
+    for i in arg_lines:
+        if int(lines[i][22:26]) != first_res:
+            continue
+        name = lines[i][12:16].strip()
+        if name == "HH11":
+            hh11 = i
+        elif name == "HH12":
+            hh12 = i
+    assert hh11 is not None and hh12 is not None, "first ARG has no HH11/HH12"
+    lines[hh11], lines[hh12] = lines[hh12], lines[hh11]
+    out = out_dir / f"{pdb.stem}_hh_swapped.pdb"
+    out.write_text("".join(lines))
+    return out
+
+
+@requires_optional("openmm", extra="openmm")
+def test_arg_hydrogen_file_order_does_not_change_proxide_impropers(tmp_path: Path):
+    """Swapping only HH11 and HH12 of the first ARG leaves proxide's impropers unchanged.
+
+    Compared by atom name. The file order changes the atom indices and the candidate order,
+    but not which atoms form each quad, nor the terms written for it.
+    """
+    ff_xml = FORCE_FIELDS["ff14SB"]
+    pdb = _protonated_pdb(STRUCTURES["1UBQ"], ff_xml, tmp_path)
+    swapped = _swap_first_arg_hydrogens(pdb, tmp_path)
+
+    terms_a, names_a, _ = _proxide_impropers(pdb, ff_xml)
+    terms_b, names_b, _ = _proxide_impropers(swapped, ff_xml)
+    assert terms_a, "no impropers: the comparison is not informative"
+    assert sorted(names_a) == sorted(names_b)
+    assert _named_terms(terms_a, names_a) == _named_terms(terms_b, names_b)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_no_parameterized_impropers_returns_empty_array(tmp_path: Path):
+    """L1: with no parameterized impropers the output is an empty (0, 4), not the topology list.
+
+    The force field is ff14SB with its `<Improper>` entries removed, and bonds are inferred,
+    so the topology-only improper list is non-empty. That list must not leak through.
+    """
+    import xml.etree.ElementTree as ET
+
+    from proxide import CoordFormat, OutputSpec, parse_structure
+
+    ff_xml = FORCE_FIELDS["ff14SB"]
+    tree = ET.parse(ff_xml)
+    for force in tree.getroot().iter("PeriodicTorsionForce"):
+        for improper in list(force.findall("Improper")):
+            force.remove(improper)
+    no_impropers = tmp_path / "ff14SB_no_impropers.xml"
+    tree.write(no_impropers)
+    pdb = _protonated_pdb(STRUCTURES["1CRN"], ff_xml, tmp_path)
+
+    parsed = parse_structure(
+        str(pdb),
+        OutputSpec(
+            coord_format=CoordFormat.Full,
+            parameterize_md=True,
+            force_field=str(no_impropers),
+            add_hydrogens=False,
+            infer_bonds=True,
+        ),
+    )
+    assert np.asarray(parsed.impropers).shape == (0, 4)
+    assert np.asarray(parsed.improper_params).size == 0

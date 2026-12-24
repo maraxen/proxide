@@ -813,8 +813,32 @@ pub fn parameterize_structure(
             template_index: atom_template_index[i],
         })
         .collect();
+    // Solvent never takes part in an improper. Bond inference runs over the whole system, so
+    // a water O next to a carbonyl C is bonded to it; left in, that water would be a
+    // candidate outer atom with no residue template. Drop solvent atoms from the adjacency
+    // the improper code sees: as centres, and as neighbours. Ligand and ion atoms are not
+    // solvent and stay, so an untemplated one still reports `MissingResidueOrTemplate`.
+    let mut is_solvent = vec![false; n_atoms];
+    for &idx in &processed.solvent_atoms {
+        is_solvent[idx] = true;
+    }
+    let improper_adjacency: HashMap<usize, Vec<usize>> = topology
+        .adjacency
+        .iter()
+        .filter(|(centre, _)| !is_solvent[**centre])
+        .map(|(centre, neighbours)| {
+            (
+                *centre,
+                neighbours
+                    .iter()
+                    .copied()
+                    .filter(|&n| !is_solvent[n])
+                    .collect(),
+            )
+        })
+        .collect();
     let mut assigned =
-        assign_impropers(&topology.adjacency, &improper_atoms, &ff.improper_torsions)?;
+        assign_impropers(&improper_adjacency, &improper_atoms, &ff.improper_torsions)?;
     // Quads are unique, so this sort is total. It keeps the output order the callers saw
     // before, when impropers came from a sorted topology list.
     assigned.sort_by_key(|a| a.quad);
@@ -2738,6 +2762,112 @@ mod improper_assignment_tests {
             err.contains("charmm"),
             "error does not name the value: {err}"
         );
+    }
+
+    /// A residue with real bond lengths (CA-C 1.5, C=O 1.3, C-N 1.6 A), plus a TIP3P-like
+    /// water (HOH, HETATM) whose O sits 1.7 A from the carbonyl C, out of the residue's plane.
+    /// Distance-based inference bonds the water O to C and nothing else in the residue, so
+    /// the carbonyl C has four neighbours: CA, O, N and the water O.
+    fn structure_with_water() -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(7);
+        let residue = [
+            ("CA", "C", [0.0, 0.0, 0.0]),
+            ("C", "C", [1.5, 0.0, 0.0]),
+            ("O", "O", [2.2, -1.1, 0.0]),
+            ("N", "N", [2.4, 1.3, 0.0]),
+        ];
+        for (i, (name, element, [x, y, z])) in residue.iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: (i + 1) as i32,
+                atom_name: name.to_string(),
+                res_name: "XXX".to_string(),
+                chain_id: "A".to_string(),
+                res_seq: 1,
+                x: *x,
+                y: *y,
+                z: *z,
+                element: element.to_string(),
+                ..AtomRecord::default()
+            });
+        }
+        let water = [
+            ("O", "O", [1.5, 0.0, 1.7]),
+            ("H1", "H", [2.46, 0.0, 1.7]),
+            ("H2", "H", [1.26, 0.0, 2.62]),
+        ];
+        for (i, (name, element, [x, y, z])) in water.iter().enumerate() {
+            raw.add_atom(AtomRecord {
+                serial: (5 + i) as i32,
+                atom_name: name.to_string(),
+                res_name: "HOH".to_string(),
+                chain_id: "W".to_string(),
+                res_seq: 100,
+                x: *x,
+                y: *y,
+                z: *z,
+                element: element.to_string(),
+                is_hetatm: true,
+                ..AtomRecord::default()
+            });
+        }
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    /// Bonds inferred from geometry over the whole system, as the loaders do, so the water
+    /// that sits next to the carbonyl is bonded to it.
+    fn inferred_topology(structure: &ProcessedStructure) -> Topology {
+        let coords: &[[f32; 3]] = bytemuck::cast_slice(&structure.raw_atoms.coords);
+        proxide_geometry::geometry::topology::generate_topology(
+            coords,
+            &structure.raw_atoms.elements,
+            1.3,
+        )
+    }
+
+    #[test]
+    fn solvent_water_next_to_a_carbonyl_takes_no_improper_term() {
+        // M1: with the water bonded to C by inference, C has four neighbours. The water O must
+        // not be a candidate outer atom: it has no residue template, so amber ordering would
+        // otherwise fail the whole parse. The impropers must match the structure without water.
+        let ff = ff_with_impropers(
+            r#" ordering="amber""#,
+            r#"<Improper class1="C" class2="" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>
+<Improper class1="C" class2="O" class3="" class4="" periodicity1="2" phase1="3.14159265358979" k1="2.0"/>"#,
+        )
+        .unwrap();
+        let reference = run(&ff);
+        let s = structure_with_water();
+        let t = inferred_topology(&s);
+        assert!(
+            t.adjacency[&1].contains(&4),
+            "precondition: the water O must be bonded to the carbonyl C"
+        );
+        let options = ParamOptions {
+            auto_terminal_caps: false,
+            ..ParamOptions::default()
+        };
+        let params = parameterize_structure(&s, &t, &ff, &options).unwrap();
+        assert_eq!(params.impropers, reference.impropers);
+        assert_eq!(params.improper_params, reference.improper_params);
+        assert!(params.impropers.iter().flatten().all(|&a| a < 4));
+    }
+
+    #[test]
+    fn solvent_water_does_not_change_impropers_under_default_ordering() {
+        let ff = ff_with_impropers(
+            "",
+            r#"<Improper class1="C" class2="" class3="CT" class4="N" periodicity1="2" phase1="3.14159265358979" k1="4.6"/>"#,
+        )
+        .unwrap();
+        let reference = run(&ff);
+        let s = structure_with_water();
+        let t = inferred_topology(&s);
+        let options = ParamOptions {
+            auto_terminal_caps: false,
+            ..ParamOptions::default()
+        };
+        let params = parameterize_structure(&s, &t, &ff, &options).unwrap();
+        assert_eq!(params.impropers, reference.impropers);
     }
 
     #[test]

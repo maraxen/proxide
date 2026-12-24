@@ -38,6 +38,14 @@ pub struct ImproperAtom<'a> {
     pub residue: Option<usize>,
     /// Index of the atom within its residue template (OpenMM `atomTemplateIndexes`).
     /// `None` when the atom has no residue template.
+    ///
+    /// Proxide takes this index from the atom's *name* in the template. OpenMM instead maps
+    /// the atoms to template positions by its own residue matcher, so for `amber` ordering
+    /// the two can disagree when a file lists interchangeable atoms in an order other than
+    /// the template's (ARG NH2 hydrogens, PHE and TYR ring atoms, LEU and VAL methyls,
+    /// methylene hydrogens). Then the written order of some impropers differs and their
+    /// energies and forces differ slightly. Files in template order match. Documented in the
+    /// CHANGELOG and the user docs; see `b1_template_index_is_taken_by_name` in the tests.
     pub template_index: Option<usize>,
 }
 
@@ -84,6 +92,11 @@ struct Matched<'a> {
 
 /// OpenMM's `matches` for one slot: an empty slot is a wildcard, otherwise the slot names
 /// the atom's class or its type.
+///
+/// Every slot accepts either a class or a type. OpenMM does the same. A file that separates
+/// the two (`class` differs from `type`) is not affected today: the shipped files set them
+/// equal, or leave the class empty. Only a file that depends on a class-only or type-only
+/// match would need a per-slot rule.
 fn slot_matches(def: &str, atom: &ImproperAtom<'_>) -> bool {
     def.is_empty() || def == atom.class || def == atom.atom_type
 }
@@ -302,4 +315,184 @@ pub fn assign_impropers<'a>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Hand-built atoms and rules, so each test isolates one branch of the matcher.
+    //! Expected quads are worked out from the OpenMM rules in the module docs, and each
+    //! test names the mutant of `order_quad`/`assign_impropers` it is meant to catch.
+    use super::*;
+    use proxide_core::forcefield::TorsionTerm;
+
+    fn atom<'a>(
+        atom_type: &'a str,
+        element: &'a str,
+        residue: usize,
+        template: usize,
+    ) -> ImproperAtom<'a> {
+        ImproperAtom {
+            atom_type,
+            class: atom_type,
+            element,
+            residue: Some(residue),
+            template_index: Some(template),
+        }
+    }
+
+    fn rule(classes: [&str; 4], ordering: ImproperOrdering) -> ImproperTorsionParam {
+        ImproperTorsionParam {
+            class1: classes[0].to_string(),
+            class2: classes[1].to_string(),
+            class3: classes[2].to_string(),
+            class4: classes[3].to_string(),
+            terms: vec![TorsionTerm {
+                periodicity: 2,
+                phase: std::f32::consts::PI,
+                k: 1.0,
+            }],
+            ordering,
+        }
+    }
+
+    /// Symmetric adjacency from a list of bonds.
+    fn adjacency(bonds: &[(usize, usize)]) -> HashMap<usize, Vec<usize>> {
+        let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &(i, j) in bonds {
+            adj.entry(i).or_default().push(j);
+            adj.entry(j).or_default().push(i);
+        }
+        adj
+    }
+
+    fn quads(assigned: &[ImproperAssignment<'_>]) -> Vec<[usize; 4]> {
+        assigned.iter().map(|a| a.quad).collect()
+    }
+
+    #[test]
+    fn amber_wildcard_last_swap_has_no_element_check() {
+        // Catches: an element check added to the last wildcard swap. Slot 2 is O and slot 3
+        // is CA, with different elements, and the key of O is higher, so OpenMM swaps them.
+        let atoms = [
+            atom("CT", "C", 0, 0), // 0: CA
+            atom("C", "C", 0, 1),  // 1: centre
+            atom("O", "O", 0, 2),  // 2: O
+            atom("N", "N", 0, 3),  // 3: N
+        ];
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3)]);
+        let rules = [rule(["C", "", "CT", "N"], ImproperOrdering::Amber)];
+        let out = assign_impropers(&adj, &atoms, &rules).unwrap();
+        assert_eq!(quads(&out), vec![[0, 2, 1, 3]]);
+    }
+
+    #[test]
+    fn amber_specific_slots_swap_equal_types_by_template_index() {
+        // Catches: the non-wildcard amber swaps removed. Slots 2 and 4 are both CT, and the
+        // CT in slot 2 has the higher template index, so OpenMM swaps them.
+        let atoms = [
+            atom("CT", "C", 0, 4), // 0: CA, template 4
+            atom("C", "C", 0, 1),  // 1: centre
+            atom("N", "N", 0, 3),  // 2: N
+            atom("CT", "C", 0, 0), // 3: CB, template 0
+        ];
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3)]);
+        let rules = [rule(["C", "CT", "N", "CT"], ImproperOrdering::Amber)];
+        let out = assign_impropers(&adj, &atoms, &rules).unwrap();
+        assert_eq!(quads(&out), vec![[3, 2, 1, 0]]);
+    }
+
+    #[test]
+    fn amber_wildcard_element_check_on_slot_2_and_4() {
+        // Catches: the element check dropped from the amber wildcard swap. Slots 2 (N) and 4
+        // (O) have different elements, so the swap must not happen, but slot 2 has the higher
+        // key and the unconditional last swap still runs.
+        let atoms = [
+            atom("CT", "C", 0, 0), // 0: CA
+            atom("C", "C", 0, 1),  // 1: centre
+            atom("O", "O", 0, 2),  // 2: O
+            atom("N", "N", 0, 3),  // 3: N
+        ];
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3)]);
+        let rules = [rule(["C", "", "CT", "O"], ImproperOrdering::Amber)];
+        // Slot order: N (slot 2), CA (slot 3), O (slot 4).
+        let out = assign_impropers(&adj, &atoms, &rules).unwrap();
+        assert_eq!(quads(&out), vec![[0, 3, 1, 2]]);
+    }
+
+    #[test]
+    fn default_ordering_mass_rule_swaps_a_lighter_non_carbon_leader() {
+        // Catches: the default-ordering mass rule removed. N (14.007) leads O (15.9994), and
+        // neither is carbon, so only the mass test swaps them.
+        let atoms = [
+            atom("CT", "C", 0, 0), // 0: CA
+            atom("C", "C", 0, 1),  // 1: centre
+            atom("O", "O", 0, 2),  // 2: O
+            atom("N", "N", 0, 3),  // 3: N
+        ];
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3)]);
+        let rules = [rule(["C", "N", "O", "CT"], ImproperOrdering::Default)];
+        let out = assign_impropers(&adj, &atoms, &rules).unwrap();
+        assert_eq!(quads(&out), vec![[2, 3, 1, 0]]);
+    }
+
+    #[test]
+    fn type_signature_cache_reuses_positions_across_centres() {
+        // Two centres with the same ordered type signature (C, CT, N, CT). The first has its
+        // CT atoms in template order 4, 0, so amber swaps slots 2 and 4. The second has them
+        // in order 0, 4, which would not swap. OpenMM's `impr_cache` keys on types only, so
+        // the second centre reuses the first one's positions. Catches: a cache that is keyed
+        // by more than the types, or removed.
+        let atoms = [
+            atom("CT", "C", 0, 4), // 0
+            atom("C", "C", 0, 1),  // 1: centre A
+            atom("N", "N", 0, 3),  // 2
+            atom("CT", "C", 0, 0), // 3
+            atom("C", "C", 1, 1),  // 4: centre B
+            atom("CT", "C", 1, 0), // 5
+            atom("N", "N", 1, 3),  // 6
+            atom("CT", "C", 1, 4), // 7
+        ];
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3), (4, 5), (4, 6), (4, 7)]);
+        let rules = [rule(["C", "CT", "N", "CT"], ImproperOrdering::Amber)];
+
+        let both = assign_impropers(&adj, &atoms, &rules).unwrap();
+        assert_eq!(quads(&both), vec![[3, 2, 1, 0], [7, 6, 4, 5]]);
+
+        // Without the earlier centre, B has no cache hit and its own key order decides.
+        let adj_b = adjacency(&[(4, 5), (4, 6), (4, 7)]);
+        let alone = assign_impropers(&adj_b, &atoms, &rules).unwrap();
+        assert_eq!(quads(&alone), vec![[5, 6, 4, 7]]);
+    }
+
+    #[test]
+    fn untemplated_outer_atom_is_an_error_under_amber() {
+        let mut atoms = [
+            atom("CT", "C", 0, 0),
+            atom("C", "C", 0, 1),
+            atom("O", "O", 0, 2),
+            atom("N", "N", 0, 3),
+        ];
+        atoms[2].template_index = None;
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3)]);
+        let rules = [rule(["C", "", "CT", "N"], ImproperOrdering::Amber)];
+        let err = assign_impropers(&adj, &atoms, &rules).unwrap_err();
+        assert!(matches!(err, ImproperError::MissingResidueOrTemplate(2)));
+    }
+
+    #[test]
+    fn untyped_candidate_atoms_are_skipped_not_matched() {
+        // An atom with no type is never a candidate member, so no quad can use it.
+        let mut atoms = [
+            atom("CT", "C", 0, 0),
+            atom("C", "C", 0, 1),
+            atom("O", "O", 0, 2),
+            atom("N", "N", 0, 3),
+        ];
+        atoms[3].atom_type = "";
+        atoms[3].class = "";
+        let adj = adjacency(&[(1, 0), (1, 2), (1, 3)]);
+        let rules = [rule(["C", "", "", ""], ImproperOrdering::Default)];
+        let out = assign_impropers(&adj, &atoms, &rules).unwrap();
+        assert!(out.is_empty());
+    }
 }
