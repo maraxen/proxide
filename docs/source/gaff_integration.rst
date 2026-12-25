@@ -12,18 +12,16 @@ Assigning GAFF Atom Types
 To assign GAFF atom types to a small molecule or protein, you need to:
 
 1. Enable **infer_bonds** (required for ring perception and aromaticity detection).
-2. Set **force_field** to the GAFF XML file. ``OutputSpec.force_field`` opens a literal path,
-   so pass the resolved file as a string.
+2. Set **force_field** to ``"gaff"``, with **parameterize_md** left off. ``"gaff"`` assigns the
+   GAFF atom types; setting **parameterize_md** instead reads a force-field XML file from a path.
 
 .. code-block:: python
 
     from proxide.io.parsing.backend import OutputSpec, parse_structure
-    from proxide.physics.force_fields import resolve_force_field_path
 
     # Create configuration
     spec = OutputSpec(
-        parameterize_md=True,
-        force_field=str(resolve_force_field_path("gaff.xml")),
+        force_field="gaff",
         infer_bonds=True,
         include_hetatm=True,  # If loading a ligand
     )
@@ -31,7 +29,7 @@ To assign GAFF atom types to a small molecule or protein, you need to:
     # Load structure
     system = parse_structure("ligand.pdb", spec=spec)
 
-    # Access atom types: an empty string marks an atom with no GAFF template
+    # Access atom types, e.g. ['ca', 'ca', 'ca', 'ca', 'ca', 'ca', 'ha', ...] for benzene
     print("Atom Types:", system.atom_types)
 
     # Access topology

@@ -32,7 +32,7 @@ they exist only in source builds that opt in.
 - `proxide_fixer`: `approximate_atoms` lists only atoms in the returned structure, and `protonation_renames` gives each renamed residue's final name.
 
 - The `<LennardJonesForce>`, `<Include>` and empty-document errors of the force-field XML parser name the force-field file. `EmptyForceField` names the path, not the file stem.
-- The README, the `parse_structure` docstring, `docs/source/gaff_integration.rst` and `crates/proxide-core/README.md` show `force_field` examples that run as printed. `OutputSpec.force_field` opens a literal path, so the examples pass `str(resolve_force_field_path(...))`. The README reads `protein.sigmas`, not `protein.sigma`.
+- The README, the `parse_structure` docstring, `docs/source/gaff_integration.rst` and `crates/proxide-core/README.md` show `force_field` examples that run as printed. With `parameterize_md`, `OutputSpec.force_field` opens a literal path, so those examples pass `str(resolve_force_field_path(...))`; `force_field="gaff"` without `parameterize_md` assigns GAFF atom types. The README reads `protein.sigmas`, not `protein.sigma`. The GAFF page's `protein.topology` example is replaced by `bonds`, which `Protein` has.
 - The assets README and `scripts/sync_forcefields.py` no longer recommend `opc_standard.xml` or call `charmm36.xml` complete: both include other files and raise. `charmm36_protein.xml` is noted as raising.
 
 ### Changed (behaviour)

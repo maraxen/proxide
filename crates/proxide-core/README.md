@@ -70,8 +70,8 @@ for record in parsed_records {
 // Group atoms into residues
 let structure = ProcessedStructure::from_raw(raw);
 
-// Load an OpenMM XML force field. This repo ships protein.ff14SB.xml in src/proxide/assets/.
-let ff = parse_forcefield_xml("path/to/protein.ff14SB.xml")?;
+// Load an OpenMM XML force field (path relative to the repository root)
+let ff = parse_forcefield_xml("src/proxide/assets/protein.ff14SB.xml")?;
 let template = ff.get_residue("ALA").expect("ALA not in force field");
 let atom_type = ff.get_atom_type("protein-CT").expect("atom type not found");
 

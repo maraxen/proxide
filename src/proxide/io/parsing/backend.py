@@ -378,7 +378,8 @@ def load_rust(
       extract_dihedrals: Whether to compute backbone dihedrals (default: False).
       populate_physics: Whether to parameterize for MD (requires `force_field_name`).
       force_field_name: Path to a force field XML file, e.g.
-        ``str(resolve_force_field_path("protein.ff14SB.xml"))``. A bare file name is not opened.
+        ``str(resolve_force_field_path("protein.ff14SB.xml"))``. A bare file name is not
+        looked up in the shipped assets.
       add_hydrogens: Whether to add missing geometric hydrogens (default: True).
       infer_bonds: Whether to infer bond connectivity (default: False).
       return_type: target class ("Protein" or "AtomicSystem").
