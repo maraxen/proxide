@@ -61,19 +61,6 @@ def _int_tuple_or_none(value: Any) -> tuple[int, ...] | None:
   return tuple(int(i) for i in value)
 
 
-def _gap_list_fields(rust_dict: Any) -> dict[str, tuple[int, ...] | None]:
-  """The four parameter gap lists of a parser dict, as Protein keyword arguments."""
-  return {
-    name: _int_tuple_or_none(rust_dict.get(name))
-    for name in (
-      "missing_charge_atoms",
-      "missing_nonbonded_atoms",
-      "missing_bond_params",
-      "missing_angle_params",
-    )
-  }
-
-
 def _describe_missing_residue(protein: Any, res_idx: int) -> str:
   """Name a residue for the missing-atom message, from the fields the Protein holds.
 
@@ -777,7 +764,10 @@ class Protein:
         if rust_dict.get("unplaced_residues") is not None
         else None,
         missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
-        **_gap_list_fields(rust_dict),
+        missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
+        missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
+        missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
+        missing_angle_params=_int_tuple_or_none(rust_dict.get("missing_angle_params")),
       )
 
     # Flat format (Full)
@@ -853,7 +843,10 @@ class Protein:
       if rust_dict.get("unparameterized_atoms") is not None
       else None,
       missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
-      **_gap_list_fields(rust_dict),
+      missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
+      missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
+      missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
+      missing_angle_params=_int_tuple_or_none(rust_dict.get("missing_angle_params")),
       bonds=convert(rust_dict["bonds"]) if rust_dict.get("bonds") is not None else None,
       bond_params=convert(rust_dict.get("bond_params"), dtype=np.float32)
       if rust_dict.get("bond_params") is not None
