@@ -124,7 +124,7 @@ fn every_shipped_xml_loads_non_empty_or_errors() {
             Ok(ff) => assert!(!is_empty(&ff), "{rel} returned an empty force field as Ok"),
             Err(err) => {
                 let kind = match &err {
-                    ParseError::UnsupportedInclude(targets) => {
+                    ParseError::UnsupportedInclude { targets, .. } => {
                         let text = std::fs::read_to_string(path).expect("readable XML");
                         let declared = text.matches("<Include ").count();
                         assert_eq!(targets.len(), declared, "{rel}: {targets:?}");
@@ -137,7 +137,7 @@ fn every_shipped_xml_loads_non_empty_or_errors() {
                     ParseError::EmptyForceField(_) => Kind::Empty,
                     ParseError::NotImplemented(_) => Kind::NotImplemented,
                     ParseError::MissingAttribute(_) => Kind::MissingAttribute,
-                    ParseError::UnsupportedLennardJonesForce => Kind::LennardJones,
+                    ParseError::UnsupportedLennardJonesForce { .. } => Kind::LennardJones,
                     other => panic!("{rel}: unexpected error {other}"),
                 };
                 errors.insert(rel, kind);

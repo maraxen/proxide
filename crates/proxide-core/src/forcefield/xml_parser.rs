@@ -41,34 +41,40 @@ pub enum ParseError {
     UnsupportedImproperOrdering(String),
 
     #[error(
-        "<Include> is not supported: the force field includes [{}], which would not be loaded",
-        .0.join(", ")
+        "<Include> is not supported in {file}: the force field includes [{}], which would not be \
+         loaded",
+        .targets.join(", ")
     )]
-    UnsupportedInclude(Vec<String>),
+    UnsupportedInclude { file: String, targets: Vec<String> },
 
     #[error("Force field '{0}' is empty: no supported parameters or templates were parsed")]
     EmptyForceField(String),
 
     #[error(
-        "<LennardJonesForce> is not supported: proxide does not read it, so the force field \
-         would load without its Lennard-Jones parameters"
+        "<LennardJonesForce> is not supported in {file}: proxide does not read it, so the force \
+         field would load without its Lennard-Jones parameters"
     )]
-    UnsupportedLennardJonesForce,
+    UnsupportedLennardJonesForce { file: String },
+
+    /// The file has no harmonic bond and no harmonic angle, so there is no bonded geometry to
+    /// read. A file of templates alone is not a geometry source.
+    #[error("{file} has no bonds and no angles: there is no bonded geometry to read")]
+    NoBondedGeometry { file: String },
 }
 
 /// Parse a force field XML file
 pub fn parse_forcefield_xml(path: &str) -> Result<ForceField, ParseError> {
-    let path = Path::new(path);
-    let file = File::open(path)?;
+    let file_path = Path::new(path);
+    let file = File::open(file_path)?;
     let reader = BufReader::new(file);
 
-    let name = path
+    let name = file_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_string();
 
-    parse_xml_reader(reader, name)
+    parse_xml_reader_in(reader, name, path)
 }
 
 /// Parse from any reader
@@ -81,9 +87,21 @@ pub fn parse_xml_reader<R: std::io::BufRead>(
     reader: R,
     name: String,
 ) -> Result<ForceField, ParseError> {
-    let (document, has_lennard_jones_force) = read_document(reader)?;
+    let file = name.clone();
+    parse_xml_reader_in(reader, name, &file)
+}
+
+/// [`parse_xml_reader`] for a document read from `file`, which the errors name.
+fn parse_xml_reader_in<R: std::io::BufRead>(
+    reader: R,
+    name: String,
+    file: &str,
+) -> Result<ForceField, ParseError> {
+    let (document, has_lennard_jones_force) = read_document(reader, file)?;
     if has_lennard_jones_force {
-        return Err(ParseError::UnsupportedLennardJonesForce);
+        return Err(ParseError::UnsupportedLennardJonesForce {
+            file: file.to_string(),
+        });
     }
     parse_sections(&document, name)
 }
@@ -126,15 +144,15 @@ impl BondedGeometry {
 /// accepts files with `<LennardJonesForce>`, which [`parse_forcefield_xml`]
 /// rejects. `<Include>` is still an error.
 pub fn parse_bonded_geometry_only_xml(path: &str) -> Result<BondedGeometry, ParseError> {
-    let path = Path::new(path);
-    let reader = BufReader::new(File::open(path)?);
-    let name = path
+    let file_path = Path::new(path);
+    let reader = BufReader::new(File::open(file_path)?);
+    let name = file_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("unknown")
         .to_string();
 
-    parse_bonded_geometry_only_reader(reader, name)
+    parse_bonded_geometry_in(reader, name, path)
 }
 
 /// [`parse_bonded_geometry_only_xml`] for any reader
@@ -142,8 +160,25 @@ pub fn parse_bonded_geometry_only_reader<R: std::io::BufRead>(
     reader: R,
     name: String,
 ) -> Result<BondedGeometry, ParseError> {
-    let (document, _) = read_document(reader)?;
-    parse_sections(&document, name).map(BondedGeometry)
+    let file = name.clone();
+    parse_bonded_geometry_in(reader, name, &file)
+}
+
+/// [`parse_bonded_geometry_only_reader`] for a document read from `file`, which the errors name.
+/// A document with neither harmonic bonds nor harmonic angles is an error: it has no geometry.
+fn parse_bonded_geometry_in<R: std::io::BufRead>(
+    reader: R,
+    name: String,
+    file: &str,
+) -> Result<BondedGeometry, ParseError> {
+    let (document, _) = read_document(reader, file)?;
+    let ff = parse_sections(&document, name)?;
+    if ff.harmonic_bonds.is_empty() && ff.harmonic_angles.is_empty() {
+        return Err(ParseError::NoBondedGeometry {
+            file: file.to_string(),
+        });
+    }
+    Ok(BondedGeometry(ff))
 }
 
 /// Parse the supported sections of a document already checked by [`read_document`]
@@ -200,7 +235,10 @@ fn parse_sections(document: &[u8], name: String) -> Result<ForceField, ParseErro
 ///
 /// Errors on `<Include>`. Returns the bytes and whether `<LennardJonesForce>`
 /// occurs, which each entry point handles itself.
-fn read_document<R: std::io::BufRead>(mut reader: R) -> Result<(Vec<u8>, bool), ParseError> {
+fn read_document<R: std::io::BufRead>(
+    mut reader: R,
+    file: &str,
+) -> Result<(Vec<u8>, bool), ParseError> {
     let mut document = Vec::new();
     reader.read_to_end(&mut document)?;
 
@@ -228,7 +266,10 @@ fn read_document<R: std::io::BufRead>(mut reader: R) -> Result<(Vec<u8>, bool), 
     }
 
     if !includes.is_empty() {
-        return Err(ParseError::UnsupportedInclude(includes));
+        return Err(ParseError::UnsupportedInclude {
+            file: file.to_string(),
+            targets: includes,
+        });
     }
     Ok((document, has_lennard_jones_force))
 }
@@ -998,7 +1039,7 @@ mod tests {
 
     fn include_targets(xml: &str) -> Vec<String> {
         match parse_xml_reader(xml.as_bytes(), "test".to_string()) {
-            Err(ParseError::UnsupportedInclude(targets)) => targets,
+            Err(ParseError::UnsupportedInclude { targets, .. }) => targets,
             other => panic!("expected UnsupportedInclude, got {other:?}"),
         }
     }
@@ -1079,7 +1120,7 @@ mod tests {
         for xml in [WITH_LJ, nested] {
             let err = parse_xml_reader(xml.as_bytes(), "test".to_string()).unwrap_err();
             assert!(
-                matches!(err, ParseError::UnsupportedLennardJonesForce),
+                matches!(err, ParseError::UnsupportedLennardJonesForce { .. }),
                 "{err:?}"
             );
             assert!(err.to_string().contains("LennardJonesForce"), "{err}");
@@ -1104,7 +1145,66 @@ mod tests {
             r#"<ForceField><Include file="x.xml"/></ForceField>"#.as_bytes(),
             "test".to_string(),
         );
-        assert!(matches!(res, Err(ParseError::UnsupportedInclude(_))));
+        assert!(matches!(res, Err(ParseError::UnsupportedInclude { .. })));
+    }
+
+    /// A temporary file that is removed when the test ends, even if an assertion panics.
+    struct TempXml(std::path::PathBuf);
+
+    impl TempXml {
+        fn new(stem: &str, contents: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("sp236_parser_{stem}_{}.xml", std::process::id()));
+            std::fs::write(&path, contents).expect("write temp force field");
+            TempXml(path)
+        }
+
+        fn path_str(&self) -> &str {
+            self.0.to_str().expect("UTF-8 temp path")
+        }
+    }
+
+    impl Drop for TempXml {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn sp236_parser_geometry_only_raises_without_bonds_and_angles() {
+        // Template-only file: atom types and residues, no HarmonicBondForce or angles.
+        let xml = r#"<ForceField>
+          <AtomTypes><Type name="C" class="C" element="C" mass="12.01"/></AtomTypes>
+          <Residues><Residue name="A"><Atom name="C1" type="C"/></Residue></Residues>
+        </ForceField>"#;
+        let file = TempXml::new("geometry_empty", xml);
+        let res = parse_bonded_geometry_only_xml(file.path_str());
+        assert!(
+            res.is_err(),
+            "a file with no bonds and no angles must raise"
+        );
+        let message = res.err().expect("error").to_string();
+        assert!(message.contains(file.path_str()), "{message}");
+    }
+
+    #[test]
+    fn sp236_parser_lennard_jones_error_names_the_file() {
+        let file = TempXml::new("lennard_jones", WITH_LJ);
+        let message = parse_forcefield_xml(file.path_str())
+            .expect_err("LennardJonesForce must raise")
+            .to_string();
+        assert!(message.contains(file.path_str()), "{message}");
+    }
+
+    #[test]
+    fn sp236_parser_include_error_names_the_file() {
+        let xml = r#"<ForceField><Include file="other.xml"/></ForceField>"#;
+        let file = TempXml::new("include", xml);
+        let message = parse_forcefield_xml(file.path_str())
+            .expect_err("Include must raise")
+            .to_string();
+        assert!(message.contains(file.path_str()), "{message}");
+        assert!(message.contains("other.xml"), "{message}");
     }
 
     #[test]

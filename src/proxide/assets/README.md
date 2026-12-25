@@ -47,7 +47,7 @@ assets/
 
 ### Water Models
 - `tip3p_standard.xml` - TIP3P
-- `opc_standard.xml` - OPC (recommended)
+- `opc_standard.xml` - OPC (includes other files; raises, see below)
 - `tip4pew_standard.xml` - TIP4P-Ew
 
 ### Implicit Solvent (GBSA-OBC)
@@ -57,7 +57,7 @@ assets/
 - `amber96_obc.xml` - GBSA-OBC parameters for Amber96
 
 ### CHARMM
-- `charmm36.xml` - CHARMM36 (complete)
+- `charmm36.xml` - CHARMM36 (includes other files; raises, see below)
 - `charmm36_protein.xml` - CHARMM36 proteins only
 
 `charmm36.xml`, `opc_standard.xml` and `openmm_bundled/amber*-all.xml` only
