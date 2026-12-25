@@ -96,7 +96,8 @@ from proxide.physics.force_fields import resolve_force_field_path
 
 # Configure parsing options
 spec = OutputSpec(
-    add_hydrogens=True,             # Add missing geometric hydrogens
+    # Use a file that already has its hydrogens: add_hydrogens=True gives wrong structures (see CHANGELOG)
+    add_hydrogens=False,
     infer_bonds=True,               # Infer connectivity if missing
     parameterize_md=True,           # Compute MD parameters
     # force_field opens a literal path, so pass the resolved file as a string
