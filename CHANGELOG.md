@@ -11,7 +11,7 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-23
+## [0.3.1] - 2026-12-25
 
 A patch release for wrong force-field values that were assigned without an error. If you used 0.3.0 or earlier with `parameterize_md=True` and an Amber protein, DNA or RNA force field, about half of the improper torsions could be missing (see **Fixed**). Also check results from ff19SB through `load_force_field`, from a CHARMM36 file, and from a force-field name under `openmm_bundled/` or `amber/`. Several calls that returned wrong values now raise. The Cargo workspace is `0.3.1-alpha.1` (crates.io stays pre-release).
 
