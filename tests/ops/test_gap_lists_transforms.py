@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from proxide.ops.transforms import (
+  _concat_atom_gap_list,
   _crop_atom_gap_list,
   concatenate_proteins_for_inter_mode,
   pad_and_collate_proteins,
@@ -103,6 +104,56 @@ def test_missing_parameter_lists_concatenate_with_an_unknown_input_is_unknown(ch
   assert joined.missing_nonbonded_atoms is not None
 
 
+def test_missing_parameter_lists_concatenate_three_unequal_inputs_accumulates_offsets(chains):
+  """The third input is offset by the atoms of both inputs before it, not by the second alone."""
+  n_atoms = chains["n_atoms"]
+  max_length = n_atoms // 2
+  start = (n_atoms - max_length) // 2
+  end = start + max_length
+  small = truncate_protein(chains["a"], max_length, strategy="center_crop")
+
+  joined = concatenate_proteins_for_inter_mode([chains["a"], chains["b"], small])
+
+  third = [2 * n_atoms + i - start for i in chains["charge"] if start <= i < end]
+  assert third, "the window must hold a gap, or the third offset is not checked"
+  expected = chains["charge"] + [n_atoms + i for i in chains["charge"]] + third
+  assert list(np.asarray(joined.missing_charge_atoms).ravel()) == expected
+
+
+def test_missing_parameter_lists_crop_window_is_half_open():
+  """An atom at the window's end is outside it, and one at its start is inside."""
+  assert _crop_atom_gap_list(_per_atom_stub(), (2, 5, 14, 15), 5, 15) == (0, 9)
+
+
+def test_missing_parameter_lists_crop_of_a_non_per_atom_layout_is_unknown():
+  """Atom indices in a residue or Atom37 layout do not move with a crop: the list is unknown."""
+  assert _crop_atom_gap_list(_gap_stub((2,), atom_names=None), (2,), 0, 40) is None
+
+
+def test_missing_parameter_lists_concatenate_of_a_non_per_atom_input_is_unknown():
+  """A residue-layout input has no atom offsets, so the joined atom list is unknown."""
+  per_atom = _gap_stub((1,))
+  residue_layout = _gap_stub((1,), atom_names=None)
+
+  assert _concat_atom_gap_list([per_atom, residue_layout], "missing_charge_atoms") is None
+
+
+def test_missing_parameter_lists_concatenate_of_a_model_stack_is_unknown():
+  """A stack of models has no single atom numbering to offset, so the list is unknown."""
+  per_atom = _gap_stub((1,))
+  stacked = _gap_stub((1,), n_models=2)
+
+  assert _concat_atom_gap_list([per_atom, stacked], "missing_charge_atoms") is None
+
+
+def test_missing_parameter_lists_concatenate_of_an_unknown_input_is_unknown_helper():
+  """The helper, without the Protein fields around it: one unknown input makes the join unknown."""
+  known = _gap_stub((1,))
+  unknown = _gap_stub(None)
+
+  assert _concat_atom_gap_list([known, unknown], "missing_charge_atoms") is None
+
+
 def test_missing_parameter_lists_stack_is_unknown(chains):
   """A batch row cannot carry its own gap list, so the stacked batch does not claim one."""
   batch = pad_and_collate_proteins([chains["a"], chains["b"]])
@@ -111,6 +162,18 @@ def test_missing_parameter_lists_stack_is_unknown(chains):
   assert batch.missing_nonbonded_atoms is None
   assert batch.missing_bond_params is None
   assert batch.missing_angle_params is None
+
+
+def _gap_stub(indices, *, atom_names=("N",), n_models=1):
+  """A per-atom (or residue-layout) stand-in with the gap list and fields the helpers read."""
+
+  class _Stub:
+    missing_charge_atoms = None if indices is None else tuple(indices)
+    coordinates = np.zeros((40, 3))
+
+  _Stub.atom_names = atom_names
+  _Stub.n_models = n_models
+  return _Stub()
 
 
 def _per_atom_stub():

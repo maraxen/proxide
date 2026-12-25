@@ -293,8 +293,10 @@ class Protein:
     default=None, pytree_node=False
   )
   # Gap lists from the parameterizer (Rust `MDParameters`), with equal contents. None means
-  # unknown (no parameterization here, or an older file); () means parameterized and none
-  # missing. Atom lists index the atoms; bond and angle lists index `bonds` and `angles`.
+  # unknown (no parameterization here, or an older file). The two atom lists cover only the
+  # atoms matched to a template atom: an atom with no template match is in
+  # `unparameterized_atoms`, not here, so () does not mean that every atom has parameters.
+  # Bond and angle lists index `bonds` and `angles`; () there means no listed bond or angle.
   missing_charge_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
   missing_nonbonded_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
   missing_bond_params: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)

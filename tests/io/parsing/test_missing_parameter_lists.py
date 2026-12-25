@@ -7,12 +7,15 @@ except that the bond and angle indices name entries of `Protein.bonds` and `Prot
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from proxide import CoordFormat
 from proxide.io.parsing.backend import load_rust
 from tests.gap_list_fixtures import (
+  UBQ_PDB,
   _edited_forcefield,
   _fully_known,
   _expected_bonds_and_angles,
@@ -116,3 +119,53 @@ def test_missing_atom_lists_in_atom37_index_the_flat_atoms(tmp_path, field):
     )
   )
   assert list(getattr(protein, field)) == expected
+
+
+def test_missing_parameter_lists_are_empty_when_an_unmatched_atom_is_unparameterized(tmp_path):
+  """An atom that matches no template atom is not in the atom gap lists. Those lists are empty
+  for an unedited ff14SB, yet the atom is in `unparameterized_atoms`: that is why an empty atom
+  list does not mean that every atom has parameters."""
+  from proxide.physics.force_fields.loader import resolve_force_field_path
+
+  atom_lines = [line for line in UBQ_PDB.read_text().splitlines() if line.startswith("ATOM  ")]
+  ion = "HETATM 9999 ZN    ZN A 999      10.000  10.000  10.000  1.00  0.00          ZN"
+  pdb = tmp_path / "ubq_with_zn.pdb"
+  pdb.write_text("\n".join([*atom_lines, "TER", ion, "END", ""]))
+  unedited = str(resolve_force_field_path("protein.ff14SB.xml"))
+  n_protein = len(atom_lines)
+
+  protein = _load(pdb, Path(unedited))
+
+  assert list(protein.missing_charge_atoms) == []
+  assert list(protein.missing_nonbonded_atoms) == []
+  assert protein.unparameterized_atoms is not None
+  assert list(np.asarray(protein.unparameterized_atoms)) == [n_protein]
+
+
+def test_missing_atom_lists_after_an_atom37_chain_filter_are_unknown(tmp_path):
+  """The Atom37 chain filter works on residues, which the atom lists do not index: None, not ()."""
+  forcefield = _edited_forcefield(tmp_path)
+  pdb = _two_chain_pdb(tmp_path)
+  protein = next(
+    iter(
+      load_rust(
+        pdb,
+        coord_format=CoordFormat.Atom37,
+        add_hydrogens=False,
+        populate_physics=True,
+        force_field_name=str(forcefield),
+        return_type="Protein",
+        chain_id="B",
+      )
+    )
+  )
+
+  assert protein.missing_charge_atoms is None
+  assert protein.missing_nonbonded_atoms is None
+
+
+def test_remap_of_an_unknown_atom_list_stays_unknown():
+  """The chain filter's remap keeps an unknown list unknown, not an empty tuple."""
+  from proxide.io.parsing.backend import _remap_atom_indices
+
+  assert _remap_atom_indices(None, np.array([True, False, True])) is None
