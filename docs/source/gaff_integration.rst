@@ -50,7 +50,9 @@ You can also parameterize a structure using an OpenMM-style XML force field file
         parameterize_md=True,
         # OutputSpec.force_field opens a literal path, so pass the resolved file as a string
         force_field=str(resolve_force_field_path("protein.ff14SB.xml")),
-        add_hydrogens=True,  # Often required for parameterization
+        # The file must already have its hydrogens, placed for example by OpenMM's
+        # Modeller.addHydrogens. add_hydrogens=True gives wrong structures (see CHANGELOG).
+        add_hydrogens=False,
     )
 
     protein = parse_structure("1crn.pdb", spec=spec)
