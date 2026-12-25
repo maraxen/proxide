@@ -7,11 +7,14 @@ unsupported sections are ignored without an error. Nothing here runs sync_forcef
 
 from __future__ import annotations
 
+import doctest
 import re
+import shutil
 from pathlib import Path
 
 import pytest
 
+from proxide.io.parsing.backend import parse_structure
 from proxide.physics.force_fields.loader import load_force_field
 
 REPO = Path(__file__).resolve().parents[2]
@@ -19,6 +22,7 @@ ASSETS_README = REPO / "src" / "proxide" / "assets" / "README.md"
 SYNC_SCRIPT = REPO / "scripts" / "sync_forcefields.py"
 CHANGELOG = REPO / "CHANGELOG.md"
 CONFIND_ERROR = REPO / "crates" / "proxide-confind" / "src" / "error.rs"
+README_TEXT = (REPO / "README.md").read_text()
 
 CONFIND_VARIANTS = (
   "EmptyRotamerBin",
@@ -66,3 +70,40 @@ def test_changelog_names_the_four_confind_variants():
 
 def test_changelog_lacks_the_stale_ignored_sections_sentence():
   assert STALE_SENTENCE not in CHANGELOG.read_text()
+
+
+# FR-19: the force_field examples in the README and in OutputSpec / parse_structure work as
+# printed. Each example runs in a temporary directory, with the input structure it names copied
+# there. The only edit is the input path, which the example leaves as a placeholder.
+CRAMBIN = REPO / "crates" / "proxide-io" / "tests" / "data" / "1CRN.pdb"
+
+
+def _readme_force_field_example() -> str:
+  section = README_TEXT.split("### Force Field Parameterization", 1)[1].split("\n### ", 1)[0]
+  match = re.search(r"```python\n(.*?)```", section, re.S)
+  assert match, "no python block under 'Force Field Parameterization'"
+  return match.group(1)
+
+
+def test_readme_force_field_example_runs(tmp_path, monkeypatch):
+  monkeypatch.chdir(tmp_path)
+  shutil.copy(CRAMBIN, tmp_path / "structure.pdb")
+  code = _readme_force_field_example().replace("path/to/structure.pdb", "structure.pdb")
+  assert "structure.pdb" in code
+  exec(compile(code, "README.md", "exec"), {})  # noqa: S102 -- the documented example, as printed
+
+
+def test_outputspec_force_field_example_runs(tmp_path, monkeypatch):
+  """The ``MD Parameterization`` example in the ``parse_structure`` docstring, as a doctest."""
+  monkeypatch.chdir(tmp_path)
+  shutil.copy(CRAMBIN, tmp_path / "1crn.pdb")
+  doc = parse_structure.__doc__ or ""
+  assert "MD Parameterization" in doc, "the docstring example moved; update the test"
+  section = doc.split("**MD Parameterization:**", 1)[1].split("**Keep all altloc", 1)[0]
+  parser = doctest.DocTestParser()
+  examples = parser.get_examples(section)
+  assert len(examples) >= 3, "expected the import, the OutputSpec and the parse with its shape"
+  test = doctest.DocTest(examples, {"parse_structure": parse_structure}, "MD example", None, 0, section)
+  runner = doctest.DocTestRunner(verbose=False)
+  runner.run(test, out=lambda text: pytest.fail(text), clear_globs=True)
+  assert runner.failures == 0

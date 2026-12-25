@@ -761,7 +761,10 @@ def parse_structure(
 
       **MD Parameterization:**
       >>> from proxide import OutputSpec
-      >>> spec = OutputSpec(parameterize_md=True, force_field="protein.ff14SB.xml")
+      >>> from proxide.physics.force_fields import resolve_force_field_path
+      >>> # force_field opens a literal path, so pass the resolved file as a string
+      >>> ff = str(resolve_force_field_path("protein.ff14SB.xml"))
+      >>> spec = OutputSpec(parameterize_md=True, force_field=ff)
       >>> protein = parse_structure("1crn.pdb", spec)
       >>> protein.charges.shape
       (327,)

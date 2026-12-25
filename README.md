@@ -92,13 +92,15 @@ Proxide can automatically assign force field parameters (charges, radii, etc.) v
 
 ```python
 from proxide import parse_structure, OutputSpec
+from proxide.physics.force_fields import resolve_force_field_path
 
 # Configure parsing options
 spec = OutputSpec(
     add_hydrogens=True,             # Add missing geometric hydrogens
     infer_bonds=True,               # Infer connectivity if missing
     parameterize_md=True,           # Compute MD parameters
-    force_field="protein.ff14SB.xml" # Use standard AMBER force field
+    # force_field opens a literal path, so pass the resolved file as a string
+    force_field=str(resolve_force_field_path("protein.ff14SB.xml")),  # Standard AMBER force field
 )
 
 # Parse and parameterize in one step
@@ -106,7 +108,7 @@ protein = parse_structure("path/to/structure.pdb", spec)
 
 # Access MD parameters
 print(protein.charges)  # Partial charges
-print(protein.sigma)    # Lennard-Jones sigma
+print(protein.sigmas)   # Lennard-Jones sigma
 ```
 
 ### Trajectory Parsing
