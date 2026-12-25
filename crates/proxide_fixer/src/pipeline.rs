@@ -2309,9 +2309,11 @@ mod tests {
         let path = dir.join("no_ala.xml");
         std::fs::write(
             &path,
-            // Not empty (an empty force field is rejected) but without ALA.
+            // One bond, because a file without bonded geometry is rejected, but no ALA.
             "<ForceField><AtomTypes><Type name=\"C\" class=\"C\" element=\"C\" mass=\"12.01\"/>\
-             </AtomTypes><Residues></Residues></ForceField>",
+             </AtomTypes><Residues></Residues><HarmonicBondForce>\
+             <Bond class1=\"C\" class2=\"C\" length=\"0.15\" k=\"1000.0\"/>\
+             </HarmonicBondForce></ForceField>",
         )
         .unwrap();
         let empty = load_charmm_ideals(path.to_str().unwrap()).unwrap();

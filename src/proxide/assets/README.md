@@ -58,7 +58,7 @@ assets/
 
 ### CHARMM
 - `charmm36.xml` - CHARMM36 (includes other files; raises, see below)
-- `charmm36_protein.xml` - CHARMM36 proteins only (has a `<LennardJonesForce>` block; raises, see below)
+- `charmm36_protein.xml` - CHARMM36 proteins only (`<LennardJonesForce>`; raises, see below)
 
 `charmm36.xml`, `opc_standard.xml` and `openmm_bundled/amber*-all.xml` only
 `<Include>` other files. proxide does not resolve includes and raises an error
