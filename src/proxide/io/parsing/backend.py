@@ -377,7 +377,8 @@ def load_rust(
       chain_id: Filter results to specific chain ID(s).
       extract_dihedrals: Whether to compute backbone dihedrals (default: False).
       populate_physics: Whether to parameterize for MD (requires `force_field_name`).
-      force_field_name: Name/path of force field XML (e.g. "protein.ff14SB.xml").
+      force_field_name: Path to a force field XML file, e.g.
+        ``str(resolve_force_field_path("protein.ff14SB.xml"))``. A bare file name is not opened.
       add_hydrogens: Whether to add missing geometric hydrogens (default: True).
       infer_bonds: Whether to infer bond connectivity (default: False).
       return_type: target class ("Protein" or "AtomicSystem").
@@ -960,7 +961,8 @@ def load_forcefield_rust(file_path: str | Path) -> ForceFieldData:
       ValueError: If parsing fails
 
   Example:
-      >>> ff = load_forcefield_rust("protein.ff19SB.xml")
+      >>> from proxide.physics.force_fields import resolve_force_field_path
+      >>> ff = load_forcefield_rust(str(resolve_force_field_path("protein.ff14SB.xml")))
       >>> print(f"Loaded {ff.num_atom_types} atom types")
       >>> ala = ff.get_residue("ALA")
       >>> print(f"ALA has {len(ala['atoms'])} atoms")

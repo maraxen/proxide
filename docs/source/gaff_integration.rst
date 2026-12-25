@@ -3,7 +3,8 @@ GAFF and MD Parameterization
 
 Proxide supports assigning GAFF (General Amber Force Field) atom types and full Molecular Dynamics (MD) parameterization via its Rust backend.
 
-This functionality is accessible through the :class:`~proxide.io.parsing.rust.OutputSpec` class.
+This functionality is accessible through the :class:`~proxide.io.parsing.backend.OutputSpec` class,
+which is passed to :func:`~proxide.io.parsing.backend.parse_structure` as ``spec``.
 
 Assigning GAFF Atom Types
 -------------------------
@@ -11,27 +12,27 @@ Assigning GAFF Atom Types
 To assign GAFF atom types to a small molecule or protein, you need to:
 
 1. Enable **infer_bonds** (required for ring perception and aromaticity detection).
-2. Set **force_field** to ``"gaff"``.
+2. Set **force_field** to the GAFF XML file. ``OutputSpec.force_field`` opens a literal path,
+   so pass the resolved file as a string.
 
 .. code-block:: python
 
-    from proxide.io.parsing import rust
+    from proxide.io.parsing.backend import OutputSpec, parse_structure
+    from proxide.physics.force_fields import resolve_force_field_path
 
     # Create configuration
-    spec = rust.OutputSpec()
-    spec.force_field = "gaff"
-    spec.infer_bonds = True
-    spec.include_hetatm = True  # If loading a ligand
-    
-    # helper for debugging
-    spec.error_mode = rust.ErrorMode.Warn
+    spec = OutputSpec(
+        parameterize_md=True,
+        force_field=str(resolve_force_field_path("gaff.xml")),
+        infer_bonds=True,
+        include_hetatm=True,  # If loading a ligand
+    )
 
     # Load structure
-    system = rust.parse_structure("ligand.pdb", spec=spec)
+    system = parse_structure("ligand.pdb", spec=spec)
 
-    # Access atom types
+    # Access atom types: an empty string marks an atom with no GAFF template
     print("Atom Types:", system.atom_types)
-    # ['ca', 'ca', 'ca', ... 'ha', 'ha']
 
     # Access topology
     print("Bonds shape:", system.bonds.shape)
@@ -44,14 +45,17 @@ You can also parameterize a structure using an OpenMM-style XML force field file
 
 .. code-block:: python
 
-    from proxide.io.parsing import rust
+    from proxide.io.parsing.backend import OutputSpec, parse_structure
+    from proxide.physics.force_fields import resolve_force_field_path
 
-    spec = rust.OutputSpec()
-    spec.parameterize_md = True
-    spec.force_field = "amber14/protein.ff14SB.xml"  # Path to XML file
-    spec.add_hydrogens = True  # Often required for parameterization
+    spec = OutputSpec(
+        parameterize_md=True,
+        # OutputSpec.force_field opens a literal path, so pass the resolved file as a string
+        force_field=str(resolve_force_field_path("protein.ff14SB.xml")),
+        add_hydrogens=True,  # Often required for parameterization
+    )
 
-    protein = rust.parse_structure("1crn.pdb", spec=spec)
+    protein = parse_structure("1crn.pdb", spec=spec)
 
     # Access MD parameters
     print("Charges:", protein.charges)
@@ -71,9 +75,14 @@ The returned :class:`~proxide.core.containers.Protein` object (which inherits fr
 Topology Graph
 ^^^^^^^^^^^^^^
 
-You can access the sparse adjacency matrix for graph neural networks:
+``bonds`` is an (N, 2) array of atom index pairs. Build a sparse adjacency matrix from it
+with scipy if a graph neural network needs one:
 
 .. code-block:: python
 
-    adj_matrix = protein.topology
-    # returns scipy.sparse.csr_matrix
+    import numpy as np
+    import scipy.sparse as sp
+
+    n_atoms = protein.charges.shape[0]  # one entry per atom
+    i, j = np.asarray(protein.bonds).T
+    adj_matrix = sp.coo_matrix((np.ones(len(i)), (i, j)), shape=(n_atoms, n_atoms)).tocsr()
