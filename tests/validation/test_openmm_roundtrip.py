@@ -65,7 +65,6 @@ class TestOpenMMRoundTrip:
         topology = system.to_openmm_topology()
         omm_system = system.to_openmm_system(
             nonbonded_cutoff=1.0,  # nm
-            use_switching_function=False,
         )
 
         # Verify forces were added

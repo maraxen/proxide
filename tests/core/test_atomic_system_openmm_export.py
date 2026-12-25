@@ -1,4 +1,6 @@
 
+from pathlib import Path
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -41,6 +43,10 @@ def test_openmm_exclusions_and_scaling():
         bonds=bonds,
         angles=angles,
         proper_dihedrals=dihedrals,
+        # Bonded parameters: bonds are written only with params (sprint 236 FR-24).
+        bond_params=jnp.array([[1.5, 300.0], [1.5, 300.0], [1.5, 300.0]]),
+        angle_params=jnp.array([[1.9, 50.0], [1.9, 50.0]]),  # radians, kcal/mol/rad^2
+        dihedral_params=jnp.array([[3.0, 0.0, 0.5]]),
     )
     
     # Use standard AMBER scaling
@@ -121,7 +127,7 @@ def test_openmm_projector_registry_points_at_project_to_openmm_system():
 
 
 @requires_optional("openmm", extra="openmm")
-def test_protein_openmm_masses_follow_its_elements_not_carbon():
+def test_protein_openmm_masses_follow_its_elements_not_carbon(tmp_path):
     """Review #8: Protein.to_openmm_system built an EMPTY topology, so the
     projector gave every atom carbon's 12.011 amu. Masses must follow the
     Protein's own elements; a system without elements must raise."""
@@ -130,12 +136,40 @@ def test_protein_openmm_masses_follow_its_elements_not_carbon():
 
     from proxide import CoordFormat, OutputSpec, parse_structure
 
-    protein = parse_structure("tests/data/5awl.pdb", OutputSpec(coord_format=CoordFormat.Full))
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    # Protein atoms only (ATOM records), hydrogens placed by OpenMM from the force field. A
+    # structure with missing template atoms is refused (sprint 236), and the 12 waters of
+    # the file have no ff14SB parameters, so the copy keeps the protein records only.
+    from openmm import app
+
+    ff_path = str(resolve_force_field_path("protein.ff14SB.xml"))
+    heavy = tmp_path / "5awl_protein.pdb"
+    heavy.write_text("".join(
+        line for line in Path("tests/data/5awl.pdb").read_text().splitlines(keepends=True)
+        if line.startswith(("ATOM", "TER", "END"))
+    ))
+    pdb = app.PDBFile(str(heavy))
+    modeller = app.Modeller(pdb.topology, pdb.positions)
+    modeller.addHydrogens(app.ForceField(ff_path))
+    complete = tmp_path / "5awl_protonated.pdb"
+    with open(complete, "w") as handle:
+        app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
+    protein = parse_structure(
+        complete,
+        OutputSpec(
+            coord_format=CoordFormat.Full,
+            parameterize_md=True,
+            force_field=ff_path,
+            add_hydrogens=False,
+        ),
+    )
     omm = protein.to_openmm_system()
     masses = [omm.getParticleMass(i).value_in_unit(u.dalton) for i in range(omm.getNumParticles())]
     expected = [Element.getBySymbol(e.capitalize()).mass.value_in_unit(u.dalton) for e in protein.elements]
     assert masses == pytest.approx(expected)
-    assert {round(m, 3) for m in masses} == {12.011, 14.007, 15.999}  # C, N, O -- not all carbon
+    # C, N, O and H (from OpenMM's hydrogens) -- not all carbon
+    assert {12.011, 14.007, 15.999, 1.008} <= {round(m, 3) for m in masses}
 
     no_elements = AtomicSystem.from_arrays(coordinates=jnp.zeros((2, 3)), atom_mask=jnp.ones(2))
     with pytest.raises(ValueError, match="no element symbols"):

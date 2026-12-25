@@ -249,6 +249,15 @@ def truncate_protein(
     else tuple(
       (idx - start, name) for idx, name in protein.unplaced_residues if start <= idx < end
     ),
+    # On a per-atom (Full) structure the crop above works in atom units, so residue-indexed
+    # pairs cannot be remapped here: the list becomes unknown rather than wrong.
+    missing_template_atoms=None
+    if protein.missing_template_atoms is None or _is_per_atom_layout(protein)
+    else tuple(
+      (idx - start, name)
+      for idx, name in protein.missing_template_atoms
+      if start <= idx < end
+    ),
   )
 
 
@@ -390,6 +399,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       "mapping",
       "unk_residues",
       "unplaced_residues",
+      "missing_template_atoms",
     }
   )
   # Strip 0-d arrays, Python scalars, and empty sequences before tree_map(np.concatenate)
@@ -424,7 +434,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
         set(_string_valued_field_names(p))
         | set(string_fields)
         | set(meta)
-        | {"hetero", "unk_residues", "unplaced_residues"},
+        | {"hetero", "unk_residues", "unplaced_residues", "missing_template_atoms"},
       )
     )
     for p in proteins
@@ -453,6 +463,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     hetero=None,
     unk_residues=_concat_res_pairs("unk_residues"),
     unplaced_residues=_concat_res_pairs("unplaced_residues"),
+    missing_template_atoms=_concat_res_pairs("missing_template_atoms"),
     **meta,
   )
 
@@ -827,6 +838,7 @@ def _stack_padded_proteins(
       hetero=None,
       unk_residues=None,
       unplaced_residues=None,
+      missing_template_atoms=None,
     )
     for p in padded_proteins
   ]

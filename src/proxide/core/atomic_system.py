@@ -265,12 +265,30 @@ class AtomicSystem:
     return int(jnp.sum(self.topology.molecule_type == 2)) > 0
 
   def to_openmm_system(
-    self, coulomb14scale: float = 1.0, lj14scale: float = 1.0, **kwargs: Any
+    self,
+    coulomb14scale: float = 1.0,
+    lj14scale: float = 1.0,
+    nonbonded_cutoff: float | None = None,
   ) -> Any:
-    """Convert to OpenMM system."""
+    """Convert to an OpenMM System (energies checked against OpenMM, sprint 236 FR-24).
+
+    Angles and torsion phases are radians, as stored. Nonbonded exceptions and
+    box handling are described in ``projector.project_to_openmm_system``.
+    The system is unconstrained and has no implicit solvent. Its 1-4 pairs are the pairs
+    three bonds apart in the bond graph plus the ends of each proper dihedral. The
+    defaults of 1.0 for both scales mean full-strength 1-4 interactions, as before.
+    CMAP terms are refused (ValueError): AtomicSystem has no CMAP export.
+
+    Args:
+      coulomb14scale: Scale for 1-4 electrostatics, applied to the derived 1-4 pairs.
+      lj14scale: Scale for 1-4 Lennard-Jones, applied to the derived 1-4 pairs.
+      nonbonded_cutoff: Cutoff in nm. None gives NoCutoff without a box, and OpenMM's
+        default of 1.0 nm with one (CutoffPeriodic).
+
+    """
     from proxide.core.projector import OpenMMSpec, project_to_openmm_system
     spec = OpenMMSpec(coulomb14scale=coulomb14scale, lj14scale=lj14scale)
-    return project_to_openmm_system(self, spec, **kwargs)
+    return project_to_openmm_system(self, spec, nonbonded_cutoff=nonbonded_cutoff)
 
   def to_openmm_topology(self) -> Any:
     """Convert to OpenMM topology."""

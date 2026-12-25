@@ -47,6 +47,61 @@ def include_feature(feature_name: str, include_features: Sequence[str] | None) -
   return feature_name in include_features or "all" in include_features
 
 
+def _missing_template_pairs(value: Any) -> tuple[tuple[int, str], ...] | None:
+  """Parser output to Protein.missing_template_atoms: absent key stays None (unknown)."""
+  if value is None:
+    return None
+  return tuple((int(i), str(n)) for i, n in value)
+
+
+def _describe_missing_residue(protein: Any, res_idx: int) -> str:
+  """Name a residue for the missing-atom message, from the fields the Protein holds.
+
+  Residue name and number are used where the layout keeps them. The Full layout keeps no
+  residue names, so there the position is given as a 0-based index. The chain is named
+  whenever the Protein records it.
+  """
+  chain_of = protein.chain_index
+  chain_ids = protein.chain_ids
+  chain = ""
+  if chain_of is not None and chain_ids is not None and res_idx < len(chain_of):
+    chain = f" chain {chain_ids[int(chain_of[res_idx])]}"
+  names = protein.residue_names
+  numbers = protein.residue_index
+  if names is None or res_idx >= len(names):
+    return f"residue at 0-based index {res_idx}{chain} (residue names are not kept in Full)"
+  number = f" {int(numbers[res_idx])}" if numbers is not None and res_idx < len(numbers) else ""
+  return f"{names[res_idx]}{number}{chain} (0-based index {res_idx})"
+
+
+def _raise_missing_template_atoms(protein: Any, missing: tuple[tuple[int, str], ...]) -> None:
+  """Raise, naming the first few template atoms that the structure lacks, and the total."""
+  shown = [
+    f"{_describe_missing_residue(protein, res_idx)} atom {atom_name}"
+    for res_idx, atom_name in missing[:5]
+  ]
+  by_residue: dict[int, list[str]] = {}
+  for res_idx, atom_name in missing:
+    by_residue.setdefault(res_idx, []).append(atom_name)
+  cys_hint = ""
+  names = protein.residue_names
+  if names is not None and any(
+    names[r] == "CYS" and atoms == ["HG"] for r, atoms in by_residue.items() if r < len(names)
+  ):
+    cys_hint = (
+      " A cysteine missing only HG is probably in a disulfide: if its SG is bonded to another SG,"
+      " name both cysteines CYX (a bonded SG carries no HG, so adding H with Modeller"
+      " will not help)."
+    )
+  total = len(missing)
+  raise ValueError(
+    f"Protein.to_openmm_system: {total} template atoms are missing from the structure, "
+    f"e.g. {'; '.join(shown)}. Hydrogens are missing if the file had none: add them with "
+    "the force field (OpenMM's Modeller.addHydrogens) and parse with add_hydrogens=False."
+    + cys_hint
+  )
+
+
 def none_or_jnp(array: np.ndarray | None) -> jnp.ndarray | None:
   """Convert a numpy array to jnp array, or return None if input is None."""
   if array is None:
@@ -223,6 +278,13 @@ class Protein:
   unplaced_residues: tuple[tuple[int, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
+  # (res_idx, template atom name) for every template atom the structure lacks, from the
+  # parameterizer. None means unknown (not parameterized here, or an older file), which is
+  # not the same as () (parameterized, nothing missing). The OpenMM export refuses both
+  # a non-empty list and None; see Protein.to_openmm_system.
+  missing_template_atoms: tuple[tuple[int, str], ...] | None = struct.field(
+    default=None, pytree_node=False
+  )
 
   scale_matrix_vdw: Any | None = None
   scale_matrix_elec: Any | None = None
@@ -287,36 +349,163 @@ class Protein:
     """Return a new Protein instance with the specified fields replaced."""
     return dataclasses.replace(self, **kwargs)
 
-  def to_openmm_system(self, coulomb14scale: float = 1.0, lj14scale: float = 1.0) -> Any:
-    """Convert to OpenMM system."""
-    # Convert Protein to AtomicSystem or use its fields directly if possible
-    # Given the complexity of full conversion, we might need to be clever
-    # For now, let's assume we can create an AtomicSystem representation or access necessary fields.
-    # This is a simplification.
+  def to_openmm_system(
+    self,
+    coulomb14scale: float | None = None,
+    lj14scale: float | None = None,
+    nonbonded_cutoff: float | None = None,
+  ) -> Any:
+    """Export the parameterized Protein as an OpenMM System (sprint 236 FR-23).
+
+    Written: bonds, angles, torsions and impropers, nonbonded (charges, LJ,
+    exclusions and the 1-4 rows in ``pairs_14``/``exception_14_params``), and
+    CMAP when present (ff19SB). The 1-4 rows are already scaled, so the scale
+    arguments are refused. ``constrained_bonds`` stay in ``bonds``: the system
+    is unconstrained. Not exported: implicit solvent.
+
+    Impropers match OpenMM's createSystem for the same file, energy and forces (FR-25, debt
+    4378). The atom-order difference in docs/source/improper_torsions.rst applies here too: for
+    files that list interchangeable atoms out of template order (ARG NH1/NH2 hydrogens, PHE and
+    TYR ring atoms, LEU and VAL methyls, methylene hydrogens), some impropers are written in
+    another order and their energies and forces can differ slightly.
+
+    Args:
+      coulomb14scale: Must be None; refused otherwise.
+      lj14scale: Must be None; refused otherwise.
+      nonbonded_cutoff: Cutoff in nm (CutoffNonPeriodic), or None for NoCutoff. Protein
+        has no box field, so this export is never periodic.
+
+    Returns:
+      openmm.System.
+
+    Raises:
+      ValueError: no force-field parameters, unparameterized atoms, Urey-Bradley
+        terms or virtual sites present, a scale argument given, or a partial or
+        missing array the export needs.
+
+    """
     from proxide.core.atomic_system import (
+      AtomicConstants,
       AtomicState,
       AtomicSystem,
       MolecularTopology,
     )
-    from proxide.core.projector import OpenMMSpec, project_to_openmm_system
+    from proxide.core.projector import _build_openmm_system
 
-    # Ensure coordinates are not None
-    coords = self.full_coordinates if self.full_coordinates is not None else jnp.zeros((0, 3))
+    for name, value in (("coulomb14scale", coulomb14scale), ("lj14scale", lj14scale)):
+      if value is not None:
+        raise ValueError(
+          f"Protein.to_openmm_system: {name} is refused; the 1-4 pairs of a Protein are "
+          "already scaled (pairs_14, exception_14_params)"
+        )
 
-    # Attempt to extract fields
-    # Note: This is an incomplete conversion, but mimics the requested interface.
+    parameter_fields = (
+      self.charges,
+      self.sigmas,
+      self.epsilons,
+      self.bond_params,
+      self.angle_params,
+      self.dihedral_params,
+    )
+    if all(p is None for p in parameter_fields):
+      raise ValueError(
+        "Protein.to_openmm_system: the Protein has no force-field parameters; parse it with "
+        "parameterize_md=True and a force field"
+      )
+    if any(p is None for p in (self.charges, self.sigmas, self.epsilons)):
+      raise ValueError(
+        "Protein.to_openmm_system: charges, sigmas or epsilons are missing; the export would "
+        "drop the nonbonded force"
+      )
+    for label, topology_field, param_field in (
+      ("bonds", self.bonds, self.bond_params),
+      ("angles", self.angles, self.angle_params),
+      ("proper_dihedrals", self.proper_dihedrals, self.dihedral_params),
+      ("impropers", self.impropers, self.improper_params),
+    ):
+      if (topology_field is None) != (param_field is None):
+        raise ValueError(
+          f"Protein.to_openmm_system: {label} and their parameters must both be present or both "
+          "absent; the export would drop the term"
+        )
+    if self.unparameterized_atoms is not None and np.size(self.unparameterized_atoms):
+      n_bad = np.size(self.unparameterized_atoms)
+      raise ValueError(
+        f"Protein.to_openmm_system: unparameterized_atoms is not empty ({n_bad} atoms); "
+        "refusing to export atoms without parameters"
+      )
+    # Missing template atoms. Unknown (None) is refused, not read as "none missing": a
+    # Protein that did not come from the parameterizer, or from an older file, cannot show
+    # that its residues are complete. The export does not fill absent atoms; it refuses.
+    if self.missing_template_atoms is None:
+      raise ValueError(
+        "Protein.to_openmm_system: missing-atom status is unknown (the Protein was not "
+        "parameterized by proxide, or was read from an older file); re-parse with "
+        "parameterize_md=True to check for missing atoms"
+      )
+    if len(self.missing_template_atoms):
+      _raise_missing_template_atoms(self, self.missing_template_atoms)
+    if self.urey_bradley_bonds is not None and np.size(self.urey_bradley_bonds):
+      raise ValueError(
+        "Protein.to_openmm_system: urey_bradley_bonds present; "
+        "Urey-Bradley terms cannot be exported"
+      )
+    if self.virtual_site_def is not None and np.size(self.virtual_site_def):
+      raise ValueError(
+        "Protein.to_openmm_system: virtual_site_def present; "
+        "virtual sites cannot be exported"
+      )
+    if (self.pairs_14 is None) != (self.exception_14_params is None):
+      raise ValueError(
+        "Protein.to_openmm_system: pairs_14 and exception_14_params "
+        "must both be present or both absent"
+      )
+    if self.pairs_14 is None:
+      # A Protein never derives 1-4 pairs: its scaled rows come from the force field.
+      raise ValueError(
+        "Protein.to_openmm_system: pairs_14 is missing; the 1-4 pairs cannot be written"
+      )
+    cmap_parts = (self.cmap_torsions, self.cmap_indices, self.cmap_energy_grids)
+    n_cmap = sum(p is not None for p in cmap_parts)
+    if 0 < n_cmap < len(cmap_parts):
+      raise ValueError("Protein.to_openmm_system: CMAP arrays are partial")
+    cmap = cmap_parts if n_cmap else None
+
+    n_atoms = len(self.elements) if self.elements is not None else 0
+    # Coordinates do not enter an OpenMM System; the shape placeholder is only for AtomicState.
+    coords = (
+      self.full_coordinates if self.full_coordinates is not None else np.zeros((n_atoms, 3))
+    )
     system = AtomicSystem(
-      # The Protein's own per-atom elements and names: this was an empty
-      # MolecularTopology(), so the projector treated every atom -- hydrogens
-      # included -- as carbon (review #8). Formats with no per-atom
-      # elements (Atom37/Atom14) now raise there instead.
-      topology=MolecularTopology(elements=self.elements, atom_names=self.atom_names),
+      topology=MolecularTopology(
+        elements=self.elements,
+        atom_names=self.atom_names,
+        bonds=self.bonds,
+        angles=self.angles,
+        proper_dihedrals=self.proper_dihedrals,
+        impropers=self.impropers,
+      ),
       state=AtomicState(coordinates=coords),
+      constants=AtomicConstants(
+        charges=self.charges,
+        sigmas=self.sigmas,
+        epsilons=self.epsilons,
+        bond_params=self.bond_params,
+        angle_params=self.angle_params,
+        dihedral_params=self.dihedral_params,
+        improper_params=self.improper_params,
+      ),
       atom_mask=self.full_atom_mask,
     )
-
-    spec = OpenMMSpec(coulomb14scale=coulomb14scale, lj14scale=lj14scale)
-    return project_to_openmm_system(system, spec)
+    return _build_openmm_system(
+      system,
+      coulomb14scale=None,
+      lj14scale=None,
+      nonbonded_cutoff=nonbonded_cutoff,
+      pairs_14=self.pairs_14,
+      exception_14_params=self.exception_14_params,
+      cmap=cmap,
+    )
 
   def to_openmm_topology(self) -> Any:
     """Convert to OpenMM topology."""
@@ -560,6 +749,7 @@ class Protein:
         unplaced_residues=tuple((int(i), str(n)) for i, n in rust_dict["unplaced_residues"])
         if rust_dict.get("unplaced_residues") is not None
         else None,
+        missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
       )
 
     # Flat format (Full)
@@ -634,6 +824,7 @@ class Protein:
       unparameterized_atoms=convert(rust_dict.get("unparameterized_atoms"))
       if rust_dict.get("unparameterized_atoms") is not None
       else None,
+      missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
       bonds=convert(rust_dict["bonds"]) if rust_dict.get("bonds") is not None else None,
       bond_params=convert(rust_dict.get("bond_params"), dtype=np.float32)
       if rust_dict.get("bond_params") is not None

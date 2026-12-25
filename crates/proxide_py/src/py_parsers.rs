@@ -1686,6 +1686,13 @@ fn process_models(
             PyArray1::from_slice_bound(py, &params.unparameterized_atoms),
         )?;
         dict_bound.set_item("num_unparameterized", params.unparameterized_atoms.len())?;
+        // (residue index, template atom name) for every template atom a residue lacks.
+        // Present (possibly empty) only when the parameterizer ran: a Protein without the
+        // key has missing-atom status unknown, not "none missing".
+        dict_bound.set_item(
+            "missing_template_atoms",
+            params.missing_template_atoms.clone(),
+        )?;
     }
 
     // --- GAFF Typing (if requested) ---
