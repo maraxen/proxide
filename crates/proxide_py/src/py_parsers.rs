@@ -1693,6 +1693,16 @@ fn process_models(
             "missing_template_atoms",
             params.missing_template_atoms.clone(),
         )?;
+        // Gap lists from the same parameterizer run, so they are present (possibly empty) only
+        // when it ran. Atom lists index the atoms; bond and angle lists index `bonds` and
+        // `angles` above. An absent key is unknown, never "nothing missing".
+        dict_bound.set_item("missing_charge_atoms", params.missing_charge_atoms.clone())?;
+        dict_bound.set_item(
+            "missing_nonbonded_atoms",
+            params.missing_nonbonded_atoms.clone(),
+        )?;
+        dict_bound.set_item("missing_bond_params", params.missing_bond_params.clone())?;
+        dict_bound.set_item("missing_angle_params", params.missing_angle_params.clone())?;
     }
 
     // --- GAFF Typing (if requested) ---

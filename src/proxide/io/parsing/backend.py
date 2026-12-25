@@ -90,6 +90,20 @@ def _slice_if_len(arr: Any | None, mask: np.ndarray, expected_len: int) -> Any |
   return arr
 
 
+def _remap_atom_indices(
+  indices: Sequence[int] | None,
+  atom_mask: np.ndarray,
+) -> tuple[int, ...] | None:
+  """Re-index a list of atom indices under an atom mask; indices of dropped atoms are removed.
+
+  None stays None (unknown). An empty result means that none of the kept atoms is listed.
+  """
+  if indices is None:
+    return None
+  old_to_new = {int(old): new for new, old in enumerate(np.flatnonzero(atom_mask))}
+  return tuple(old_to_new[int(i)] for i in indices if int(i) in old_to_new)
+
+
 def _remap_residue_pairs(
   pairs: tuple[tuple[int, str], ...] | None,
   res_mask: np.ndarray | None,
@@ -229,6 +243,12 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
       )
     else:
       new_unparameterized_atoms = None
+    new_missing_charge_atoms = _remap_atom_indices(
+      getattr(obj, "missing_charge_atoms", None), atom_chain_mask
+    )
+    new_missing_nonbonded_atoms = _remap_atom_indices(
+      getattr(obj, "missing_nonbonded_atoms", None), atom_chain_mask
+    )
   else:
     assert res_mask is not None
     new_coords = obj.coordinates[res_mask]
@@ -265,6 +285,8 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_atom_types = None
     new_molecule_type = _slice_if_len(obj.molecule_type, res_mask, len(res_mask))
     new_unparameterized_atoms = None
+    new_missing_charge_atoms = None
+    new_missing_nonbonded_atoms = None
 
   return Protein(
     coordinates=new_coords,
@@ -312,6 +334,12 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     missing_template_atoms=_remap_residue_pairs(
       getattr(obj, "missing_template_atoms", None), res_mask
     ),
+    missing_charge_atoms=new_missing_charge_atoms,
+    missing_nonbonded_atoms=new_missing_nonbonded_atoms,
+    # The bond and angle lists index `bonds` and `angles`, which this filter does not keep.
+    # None means unknown, so an empty list is never written here.
+    missing_bond_params=None,
+    missing_angle_params=None,
   )
 
 
