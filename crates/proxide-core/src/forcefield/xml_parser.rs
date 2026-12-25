@@ -103,7 +103,7 @@ fn parse_xml_reader_in<R: std::io::BufRead>(
             file: file.to_string(),
         });
     }
-    parse_sections(&document, name)
+    parse_sections(&document, name, file)
 }
 
 /// The bonded geometry of a force field. It exposes residue names, the atom
@@ -172,7 +172,7 @@ fn parse_bonded_geometry_in<R: std::io::BufRead>(
     file: &str,
 ) -> Result<BondedGeometry, ParseError> {
     let (document, _) = read_document(reader, file)?;
-    let ff = parse_sections(&document, name)?;
+    let ff = parse_sections(&document, name, file)?;
     if ff.harmonic_bonds.is_empty() && ff.harmonic_angles.is_empty() {
         return Err(ParseError::NoBondedGeometry {
             file: file.to_string(),
@@ -182,7 +182,7 @@ fn parse_bonded_geometry_in<R: std::io::BufRead>(
 }
 
 /// Parse the supported sections of a document already checked by [`read_document`]
-fn parse_sections(document: &[u8], name: String) -> Result<ForceField, ParseError> {
+fn parse_sections(document: &[u8], name: String, file: &str) -> Result<ForceField, ParseError> {
     let mut xml_reader = Reader::from_reader(document);
     xml_reader.trim_text(true);
 
@@ -223,7 +223,7 @@ fn parse_sections(document: &[u8], name: String) -> Result<ForceField, ParseErro
     }
 
     if is_empty(&ff) {
-        return Err(ParseError::EmptyForceField(ff.name));
+        return Err(ParseError::EmptyForceField(file.to_string()));
     }
 
     ff.build_indices();
@@ -1197,6 +1197,16 @@ mod tests {
     }
 
     #[test]
+    fn sp236_parser_empty_force_field_names_the_path() {
+        let xml = r#"<ForceField><AtomTypes></AtomTypes></ForceField>"#;
+        let file = TempXml::new("empty", xml);
+        let message = parse_forcefield_xml(file.path_str())
+            .expect_err("an empty document must raise")
+            .to_string();
+        assert!(message.contains(file.path_str()), "{message}");
+    }
+
+    #[test]
     fn sp236_parser_include_error_names_the_file() {
         let xml = r#"<ForceField><Include file="other.xml"/></ForceField>"#;
         let file = TempXml::new("include", xml);
@@ -1205,6 +1215,25 @@ mod tests {
             .to_string();
         assert!(message.contains(file.path_str()), "{message}");
         assert!(message.contains("other.xml"), "{message}");
+    }
+
+    #[test]
+    fn sp236_parser_geometry_only_include_error_names_the_file() {
+        // An Include must stop the geometry-only reader too, before it can report that the
+        // file has no bonded geometry.
+        let xml = r#"<ForceField><Include file="other.xml"/></ForceField>"#;
+        let file = TempXml::new("geometry_include", xml);
+        match parse_bonded_geometry_only_xml(file.path_str()) {
+            Err(ParseError::UnsupportedInclude {
+                file: named,
+                targets,
+            }) => {
+                assert_eq!(named, file.path_str());
+                assert_eq!(targets, vec!["other.xml".to_string()]);
+            }
+            Err(other) => panic!("expected UnsupportedInclude, got {other}"),
+            Ok(_) => panic!("an Include must raise"),
+        }
     }
 
     #[test]
