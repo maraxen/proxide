@@ -90,6 +90,20 @@ def _slice_if_len(arr: Any | None, mask: np.ndarray, expected_len: int) -> Any |
   return arr
 
 
+def _remap_atom_indices(
+  indices: Sequence[int] | None,
+  atom_mask: np.ndarray,
+) -> tuple[int, ...] | None:
+  """Re-index a list of atom indices under an atom mask; indices of dropped atoms are removed.
+
+  None stays None (unknown). An empty result means that none of the kept atoms is listed.
+  """
+  if indices is None:
+    return None
+  old_to_new = {int(old): new for new, old in enumerate(np.flatnonzero(atom_mask))}
+  return tuple(old_to_new[int(i)] for i in indices if int(i) in old_to_new)
+
+
 def _remap_residue_pairs(
   pairs: tuple[tuple[int, str], ...] | None,
   res_mask: np.ndarray | None,
@@ -229,6 +243,12 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
       )
     else:
       new_unparameterized_atoms = None
+    new_missing_charge_atoms = _remap_atom_indices(
+      getattr(obj, "missing_charge_atoms", None), atom_chain_mask
+    )
+    new_missing_nonbonded_atoms = _remap_atom_indices(
+      getattr(obj, "missing_nonbonded_atoms", None), atom_chain_mask
+    )
   else:
     assert res_mask is not None
     new_coords = obj.coordinates[res_mask]
@@ -265,6 +285,8 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_atom_types = None
     new_molecule_type = _slice_if_len(obj.molecule_type, res_mask, len(res_mask))
     new_unparameterized_atoms = None
+    new_missing_charge_atoms = None
+    new_missing_nonbonded_atoms = None
 
   return Protein(
     coordinates=new_coords,
@@ -312,6 +334,12 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     missing_template_atoms=_remap_residue_pairs(
       getattr(obj, "missing_template_atoms", None), res_mask
     ),
+    missing_charge_atoms=new_missing_charge_atoms,
+    missing_nonbonded_atoms=new_missing_nonbonded_atoms,
+    # The bond and angle lists index `bonds` and `angles`, which this filter does not keep.
+    # None means unknown, so an empty list is never written here.
+    missing_bond_params=None,
+    missing_angle_params=None,
   )
 
 
@@ -349,7 +377,9 @@ def load_rust(
       chain_id: Filter results to specific chain ID(s).
       extract_dihedrals: Whether to compute backbone dihedrals (default: False).
       populate_physics: Whether to parameterize for MD (requires `force_field_name`).
-      force_field_name: Name/path of force field XML (e.g. "protein.ff14SB.xml").
+      force_field_name: Path to a force field XML file, e.g.
+        ``str(resolve_force_field_path("protein.ff14SB.xml"))``. A bare file name is not
+        looked up in the shipped assets.
       add_hydrogens: Whether to add missing geometric hydrogens (default: True).
       infer_bonds: Whether to infer bond connectivity (default: False).
       return_type: target class ("Protein" or "AtomicSystem").
@@ -733,7 +763,10 @@ def parse_structure(
 
       **MD Parameterization:**
       >>> from proxide import OutputSpec
-      >>> spec = OutputSpec(parameterize_md=True, force_field="protein.ff14SB.xml")
+      >>> from proxide.physics.force_fields import resolve_force_field_path
+      >>> # force_field opens a literal path, so pass the resolved file as a string
+      >>> ff = str(resolve_force_field_path("protein.ff14SB.xml"))
+      >>> spec = OutputSpec(parameterize_md=True, force_field=ff)
       >>> protein = parse_structure("1crn.pdb", spec)
       >>> protein.charges.shape
       (327,)
@@ -929,7 +962,8 @@ def load_forcefield_rust(file_path: str | Path) -> ForceFieldData:
       ValueError: If parsing fails
 
   Example:
-      >>> ff = load_forcefield_rust("protein.ff19SB.xml")
+      >>> from proxide.physics.force_fields import resolve_force_field_path
+      >>> ff = load_forcefield_rust(str(resolve_force_field_path("protein.ff14SB.xml")))
       >>> print(f"Loaded {ff.num_atom_types} atom types")
       >>> ala = ff.get_residue("ALA")
       >>> print(f"ALA has {len(ala['atoms'])} atoms")

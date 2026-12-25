@@ -160,6 +160,42 @@ def compute_rbf_features_rust(
     return protein
 
 
+GAP_ATOM_LISTS = ("missing_charge_atoms", "missing_nonbonded_atoms")
+GAP_BOND_ANGLE_LISTS = ("missing_bond_params", "missing_angle_params")
+
+
+def _crop_atom_gap_list(
+  protein: Protein, indices: tuple[int, ...] | None, start: int, end: int
+) -> tuple[int, ...] | None:
+  """Gap list of atom indices after a per-atom crop to atoms ``[start, end)``.
+
+  Only a per-atom (Full) layout has atom indices that the crop moves. Elsewhere the list is
+  unknown (None), never an empty tuple.
+  """
+  if indices is None or not _is_per_atom_layout(protein):
+    return None
+  return tuple(idx - start for idx in indices if start <= idx < end)
+
+
+def _concat_atom_gap_list(proteins: Sequence[Protein], attr: str) -> tuple[int, ...] | None:
+  """Gap list of atom indices for a concatenation, offset by the atoms before each input.
+
+  The result is unknown (None) when any input is unknown or not in the per-atom layout, or is
+  a model stack, because then the atom offsets cannot be stated.
+  """
+  values = [getattr(p, attr) for p in proteins]
+  if any(v is None for v in values):
+    return None
+  if any(not _is_per_atom_layout(p) or getattr(p, "n_models", 1) > 1 for p in proteins):
+    return None
+  out: list[int] = []
+  offset = 0
+  for p, indices in zip(proteins, values, strict=True):
+    out.extend(int(i) + offset for i in indices)
+    offset += int(p.coordinates.shape[0])
+  return tuple(out)
+
+
 def truncate_protein(
   protein: Protein,
   max_length: int | None,
@@ -258,6 +294,14 @@ def truncate_protein(
       for idx, name in protein.missing_template_atoms
       if start <= idx < end
     ),
+    missing_charge_atoms=_crop_atom_gap_list(protein, protein.missing_charge_atoms, start, end),
+    missing_nonbonded_atoms=_crop_atom_gap_list(
+      protein, protein.missing_nonbonded_atoms, start, end
+    ),
+    # The bond and angle lists index `bonds` and `angles`, which the crop slices by position,
+    # so the index they name no longer means the same bond or angle. Unknown.
+    missing_bond_params=None,
+    missing_angle_params=None,
   )
 
 
@@ -400,6 +444,8 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       "unk_residues",
       "unplaced_residues",
       "missing_template_atoms",
+      *GAP_ATOM_LISTS,
+      *GAP_BOND_ANGLE_LISTS,
     }
   )
   # Strip 0-d arrays, Python scalars, and empty sequences before tree_map(np.concatenate)
@@ -434,7 +480,9 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
         set(_string_valued_field_names(p))
         | set(string_fields)
         | set(meta)
-        | {"hetero", "unk_residues", "unplaced_residues", "missing_template_atoms"},
+        | {"hetero", "unk_residues", "unplaced_residues", "missing_template_atoms"}
+        | set(GAP_ATOM_LISTS)
+        | set(GAP_BOND_ANGLE_LISTS),
       )
     )
     for p in proteins
@@ -464,6 +512,11 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     unk_residues=_concat_res_pairs("unk_residues"),
     unplaced_residues=_concat_res_pairs("unplaced_residues"),
     missing_template_atoms=_concat_res_pairs("missing_template_atoms"),
+    missing_charge_atoms=_concat_atom_gap_list(proteins, "missing_charge_atoms"),
+    missing_nonbonded_atoms=_concat_atom_gap_list(proteins, "missing_nonbonded_atoms"),
+    # Bond and angle indices are not offset here: unknown, not wrong.
+    missing_bond_params=None,
+    missing_angle_params=None,
     **meta,
   )
 
@@ -839,6 +892,10 @@ def _stack_padded_proteins(
       unk_residues=None,
       unplaced_residues=None,
       missing_template_atoms=None,
+      missing_charge_atoms=None,
+      missing_nonbonded_atoms=None,
+      missing_bond_params=None,
+      missing_angle_params=None,
     )
     for p in padded_proteins
   ]

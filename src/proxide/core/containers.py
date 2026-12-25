@@ -54,6 +54,13 @@ def _missing_template_pairs(value: Any) -> tuple[tuple[int, str], ...] | None:
   return tuple((int(i), str(n)) for i, n in value)
 
 
+def _int_tuple_or_none(value: Any) -> tuple[int, ...] | None:
+  """Parser output to a gap list of indices: an absent key stays None (unknown), not ()."""
+  if value is None:
+    return None
+  return tuple(int(i) for i in value)
+
+
 def _describe_missing_residue(protein: Any, res_idx: int) -> str:
   """Name a residue for the missing-atom message, from the fields the Protein holds.
 
@@ -285,6 +292,15 @@ class Protein:
   missing_template_atoms: tuple[tuple[int, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
+  # Gap lists from the parameterizer (Rust `MDParameters`), with equal contents. None means
+  # unknown (no parameterization here, or an older file). The two atom lists cover only the
+  # atoms matched to a template atom: an atom with no template match is in
+  # `unparameterized_atoms`, not here, so () does not mean that every atom has parameters.
+  # Bond and angle lists index `bonds` and `angles`; () there means no listed bond or angle.
+  missing_charge_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
+  missing_nonbonded_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
+  missing_bond_params: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
+  missing_angle_params: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
 
   scale_matrix_vdw: Any | None = None
   scale_matrix_elec: Any | None = None
@@ -750,6 +766,10 @@ class Protein:
         if rust_dict.get("unplaced_residues") is not None
         else None,
         missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
+        missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
+        missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
+        missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
+        missing_angle_params=_int_tuple_or_none(rust_dict.get("missing_angle_params")),
       )
 
     # Flat format (Full)
@@ -825,6 +845,10 @@ class Protein:
       if rust_dict.get("unparameterized_atoms") is not None
       else None,
       missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
+      missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
+      missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
+      missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
+      missing_angle_params=_int_tuple_or_none(rust_dict.get("missing_angle_params")),
       bonds=convert(rust_dict["bonds"]) if rust_dict.get("bonds") is not None else None,
       bond_params=convert(rust_dict.get("bond_params"), dtype=np.float32)
       if rust_dict.get("bond_params") is not None
