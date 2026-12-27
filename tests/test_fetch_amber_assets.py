@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import socket
 import sys
 import threading
 import urllib.error
@@ -162,3 +163,42 @@ def test_main_returns_nonzero_with_the_last_error(fetch_mod, monkeypatch, caplog
         assert fetch_mod.main() == 1
     assert "could not fetch" in caplog.text
     assert "HTTP 503" in caplog.text
+
+
+def _closed_local_port() -> int:
+    """A 127.0.0.1 port with nothing listening on it (bound, then released)."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+    finally:
+        probe.close()
+
+
+def test_refused_connection_is_retried_five_times_then_fails(fetch_mod) -> None:
+    url = f"http://127.0.0.1:{_closed_local_port()}/ATOMTYPE_GFF2.DEF"
+    waits: list[float] = []
+
+    with pytest.raises(urllib.error.URLError) as excinfo:
+        fetch_mod.fetch_bytes(url, timeout=1.0, sleep=waits.append)
+
+    assert isinstance(excinfo.value.reason, ConnectionRefusedError)
+    assert waits == [2.0, 4.0, 8.0, 16.0]  # four waits between five attempts
+
+
+def test_stalled_server_times_out_five_times_then_fails(fetch_mod) -> None:
+    # The kernel completes the TCP handshake into the backlog; nothing ever reads or answers.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    waits: list[float] = []
+    try:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/ATOMTYPE_GFF2.DEF"
+        with pytest.raises(OSError) as excinfo:
+            fetch_mod.fetch_bytes(url, timeout=0.2, sleep=waits.append)
+    finally:
+        listener.close()
+
+    assert not isinstance(excinfo.value, urllib.error.HTTPError)
+    assert isinstance(excinfo.value, TimeoutError)
+    assert waits == [2.0, 4.0, 8.0, 16.0]  # four waits between five attempts

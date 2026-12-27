@@ -15,8 +15,8 @@
 #
 # Updating this pin (a deliberate, reviewed change, never an accident):
 #   1. Update ref/url/sha256 below.
-#   2. Update the mirrored literals in crates/proxide-gaff2/src/rules_loader.rs's
-#      digest test. Workflows need no edit: they read this file through the script.
+#   2. Nothing else holds these values: the workflows fetch through the script, and
+#      rules_loader.rs's digest test reads this file. Check that it still passes.
 #   3. Re-run the full geostd parity campaign
 #      (scripts/validation/gaff2_rust_parity.py --full) before merging.
 
