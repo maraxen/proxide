@@ -1,6 +1,30 @@
 use crate::processing::residues::ProcessedStructure;
 use proxide_geometry::geometry::cell_list::CellList;
 
+// Coordinates passed to this module by `extract_all_coords` are in Angstrom,
+// so every distance constant below is in Angstrom.
+
+/// SG-SG distance cutoff for a disulfide bond. A real bond is ~2.05 A.
+/// Same value as the `threshold` in `crates/proxide_fixer/src/sanitizers/disulfide.rs`.
+const DISULFIDE_SG_SG_CUTOFF_A: f32 = 2.5;
+
+/// Donor-acceptor distance cutoff for a histidine N-H...O/N hydrogen bond.
+const HBOND_DONOR_ACCEPTOR_CUTOFF_A: f32 = 3.5;
+
+/// Length of the predicted N-H bond used to place the histidine hydrogen.
+const HBOND_NH_LENGTH_A: f32 = 1.0;
+
+/// True when atom `atom` belongs to a residue that has an atom named `name`.
+fn atom_residue_has(processed: &ProcessedStructure, atom: usize, name: &str) -> bool {
+    processed.residue_info.iter().any(|r| {
+        let span = r.start_atom..(r.start_atom + r.num_atoms);
+        span.contains(&atom)
+            && span
+                .clone()
+                .any(|i| processed.raw_atoms.atom_names[i] == name)
+    })
+}
+
 /// Normalizes a single residue's name across both the ResidueInfo and its constituent RawAtoms
 fn rename_residue(processed: &mut ProcessedStructure, res_idx: usize, new_name: &str) {
     processed.residue_info[res_idx].res_name = new_name.to_string();
@@ -28,8 +52,10 @@ pub fn determine_protonation_states(
     }
 
     let all_coords = processed.extract_all_coords();
-    // Use a reasonable cutoff for H-bonding and disulfide checks (3.5 Angstroms is typical max for H-bond, we use 4.0 (0.4nm) for safety)
-    let cell_list = CellList::new(&all_coords, 0.4);
+    // `query_neighbors` searches only the 27 cells around the query point, so the
+    // cell size must be at least the largest query radius used below.
+    let cell_size_a = DISULFIDE_SG_SG_CUTOFF_A.max(HBOND_DONOR_ACCEPTOR_CUTOFF_A);
+    let cell_list = CellList::new(&all_coords, cell_size_a);
 
     let mut modifications = 0;
 
@@ -75,27 +101,36 @@ pub fn determine_protonation_states(
                 }
 
                 if let Some(sg) = sg_idx {
-                    // CYS SG-SG disulfide bond distance is ~2.05 A (0.205 nm). We look up to 2.5 A (0.25 nm) for safety.
-                    let max_dist_sq = 0.25 * 0.25;
-                    let neighbors = cell_list.query_neighbors(&all_coords[sg], &all_coords, 0.25);
-                    let mut is_disulfide = false;
-                    for nb in neighbors {
-                        // Ensure it's not the same atom and not in the same residue
-                        if nb < res_info.start_atom
-                            || nb >= res_info.start_atom + res_info.num_atoms
-                        {
-                            let dist_sq = distance_sq(&all_coords[sg], &all_coords[nb]);
-                            // Ensure it's another Sulfur (or at least heavy atom for general bridging, but typically another CYS SG)
-                            if dist_sq < max_dist_sq
-                                && processed.raw_atoms.elements[nb].to_uppercase() == "S"
-                            {
-                                is_disulfide = true;
-                                break;
-                            }
-                        }
-                    }
+                    // Partner must be the SG of another CYS or CYX. Any other sulfur
+                    // (e.g. MET SD) within the cutoff does not make a disulfide.
+                    let partner_sg = cell_list
+                        .query_neighbors(&all_coords[sg], &all_coords, DISULFIDE_SG_SG_CUTOFF_A)
+                        .into_iter()
+                        .find(|&nb| {
+                            let outside = nb < res_info.start_atom
+                                || nb >= res_info.start_atom + res_info.num_atoms;
+                            outside
+                                && processed.raw_atoms.atom_names[nb] == "SG"
+                                && matches!(
+                                    processed.raw_atoms.res_names[nb].as_str(),
+                                    "CYS" | "CYX"
+                                )
+                        });
 
-                    if is_disulfide {
+                    if let Some(nb) = partner_sg {
+                        // A disulfide has no thiol hydrogen. An explicit HG on either
+                        // partner contradicts the bond, so fail rather than guess.
+                        if atom_residue_has(processed, sg, "HG")
+                            || atom_residue_has(processed, nb, "HG")
+                        {
+                            return Err(format!(
+                                "{} {} and the SG at atom {} form a disulfide ({:.2} A) but one residue has an HG atom; remove the HG or the S-S bond from the input",
+                                res_info.res_name,
+                                res_info.res_id,
+                                nb,
+                                distance(&all_coords[sg], &all_coords[nb]),
+                            ));
+                        }
                         updates.push((res_idx, "CYX"));
                     }
                 }
@@ -192,11 +227,11 @@ fn determine_histidine_state(
     // For ND1, bonded to CG and CE1.
     // Vector CG->ND1 + Vector CE1->ND1 is roughly pointing OUT of the ring.
     let vec_out_nd1 = add_vec(&sub_vec(p_nd1, p_cg), &sub_vec(p_nd1, p_ce1));
-    let h_nd1_pred = add_vec(p_nd1, &scale_to(vec_out_nd1, 0.1)); // 0.1 nm = 1.0 A
+    let h_nd1_pred = add_vec(p_nd1, &scale_to(vec_out_nd1, HBOND_NH_LENGTH_A));
 
     // For NE2, bonded to CE1 and CD2.
     let vec_out_ne2 = add_vec(&sub_vec(p_ne2, p_ce1), &sub_vec(p_ne2, p_cd2));
-    let h_ne2_pred = add_vec(p_ne2, &scale_to(vec_out_ne2, 0.1));
+    let h_ne2_pred = add_vec(p_ne2, &scale_to(vec_out_ne2, HBOND_NH_LENGTH_A));
 
     let nd1_forms_hbond = check_h_bond(
         p_nd1,
@@ -234,7 +269,7 @@ fn check_h_bond(
     processed: &ProcessedStructure,
     res_info: &crate::processing::residues::ResidueInfo,
 ) -> bool {
-    let cutoff = 0.35; // 3.5 A
+    let cutoff = HBOND_DONOR_ACCEPTOR_CUTOFF_A;
     let neighbors = cell_list.query_neighbors(donor_pos, all_coords, cutoff);
 
     for nb in neighbors {
@@ -273,11 +308,11 @@ fn check_h_bond(
 }
 
 #[inline]
-fn distance_sq(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
-    dx * dx + dy * dy + dz * dz
+    (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
 #[inline]
@@ -370,7 +405,7 @@ mod tests {
             radius: None,
             is_hetatm: false,
         });
-        // CYS 2 (close to CYS 1 SG)
+        // CYS 2: SG at 2.05 A from CYS 1 SG (coordinates are Angstrom)
         raw.add_atom(AtomRecord {
             serial: 4,
             atom_name: "SG".to_string(),
@@ -379,7 +414,7 @@ mod tests {
             chain_id: "A".to_string(),
             res_seq: 4,
             i_code: ' ',
-            x: 20.2,
+            x: 22.05,
             y: 0.0,
             z: 0.0,
             occupancy: 1.0,
@@ -417,7 +452,7 @@ mod tests {
     #[test]
     fn test_disulfide() {
         let mut p = make_test_structure();
-        // CYS at res 3 and 4 are 0.2nm apart. Should form CYX.
+        // CYS at res 3 and 4 have SG 2.05 A apart. Should form CYX.
         determine_protonation_states(&mut p, 7.0).unwrap();
         assert_eq!(p.residue_info[2].res_name, "CYX");
         assert_eq!(p.residue_info[3].res_name, "CYX");
@@ -508,79 +543,146 @@ mod tests {
         determine_protonation_states(&mut p, 7.0).unwrap();
         assert_eq!(p.residue_info[0].res_name, "HIE");
     }
-
-    #[test]
-    fn test_his_h_bond_scoring() {
-        // Build a HIS ring
-        let mut raw = RawAtomData::with_capacity(10);
-
-        let cg = [0.0, 0.0, 0.0];
-        let nd1 = [-1.0, 1.0, 0.0];
-        let ce1 = [0.0, 2.0, 0.0];
-        let ne2 = [1.0, 1.0, 0.0];
-        let cd2 = [1.0, -0.5, 0.0];
-
-        // An Oxygen positioned perfectly to hydrogen bond with NE2
-        // H normally points from NE2 outwards
-        // vec_out_ne2 = (NE2-CE1) + (NE2-CD2) = ( [1,-1,0] ) + ( [0,1.5,0] ) = [1,0.5,0]
-        // normal is approx [0.89, 0.44, 0]
-        // Let's stick an Oxygen at [3.0, 2.0, 0.0] which is roughly 2.2A away from NE2 in direction of H
-        let oxygen = [2.5, 1.75, 0.0];
-
-        for (i, (name, coord, el)) in [
-            ("CG", cg, "C"),
-            ("ND1", nd1, "N"),
-            ("CE1", ce1, "C"),
-            ("NE2", ne2, "N"),
-            ("CD2", cd2, "C"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            raw.add_atom(AtomRecord {
-                serial: i as i32 + 1,
-                atom_name: name.to_string(),
-                alt_loc: ' ',
-                res_name: "HIS".to_string(),
-                chain_id: "A".to_string(),
-                res_seq: 1,
-                i_code: ' ',
-                x: coord[0],
-                y: coord[1],
-                z: coord[2],
-                occupancy: 1.0,
-                temp_factor: 0.0,
-                element: el.to_string(),
-                charge: None,
-                radius: None,
-                is_hetatm: false,
-            });
-        }
-
-        // Add O in another residue
-        raw.add_atom(AtomRecord {
-            serial: 10,
-            atom_name: "O".to_string(),
+    /// Builds a residue atom at `pos` (Angstrom).
+    fn rec(
+        serial: i32,
+        name: &str,
+        res: &str,
+        res_seq: i32,
+        pos: [f32; 3],
+        element: &str,
+    ) -> AtomRecord {
+        AtomRecord {
+            serial,
+            atom_name: name.to_string(),
             alt_loc: ' ',
-            res_name: "HOH".to_string(),
-            chain_id: "W".to_string(),
-            res_seq: 2,
+            res_name: res.to_string(),
+            chain_id: "A".to_string(),
+            res_seq,
             i_code: ' ',
-            x: oxygen[0],
-            y: oxygen[1],
-            z: oxygen[2],
+            x: pos[0],
+            y: pos[1],
+            z: pos[2],
             occupancy: 1.0,
             temp_factor: 0.0,
-            element: "O".to_string(),
+            element: element.to_string(),
             charge: None,
             radius: None,
-            is_hetatm: true,
-        });
+            is_hetatm: false,
+        }
+    }
 
+    /// Two CYS residues whose SG atoms are `sg_sg` Angstrom apart.
+    /// Optionally adds an HG (1.34 A from SG) to the first residue.
+    fn cys_pair(sg_sg: f32, hg_on_first: bool) -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(6);
+        raw.add_atom(rec(1, "CB", "CYS", 1, [0.0, 0.0, 0.0], "C"));
+        raw.add_atom(rec(2, "SG", "CYS", 1, [0.0, 2.0, 0.0], "S"));
+        if hg_on_first {
+            raw.add_atom(rec(3, "HG", "CYS", 1, [0.0, 3.34, 0.0], "H"));
+        }
+        raw.add_atom(rec(4, "CB", "CYS", 2, [sg_sg, 0.0, 0.0], "C"));
+        raw.add_atom(rec(5, "SG", "CYS", 2, [sg_sg, 2.0, 0.0], "S"));
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    #[test]
+    fn test_disulfide_at_physical_distance_makes_both_partners_cyx() {
+        // 2.05 A is the SG-SG distance of a real disulfide.
+        let mut p = cys_pair(2.05, false);
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "CYX");
+        assert_eq!(p.residue_info[1].res_name, "CYX");
+    }
+
+    #[test]
+    fn test_cys_sg_pair_beyond_disulfide_cutoff_stays_cys() {
+        // 3.5 A apart: too far for an SG-SG bond (cutoff 2.5 A).
+        let mut p = cys_pair(3.5, false);
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "CYS");
+        assert_eq!(p.residue_info[1].res_name, "CYS");
+    }
+
+    #[test]
+    fn test_cys_sg_near_methionine_sd_is_not_cyx() {
+        // A sulfur within 2.05 A that is not an SG of a CYS/CYX must not count.
+        let mut raw = RawAtomData::with_capacity(4);
+        raw.add_atom(rec(1, "CB", "CYS", 1, [0.0, 0.0, 0.0], "C"));
+        raw.add_atom(rec(2, "SG", "CYS", 1, [0.0, 2.0, 0.0], "S"));
+        raw.add_atom(rec(3, "CG", "MET", 2, [2.05, 0.0, 0.0], "C"));
+        raw.add_atom(rec(4, "SD", "MET", 2, [2.05, 2.0, 0.0], "S"));
         let mut p = ProcessedStructure::from_raw(raw).unwrap();
         determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "CYS");
+    }
 
-        // Since O is matched to NE2 but not ND1, we expect HIE
+    #[test]
+    fn test_disulfide_with_hg_on_one_partner_is_an_error() {
+        // A disulfide has no thiol hydrogen. The input contradicts itself, so the
+        // call fails and nothing is renamed.
+        let mut p = cys_pair(2.05, true);
+        let err = determine_protonation_states(&mut p, 7.0).unwrap_err();
+        assert!(err.contains("HG"), "error should name the hydrogen: {err}");
+        assert_eq!(p.residue_info[0].res_name, "CYS");
+        assert_eq!(p.residue_info[1].res_name, "CYS");
+    }
+
+    /// Regular pentagon ring of a HIS side chain (Angstrom). Ring bonds are 1.37 A,
+    /// so the circumradius is 1.166 A. Order: CG-ND1-CE1-NE2-CD2 (angles 90, 162, 234, 306, 18 deg).
+    /// For a regular pentagon the outward bisector at each atom is radial, so a
+    /// radial acceptor lies exactly along the predicted N-H.
+    fn his_ring_with_acceptor(acceptor_dist: f32, acceptor_on_nd1: bool) -> ProcessedStructure {
+        const R: f32 = 1.166;
+        let on_ring = |deg: f32| {
+            let t = deg.to_radians();
+            [R * t.cos(), R * t.sin(), 0.0]
+        };
+        let ring = [
+            ("CG", 90.0, "C"),
+            ("ND1", 162.0, "N"),
+            ("CE1", 234.0, "C"),
+            ("NE2", 306.0, "N"),
+            ("CD2", 18.0, "C"),
+        ];
+        let mut raw = RawAtomData::with_capacity(6);
+        for (i, (name, deg, el)) in ring.iter().enumerate() {
+            raw.add_atom(rec(i as i32 + 1, name, "HIS", 1, on_ring(*deg), el));
+        }
+        // Acceptor on the radial line through ND1 (162 deg) or NE2 (306 deg).
+        let deg = if acceptor_on_nd1 {
+            162.0_f32
+        } else {
+            306.0_f32
+        };
+        let t = deg.to_radians();
+        let r = R + acceptor_dist;
+        raw.add_atom(rec(10, "O", "HOH", 2, [r * t.cos(), r * t.sin(), 0.0], "O"));
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    #[test]
+    fn test_his_h_bond_scoring_nd1_donor_at_physical_distance_gives_hid() {
+        // O 2.9 A from ND1 along the predicted N-H: ND1 donates, so HID.
+        let mut p = his_ring_with_acceptor(2.9, true);
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "HID");
+    }
+
+    #[test]
+    fn test_his_h_bond_scoring_ne2_donor_at_physical_distance_gives_hie() {
+        // O 2.9 A from NE2 along its predicted N-H: NE2 donates, so HIE.
+        let mut p = his_ring_with_acceptor(2.9, false);
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "HIE");
+    }
+
+    #[test]
+    fn test_his_h_bond_beyond_35_a_is_not_counted() {
+        // O 4.0 A from ND1: outside the 3.5 A donor-acceptor cutoff, so no H-bond
+        // and the default HIE stands.
+        let mut p = his_ring_with_acceptor(4.0, true);
+        determine_protonation_states(&mut p, 7.0).unwrap();
         assert_eq!(p.residue_info[0].res_name, "HIE");
     }
 }
