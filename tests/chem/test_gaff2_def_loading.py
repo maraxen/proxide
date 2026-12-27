@@ -15,6 +15,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+import yaml
 
 from proxide.chem import gaff2
 from proxide.chem.gaff2 import (
@@ -25,7 +26,8 @@ from proxide.chem.gaff2 import (
 
 _REPO_ROOT = Path(__file__).parent.parent.parent
 _PIN_PATH = _REPO_ROOT / "src" / "proxide" / "assets" / "gaff" / "ATOMTYPE_GFF2.pin.toml"
-_CI_YML_PATH = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
+_WORKFLOWS_DIR = _REPO_ROOT / ".github" / "workflows"
+_CI_YML_PATH = _WORKFLOWS_DIR / "ci.yml"
 
 # One syntactically valid ATD row (same grammar as
 # tests/test_gaff2_golden.py's TestGaff2Grammar / rules_loader.rs's
@@ -132,24 +134,76 @@ def test_pin_file_parses_and_has_required_keys() -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", sha256), f"sha256 is not 64 lowercase hex chars: {sha256!r}"
 
 
-def test_ci_yml_literals_match_pin() -> None:
-    """ci.yml's rust-checks job hardcodes ref + sha256 (see that job's own
-    comment on why it can't just call fetch_amber_assets.py) -- those
-    literals must never silently drift from the pin file.
+_AMBER_URL_RE = re.compile(r"Amber-MD/AmberClassic/[0-9a-f]{40}/dat/antechamber/ATOMTYPE_GFF2\.DEF")
+_DOWNLOAD_CMD_RE = re.compile(r"\b(curl|wget)\b")
+_PROJECT_CMD_RE = re.compile(r"\b(cargo|pytest)\b")
+_FETCH_CMD = "scripts/fetch_amber_assets.py"
+
+# Jobs that run cargo or pytest but deliberately have no fetch step. Each entry
+# must name the reason, and the test fails if the named job disappears.
+_EXEMPT_JOBS: dict[str, str] = {
+    "test-espaloma": (
+        "runs only `-m espaloma` tests; tests/chem/test_gaff2_charges.py documents that "
+        "these need rdkit + expaloma but not the DEF"
+    ),
+}
+
+
+def _direct_download_problems(name: str, text: str, pinned_sha: str) -> list[str]:
+    """Return problems with a workflow file that fetches the DEF itself or hardcodes its pin."""
+    problems = []
+    if _AMBER_URL_RE.search(text):
+        problems.append(f"{name}: contains the AmberClassic ATOMTYPE_GFF2.DEF URL")
+    if pinned_sha in text:
+        problems.append(f"{name}: contains the pinned sha256 literal")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if _DOWNLOAD_CMD_RE.search(line) and "ATOMTYPE_GFF2" in line:
+            problems.append(f"{name}:{lineno}: downloads ATOMTYPE_GFF2.DEF directly")
+    return problems
+
+
+def _fetch_order_problems(jobs: dict) -> tuple[list[str], list[str]]:
+    """Return (jobs checked, problems) for the rule: fetch the DEF before the first cargo/pytest step."""
+    checked: list[str] = []
+    problems: list[str] = []
+    for job_name, job in jobs.items():
+        runs = [str((step or {}).get("run", "")) for step in job.get("steps") or []]
+        first_project = next((i for i, run in enumerate(runs) if _PROJECT_CMD_RE.search(run)), None)
+        if first_project is None or job_name in _EXEMPT_JOBS:
+            continue
+        checked.append(job_name)
+        fetch = next((i for i, run in enumerate(runs) if _FETCH_CMD in run), None)
+        if fetch is None:
+            problems.append(f"job {job_name!r} runs cargo/pytest but has no {_FETCH_CMD} step")
+        elif fetch > first_project:
+            problems.append(f"job {job_name!r} runs cargo/pytest before fetching the DEF")
+    return checked, problems
+
+
+def test_no_workflow_downloads_the_def_outside_the_fetch_script() -> None:
+    """Workflows get the DEF only through scripts/fetch_amber_assets.py.
+
+    The URL and sha256 live only in ATOMTYPE_GFF2.pin.toml, so a workflow must
+    not repeat them or curl the file itself.
     """
-    pin = tomllib.loads(_PIN_PATH.read_text())
-    ci_text = _CI_YML_PATH.read_text()
+    workflows = sorted(_WORKFLOWS_DIR.glob("*.yml"))
+    # A glob that finds nothing would pass vacuously.
+    assert len(workflows) >= 3, f"found only {len(workflows)} workflow files in {_WORKFLOWS_DIR}"
+    pinned_sha = tomllib.loads(_PIN_PATH.read_text())["sha256"]
+    problems: list[str] = []
+    for path in workflows:
+        problems += _direct_download_problems(path.name, path.read_text(), pinned_sha)
+    assert not problems, "\n".join(problems)
 
-    curl_match = re.search(
-        r"Amber-MD/AmberClassic/([0-9a-f]{40})/dat/antechamber/ATOMTYPE_GFF2\.DEF",
-        ci_text,
-    )
-    assert curl_match, "could not find the AmberClassic curl URL in ci.yml"
-    assert curl_match.group(1) == pin["ref"]
 
-    sha_match = re.search(r"([0-9a-f]{64})\s+src/proxide/assets/gaff/dat/ATOMTYPE_GFF2\.DEF", ci_text)
-    assert sha_match, "could not find the sha256sum -c line in ci.yml"
-    assert sha_match.group(1) == pin["sha256"]
+def test_every_ci_job_that_runs_cargo_or_pytest_fetches_the_def_first() -> None:
+    """In ci.yml, each job that runs cargo or pytest fetches the DEF in an earlier step."""
+    jobs = yaml.safe_load(_CI_YML_PATH.read_text())["jobs"]
+    assert set(_EXEMPT_JOBS) <= set(jobs), f"exempt jobs no longer exist: {set(_EXEMPT_JOBS) - set(jobs)}"
+    checked, problems = _fetch_order_problems(jobs)
+    # Zero checked jobs would mean the rule passed by finding nothing.
+    assert checked, "no ci.yml job runs cargo or pytest; the fetch-order check had nothing to check"
+    assert not problems, "\n".join(problems)
 
 
 # Debt #2361: a malformed ATD line used to vanish silently while the rest of
