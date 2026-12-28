@@ -1,4 +1,5 @@
 use crate::processing::residues::ProcessedStructure;
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_geometry::geometry::cell_list::CellList;
 use std::fmt;
 
@@ -63,7 +64,7 @@ impl fmt::Display for DisulfideContradiction {
             .collect();
         write!(
             f,
-            "{} and {} form an SG-SG bond ({:.2} A), but {} carries a thiol hydrogen; the input names are kept",
+            "{} and {} form an SG-SG bond ({:.2} A), but {} carries a thiol hydrogen",
             self.first,
             self.second,
             self.distance_a,
@@ -84,8 +85,10 @@ fn rename_residue(processed: &mut ProcessedStructure, res_idx: usize, new_name: 
 
 /// Determine protonation states for titratable residues based on local topology and pH.
 ///
-/// Follows OpenMM semantics for HIS, CYS, ASP, GLU, LYS rules, with one exception: a HIS
-/// with no hydrogens and no H-bond signal is HIE here, where OpenMM falls back to HID.
+/// Follows OpenMM's rules for HIS, CYS, ASP, GLU and LYS, with two differences. A HIS with
+/// no hydrogens and no H-bond signal is HIE here, where OpenMM falls back to HID. And the
+/// HIS H-bond angle is measured at the donor (donor-to-acceptor against donor-to-H), where
+/// OpenMM measures it at the hydrogen, so this accepts a wider cone than OpenMM does.
 ///
 /// Disulfides are paired one-to-one: SG pairs are taken closest first (ties by atom
 /// index), and a residue is used at most once. A pair is renamed CYX on both residues,
@@ -96,10 +99,12 @@ pub fn determine_protonation_states(
     ph: f32,
 ) -> Result<Vec<DisulfideContradiction>, String> {
     // Check if we even need to bother with topology checks
-    let has_titratable = processed
-        .residue_info
-        .iter()
-        .any(|r| matches!(r.res_name.as_str(), "HIS" | "CYS" | "ASP" | "GLU" | "LYS"));
+    let has_titratable = processed.residue_info.iter().any(|r| {
+        matches!(
+            r.res_name.as_str(),
+            "HIS" | "CYS" | "CYX" | "ASP" | "GLU" | "LYS"
+        )
+    });
 
     if !has_titratable {
         return Ok(Vec::new());
@@ -257,8 +262,16 @@ fn pair_disulfides(
     pairs
 }
 
-/// True when `residue` has a thiol hydrogen on its SG atom `sg`: an H named HG or HG1,
-/// or any H within `THIOL_HYDROGEN_SG_CUTOFF_A` of SG. Decided by element, then name.
+/// Alternate-location labels are compatible when either is blank or both are equal.
+/// A blank label is shared by every conformer, so it matches any.
+fn alt_loc_compatible(a: char, b: char) -> bool {
+    a == ' ' || b == ' ' || a == b
+}
+
+/// True when `residue` has a thiol hydrogen on its SG atom `sg`: a hydrogen (element H,
+/// D or T) named HG, HG1, DG or DG1, or any such hydrogen within
+/// `THIOL_HYDROGEN_SG_CUTOFF_A` of SG. A hydrogen in another alternate conformer
+/// (labels both non-blank and different) does not count.
 fn has_thiol_hydrogen(
     processed: &ProcessedStructure,
     all_coords: &[[f32; 3]],
@@ -266,10 +279,14 @@ fn has_thiol_hydrogen(
     sg: usize,
 ) -> bool {
     let r = &processed.residue_info[residue];
+    let sg_alt = processed.raw_atoms.alt_locs[sg];
     (r.start_atom..(r.start_atom + r.num_atoms)).any(|k| {
-        processed.raw_atoms.elements[k].to_uppercase() == "H"
-            && (matches!(processed.raw_atoms.atom_names[k].as_str(), "HG" | "HG1")
-                || distance(&all_coords[k], &all_coords[sg]) <= THIOL_HYDROGEN_SG_CUTOFF_A)
+        is_hydrogen(&processed.raw_atoms.elements[k])
+            && alt_loc_compatible(processed.raw_atoms.alt_locs[k], sg_alt)
+            && (matches!(
+                processed.raw_atoms.atom_names[k].as_str(),
+                "HG" | "HG1" | "DG" | "DG1"
+            ) || distance(&all_coords[k], &all_coords[sg]) <= THIOL_HYDROGEN_SG_CUTOFF_A)
     })
 }
 
@@ -312,8 +329,8 @@ fn determine_histidine_state(
             "CE1" => ce1 = Some(i),
             "NE2" => ne2 = Some(i),
             "CD2" => cd2 = Some(i),
-            "HD1" => hd1_exists = true,
-            "HE2" => he2_exists = true,
+            "HD1" | "DD1" => hd1_exists = true,
+            "HE2" | "DE2" => he2_exists = true,
             _ => {}
         }
     }
@@ -412,9 +429,9 @@ fn check_h_bond(
         let element = processed.raw_atoms.elements[nb].to_uppercase();
         if element == "O" || element == "N" {
             let acceptor_pos = &all_coords[nb];
-            // Check Angle: angle between (Donor -> H) and (Donor -> Acceptor)
-            // It should be small (OpenMM uses < 50 deg D-H-A, meaning H is between Donor and Acceptor)
-            // Let's implement Donor-H-Acceptor angle > 130 deg (or < 50 deg for Donor-Acceptor to Donor-H)
+            // Angle at the donor between (donor -> predicted H) and (donor -> acceptor),
+            // accepted when below 50 degrees. OpenMM measures its 50 degree limit at the
+            // hydrogen instead, so the two criteria are not the same test. Kept as is.
 
             let vec_dh = sub_vec(h_pred_pos, donor_pos);
             let vec_da = sub_vec(acceptor_pos, donor_pos);
@@ -983,5 +1000,112 @@ mod tests {
         let all = his_ring_with_waters(&[]).extract_all_coords();
         let h = predicted_hydrogen(&all[1], &all[0], &all[2], HBOND_NH_LENGTH_A);
         assert!((distance(&h, &all[1]) - HBOND_NH_LENGTH_A).abs() < 1e-4);
+    }
+
+    /// Two CYS residues with SG 2.05 A apart. An extra atom `h_name` (element `h_element`)
+    /// sits `h_dist` A from the first SG, in residue 1. `alt_b_first` puts a conformer of
+    /// residue 1 before its bonded one (used by the altloc tests).
+    fn cys_pair_with_atom(h_name: &str, h_element: &str, h_dist: f32) -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(6);
+        raw.add_atom(rec(1, "CB", "CYS", 1, [0.0, 0.0, 0.0], "C"));
+        raw.add_atom(rec(2, "SG", "CYS", 1, [0.0, 2.0, 0.0], "S"));
+        raw.add_atom(rec(
+            3,
+            h_name,
+            "CYS",
+            1,
+            [0.0, 2.0 + h_dist, 0.0],
+            h_element,
+        ));
+        raw.add_atom(rec(4, "CB", "CYS", 2, [2.05, 0.0, 0.0], "C"));
+        raw.add_atom(rec(5, "SG", "CYS", 2, [2.05, 2.0, 0.0], "S"));
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    #[test]
+    fn test_cyx_only_structure_is_checked_for_contradictions() {
+        // Both residues already named CYX, one with an HG. Nothing else titratable is
+        // present, so this must still be reported.
+        let mut p = cys_pair(2.05, true);
+        rename_residue(&mut p, 0, "CYX");
+        rename_residue(&mut p, 1, "CYX");
+        let found = determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(found.len(), 1, "a CYX-only contradiction must be reported");
+    }
+
+    #[test]
+    fn test_deuterium_thiol_hydrogen_is_an_explicit_hydrogen() {
+        for name in ["DG", "DG1"] {
+            let mut p = cys_pair_with_atom(name, "D", 1.34);
+            let found = determine_protonation_states(&mut p, 7.0).unwrap();
+            assert_eq!(
+                found.len(),
+                1,
+                "{name} on SG must count as a thiol hydrogen"
+            );
+            assert_eq!(p.residue_info[0].res_name, "CYS");
+            assert_eq!(p.residue_info[1].res_name, "CYS");
+        }
+    }
+
+    #[test]
+    fn test_thiol_hydrogen_rule_is_by_distance_not_name() {
+        // A hydrogen named HX within 1.6 A of SG counts (1.34 A here) ...
+        let mut near = cys_pair_with_atom("HX", "H", 1.34);
+        assert_eq!(
+            determine_protonation_states(&mut near, 7.0).unwrap().len(),
+            1
+        );
+        // ... and one at 1.8 A does not.
+        let mut far = cys_pair_with_atom("HX", "H", 1.8);
+        assert_eq!(
+            determine_protonation_states(&mut far, 7.0).unwrap().len(),
+            0
+        );
+        assert_eq!(far.residue_info[0].res_name, "CYX");
+    }
+
+    #[test]
+    fn test_altloc_hydrogen_of_other_conformer_does_not_block_the_bond() {
+        // Residue 1 has two SG conformers. altA is unbonded and carries an HG. altB is the
+        // one 2.0 A from residue 2 and has no hydrogen. altA's HG must not block altB.
+        let mut raw = RawAtomData::with_capacity(7);
+        raw.add_atom(rec(1, "CB", "CYS", 1, [0.0, 0.0, 0.0], "C"));
+        let mut sg_a = rec(2, "SG", "CYS", 1, [0.0, 8.0, 0.0], "S");
+        sg_a.alt_loc = 'A';
+        raw.add_atom(sg_a);
+        let mut hg_a = rec(3, "HG", "CYS", 1, [0.0, 9.34, 0.0], "H");
+        hg_a.alt_loc = 'A';
+        raw.add_atom(hg_a);
+        let mut sg_b = rec(4, "SG", "CYS", 1, [0.0, 2.0, 0.0], "S");
+        sg_b.alt_loc = 'B';
+        raw.add_atom(sg_b);
+        raw.add_atom(rec(5, "CB", "CYS", 2, [2.0, 0.0, 0.0], "C"));
+        raw.add_atom(rec(6, "SG", "CYS", 2, [0.0, 4.0, 0.0], "S"));
+        let mut p = ProcessedStructure::from_raw(raw).unwrap();
+        let found = determine_protonation_states(&mut p, 7.0).unwrap();
+        assert!(
+            found.is_empty(),
+            "altA's HG must not contradict altB's bond: {found:?}"
+        );
+        assert_eq!(p.residue_info[0].res_name, "CYX");
+        assert_eq!(p.residue_info[1].res_name, "CYX");
+    }
+
+    #[test]
+    fn test_histidine_deuterium_names_count_as_present_hydrogens() {
+        // DD1 / DE2 are the deuterium names of HD1 / HE2: they mark the protonated N.
+        for (name, expected) in [("DD1", "HID"), ("DE2", "HIE")] {
+            let mut raw = RawAtomData::with_capacity(2);
+            let nitrogen = if name == "DD1" { "ND1" } else { "NE2" };
+            raw.add_atom(rec(1, nitrogen, "HIS", 1, [0.0, 0.0, 0.0], "N"));
+            raw.add_atom(rec(2, name, "HIS", 1, [0.0, 0.0, 1.0], "D"));
+            let mut p = ProcessedStructure::from_raw(raw).unwrap();
+            determine_protonation_states(&mut p, 7.0).unwrap();
+            assert_eq!(
+                p.residue_info[0].res_name, expected,
+                "{name} must count as present"
+            );
+        }
     }
 }
