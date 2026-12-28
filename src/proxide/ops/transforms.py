@@ -408,11 +408,10 @@ _ATOM37_PER_RESIDUE_FIELDS: tuple[str, ...] = (
   "electrostatic_features",
 )
 # Atom37/Atom14 electrostatic environment: charges, sigmas, epsilons and radii of the
-# parameterizer's flat atom list, with the per-atom full_coordinates and full_atom_mask they belong
-# to. When
-# full_coordinates has one row per atom and the same length as charges, the group describes the
-# whole structure and is kept uncropped (as before the crop code), so use_electrostatics works
-# after a crop. Otherwise the group is None, with a warning.
+# parameterizer's flat atom list, with the per-atom full_coordinates and full_atom_mask they
+# belong to. When full_coordinates has one row per atom and the same length as charges, the group
+# describes the whole structure and is kept uncropped (as before the crop code), so
+# use_electrostatics works after a crop. Otherwise the group is None, with a warning.
 _ELECTROSTATIC_GROUP: tuple[str, ...] = (
   "charges",
   "sigmas",
