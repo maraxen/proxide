@@ -394,8 +394,6 @@ impl ProcessedStructure {
         (res.start_atom..res.start_atom + res.num_atoms).collect()
     }
 
-    /// Extract AlphaFold-style backbone coordinates (N, CA, C, CB, O)
-    /// Returns (N_res, 5, 3) array. Missing atoms are NaN.
     /// Row of each atom in `residue_info`, or `None` for an atom whose (chain, residue number,
     /// insertion code) has no row: waters, ligands and ions, which are not residues.
     ///
@@ -423,6 +421,8 @@ impl ProcessedStructure {
             .collect()
     }
 
+    /// Extract AlphaFold-style backbone coordinates (N, CA, C, CB, O)
+    /// Returns (N_res, 5, 3) array. Missing atoms are NaN.
     pub fn extract_backbone_coords(&self, target: OutputFormatTarget) -> Vec<[[f32; 3]; 5]> {
         let mut backbone = vec![[[f32::NAN; 3]; 5]; self.num_residues];
 
