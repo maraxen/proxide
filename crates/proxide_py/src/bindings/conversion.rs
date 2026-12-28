@@ -111,6 +111,7 @@ impl ToPyDict for CachedStructure {
         }
         if let Some(ref per_atom) = self.full_per_atom {
             dict.set_item("atom_residue_ids", per_atom.atom_residue_ids.clone())?;
+            dict.set_item("atom_residue_rows", per_atom.atom_residue_rows.clone())?;
             dict.set_item("elements", per_atom.elements.clone())?;
             dict.set_item("res_names", per_atom.res_names.clone())?;
             dict.set_item("atom_chain_ids", per_atom.atom_chain_ids.clone())?;
@@ -221,6 +222,7 @@ impl ToPyDict for FormattedFull {
         )?;
         dict.set_item("atom_names", self.atom_names.clone())?;
         dict.set_item("atom_residue_ids", self.atom_residue_ids.clone())?;
+        dict.set_item("atom_residue_rows", self.atom_residue_rows.clone())?;
         dict.set_item("elements", self.elements.clone())?;
         dict.set_item("res_names", self.res_names.clone())?;
         dict.set_item("atom_chain_ids", self.atom_chain_ids.clone())?;

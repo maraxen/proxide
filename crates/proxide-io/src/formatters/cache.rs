@@ -116,6 +116,8 @@ pub struct CachedStructure {
 #[derive(Debug, Clone)]
 pub struct FullPerAtom {
     pub atom_residue_ids: Vec<i32>,
+    /// Per-atom row in the residue arrays, -1 for atoms in no residue row.
+    pub atom_residue_rows: Vec<i32>,
     pub elements: Vec<String>,
     pub res_names: Vec<String>,
     pub atom_chain_ids: Vec<String>,

@@ -37,6 +37,10 @@ pub struct FormattedFull {
     pub chain_index: Vec<i32>,
     /// Atom-level residue IDs: (N_atoms)
     pub atom_residue_ids: Vec<i32>,
+    /// Row of each atom in the residue arrays above (`aatype`, `residue_index`, ...): (N_atoms).
+    /// -1 for an atom that is in no residue row (waters, ligands, ions). Taken from the parser's
+    /// residue ranges, not from matching residue numbers, so it is exact for any numbering order.
+    pub atom_residue_rows: Vec<i32>,
     /// Per-atom element symbols as the parser resolved them: (N_atoms).
     /// Passed through so Python never re-derives elements from atom names
     /// (debt #2353).
@@ -124,6 +128,7 @@ impl FullFormatter {
 
         // Atom residue IDs (per atom)
         let atom_residue_ids = processed.raw_atoms.res_ids.clone();
+        let atom_residue_rows = residue_rows_per_atom(processed)?;
 
         Ok(FormattedFull {
             coordinates,
@@ -132,6 +137,7 @@ impl FullFormatter {
             aatype,
             residue_index,
             atom_residue_ids,
+            atom_residue_rows,
             elements: processed.raw_atoms.elements.clone(),
             res_names: processed.raw_atoms.res_names.clone(),
             atom_chain_ids: processed.raw_atoms.chain_ids.clone(),
@@ -151,6 +157,48 @@ impl FullFormatter {
             coord_shape: (num_atoms, 3, 1), // Flat shape indicator
         })
     }
+}
+
+/// Row of each atom in `residue_info`, from the parser's residue ranges.
+///
+/// A residue row owns the atoms `start_atom .. start_atom + num_atoms`. Each of those atoms must
+/// carry that row's residue number, chain and insertion code, and no atom may be claimed by two
+/// rows. Otherwise the ranges do not describe the residues and this returns an error rather than
+/// a guessed map. Atoms outside every row get -1.
+pub fn residue_rows_per_atom(processed: &ProcessedStructure) -> Result<Vec<i32>, String> {
+    let raw = &processed.raw_atoms;
+    let n = raw.num_atoms;
+    let mut rows = vec![-1i32; n];
+    for (r, res) in processed.residue_info.iter().enumerate() {
+        let label = format!(
+            "{} {}{} chain {}",
+            res.res_name, res.res_id, res.insertion_code, res.chain_id
+        );
+        let end = res
+            .start_atom
+            .checked_add(res.num_atoms)
+            .filter(|&e| e <= n)
+            .ok_or_else(|| format!("residue row {r} ({label}) points past the atom list"))?;
+        for a in res.start_atom..end {
+            if raw.res_ids[a] != res.res_id
+                || raw.chain_ids[a] != res.chain_id
+                || raw.insertion_codes[a] != res.insertion_code
+            {
+                return Err(format!(
+                    "residue row {r} ({label}) covers atom {a}, which belongs to another residue; \
+                     its atoms are not one contiguous range in the file"
+                ));
+            }
+            if rows[a] != -1 {
+                return Err(format!(
+                    "atom {a} is claimed by residue rows {} and {r}",
+                    rows[a]
+                ));
+            }
+            rows[a] = r as i32;
+        }
+    }
+    Ok(rows)
 }
 
 impl FormattedFull {}

@@ -305,6 +305,10 @@ class Protein:
   scale_matrix_vdw: Any | None = None
   scale_matrix_elec: Any | None = None
   atom_res_index: Any | None = None
+  # Per atom: row of the atom in the residue arrays (aatype, residue_index, ...), -1 for an atom
+  # in no residue row (waters, ligands). None when unknown: a Full structure that was not parsed
+  # with this field (e.g. built by hand) cannot be cropped by truncate_protein.
+  atom_residue_rows: Any | None = None
 
   @property
   def n_models(self) -> int:
@@ -468,8 +472,7 @@ class Protein:
       )
     if self.virtual_site_def is not None and np.size(self.virtual_site_def):
       raise ValueError(
-        "Protein.to_openmm_system: virtual_site_def present; "
-        "virtual sites cannot be exported"
+        "Protein.to_openmm_system: virtual_site_def present; virtual sites cannot be exported"
       )
     if (self.pairs_14 is None) != (self.exception_14_params is None):
       raise ValueError(
@@ -489,9 +492,7 @@ class Protein:
 
     n_atoms = len(self.elements) if self.elements is not None else 0
     # Coordinates do not enter an OpenMM System; the shape placeholder is only for AtomicState.
-    coords = (
-      self.full_coordinates if self.full_coordinates is not None else np.zeros((n_atoms, 3))
-    )
+    coords = self.full_coordinates if self.full_coordinates is not None else np.zeros((n_atoms, 3))
     system = AtomicSystem(
       topology=MolecularTopology(
         elements=self.elements,
@@ -757,6 +758,9 @@ class Protein:
         atom_res_index=convert(rust_dict.get("atom_residue_ids"), dtype=np.int32)
         if rust_dict.get("atom_residue_ids") is not None
         else None,
+        atom_residue_rows=convert(rust_dict.get("atom_residue_rows"), dtype=np.int32)
+        if rust_dict.get("atom_residue_rows") is not None
+        else None,
         coulomb14scale=rust_dict.get("coulomb14scale"),
         lj14scale=rust_dict.get("lj14scale"),
         unk_residues=tuple((int(i), str(n)) for i, n in rust_dict["unk_residues"])
@@ -918,6 +922,9 @@ class Protein:
       else None,
       atom_res_index=convert(rust_dict.get("atom_residue_ids"), dtype=np.int32)
       if rust_dict.get("atom_residue_ids") is not None
+      else None,
+      atom_residue_rows=convert(rust_dict.get("atom_residue_rows"), dtype=np.int32)
+      if rust_dict.get("atom_residue_rows") is not None
       else None,
       coulomb14scale=rust_dict.get("coulomb14scale"),
       lj14scale=rust_dict.get("lj14scale"),
