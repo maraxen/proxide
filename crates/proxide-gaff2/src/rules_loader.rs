@@ -231,8 +231,8 @@ mod tests {
             pinned_sha256(),
             "ATOMTYPE_GFF2.DEF content changed (sha256 mismatch against \
              ATOMTYPE_GFF2.pin.toml) -- if this is a deliberate AmberTools update, \
-             update the pin file (and the mirrored literals in ci.yml's rust-checks \
-             job) AND re-run the full geostd parity campaign before merging"
+             update the pin file AND re-run the full geostd parity campaign before \
+             merging"
         );
     }
 
