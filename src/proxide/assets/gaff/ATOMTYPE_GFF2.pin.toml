@@ -3,9 +3,8 @@
 #   - src/proxide/chem/gaff2.py (Gaff2DefMissingError / Gaff2DefInvalidError
 #     messages, and the digest check on the packaged/env-var DEF path)
 #   - scripts/fetch_amber_assets.py (the fetch + --check verification)
-# and mirrored (not read) by:
-#   - .github/workflows/ci.yml (rust-checks job's raw curl + sha256sum -c,
-#     which runs before Python is set up in that job)
+# Every workflow in .github/workflows/ fetches the DEF through the script above
+# and holds no copy of these values. Mirrored (not read) by:
 #   - crates/proxide-gaff2/src/rules_loader.rs (compile-time digest test on
 #     its own separately include_str!'d copy of the DEF)
 #
@@ -16,8 +15,8 @@
 #
 # Updating this pin (a deliberate, reviewed change, never an accident):
 #   1. Update ref/url/sha256 below.
-#   2. Update the mirrored literals in .github/workflows/ci.yml (rust-checks
-#      job) and crates/proxide-gaff2/src/rules_loader.rs's digest test.
+#   2. Nothing else holds these values: the workflows fetch through the script, and
+#      rules_loader.rs's digest test reads this file. Check that it still passes.
 #   3. Re-run the full geostd parity campaign
 #      (scripts/validation/gaff2_rust_parity.py --full) before merging.
 

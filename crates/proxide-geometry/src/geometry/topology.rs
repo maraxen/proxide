@@ -63,7 +63,7 @@ pub fn assign_template_hydrogens(
         .find(|r| r.res_name == template.name && r.res_id == res_start);
 
     if let Some(res_info) = res_info {
-        let res_heavy_atoms: Vec<(usize, &str)> = local_to_global
+        let mut res_heavy_atoms: Vec<(usize, &str)> = local_to_global
             .iter()
             .filter(|(_, &gidx)| {
                 gidx >= res_info.start_atom
@@ -72,6 +72,8 @@ pub fn assign_template_hydrogens(
             })
             .map(|(&tname, &gidx)| (gidx, tname))
             .collect();
+        // Exact distance ties go to the earlier atom in the file; HashMap order is random.
+        res_heavy_atoms.sort_unstable();
 
         for &h_idx in unmatched_h_indices {
             let hx = processed.raw_atoms.coords[h_idx * 3];
