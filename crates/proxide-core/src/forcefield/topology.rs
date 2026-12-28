@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Bond between two atoms
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -26,7 +26,7 @@ impl Bond {
 }
 
 /// Angle between three atoms (i-j-k, with j as the central atom)
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Angle {
     pub i: usize,
     pub j: usize, // Central atom
@@ -45,7 +45,7 @@ impl Angle {
 }
 
 /// Dihedral/torsion between four atoms (i-j-k-l)
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Dihedral {
     pub i: usize,
     pub j: usize,
@@ -168,9 +168,12 @@ impl Topology {
         false
     }
 
-    /// Generate all unique angles from adjacency list
+    /// Generate all unique angles from adjacency list.
+    ///
+    /// Output is sorted by `(i, j, k)`. The adjacency map iterates in hash
+    /// order, so the sort (via `BTreeSet`) is what makes the order stable.
     pub fn generate_angles(adjacency: &HashMap<usize, Vec<usize>>) -> Vec<Angle> {
-        let mut angles = HashSet::new();
+        let mut angles = BTreeSet::new();
 
         // For each central atom j
         for (&j, neighbors) in adjacency {
@@ -189,9 +192,11 @@ impl Topology {
         angles.into_iter().collect()
     }
 
-    /// Generate all unique proper dihedrals from adjacency list
+    /// Generate all unique proper dihedrals from adjacency list.
+    ///
+    /// Output is sorted by `(i, j, k, l)`; see [`Topology::generate_angles`].
     pub fn generate_proper_dihedrals(adjacency: &HashMap<usize, Vec<usize>>) -> Vec<Dihedral> {
-        let mut dihedrals = HashSet::new();
+        let mut dihedrals = BTreeSet::new();
 
         // For each central bond j-k
         for (&j, j_neighbors) in adjacency {
@@ -223,7 +228,10 @@ impl Topology {
         dihedrals.into_iter().collect()
     }
 
-    /// Generate improper dihedrals for planar groups (sp2 centers)
+    /// Generate improper dihedrals for planar groups (sp2 centers).
+    ///
+    /// Output is sorted by `(i, j, k, l)`; the centre loop runs over a
+    /// `HashMap`, so the sort is what fixes the order.
     pub fn generate_improper_dihedrals(
         adjacency: &HashMap<usize, Vec<usize>>,
         elements: &[String],
@@ -248,6 +256,7 @@ impl Topology {
             }
         }
 
+        impropers.sort_unstable();
         impropers
     }
 
@@ -368,5 +377,81 @@ mod tests {
 
         // Should have proper dihedrals (H1-C1-C2-H3, H1-C1-C2-H4, H2-C1-C2-H3, H2-C1-C2-H4)
         assert_eq!(topo.proper_dihedrals.len(), 4);
+    }
+
+    /// Benzene ring (0..6) with a hydrogen on each carbon (6..12) and an
+    /// ethyl-like tail on carbon 0 (12 - 13 - 14): rings, sp2 centres,
+    /// branching and a chain, so every term family is non-empty.
+    fn ring_fixture() -> (Vec<Bond>, Vec<String>) {
+        let mut bonds: Vec<Bond> = (0..6).map(|c| Bond::new(c, (c + 1) % 6)).collect();
+        bonds.extend((0..6).map(|c| Bond::new(c, c + 6)));
+        bonds.push(Bond::new(0, 12));
+        bonds.push(Bond::new(12, 13));
+        bonds.push(Bond::new(13, 14));
+        let mut elements: Vec<String> = vec!["C".to_string(); 6];
+        elements.extend(vec!["H".to_string(); 6]);
+        elements.extend(["C", "C", "H"].iter().map(|s| s.to_string()));
+        (bonds, elements)
+    }
+
+    /// Regression for debt 4512: the generated term lists must not depend on
+    /// the hash seed of the `HashMap`/`HashSet` they were collected through.
+    /// Each `Topology::new` call gets fresh std hash seeds, so repeating the
+    /// build in one process exposes any hash-order dependence.
+    #[test]
+    fn test_term_order_is_stable_across_builds() {
+        let (bonds, elements) = ring_fixture();
+        let reference = Topology::new(bonds.clone(), &elements);
+        assert!(!reference.angles.is_empty());
+        assert!(!reference.proper_dihedrals.is_empty());
+        assert!(!reference.improper_dihedrals.is_empty());
+
+        for _ in 0..16 {
+            let topo = Topology::new(bonds.clone(), &elements);
+            assert_eq!(topo.angles, reference.angles, "angle order changed");
+            assert_eq!(
+                topo.proper_dihedrals, reference.proper_dihedrals,
+                "proper dihedral order changed"
+            );
+            assert_eq!(
+                topo.improper_dihedrals, reference.improper_dihedrals,
+                "improper dihedral order changed"
+            );
+        }
+    }
+
+    /// The generators sort their output by atom indices, so the order is
+    /// defined by the atoms and not by how the adjacency map happens to iterate.
+    #[test]
+    fn test_generated_terms_are_sorted_by_atom_indices() {
+        let (bonds, elements) = ring_fixture();
+        let topo = Topology::new(bonds, &elements);
+
+        let angle_keys: Vec<(usize, usize, usize)> =
+            topo.angles.iter().map(|a| (a.i, a.j, a.k)).collect();
+        assert!(
+            angle_keys.windows(2).all(|w| w[0] < w[1]),
+            "angles unsorted"
+        );
+
+        let proper_keys: Vec<(usize, usize, usize, usize)> = topo
+            .proper_dihedrals
+            .iter()
+            .map(|d| (d.i, d.j, d.k, d.l))
+            .collect();
+        assert!(
+            proper_keys.windows(2).all(|w| w[0] < w[1]),
+            "proper dihedrals unsorted"
+        );
+
+        let improper_keys: Vec<(usize, usize, usize, usize)> = topo
+            .improper_dihedrals
+            .iter()
+            .map(|d| (d.i, d.j, d.k, d.l))
+            .collect();
+        assert!(
+            improper_keys.windows(2).all(|w| w[0] < w[1]),
+            "improper dihedrals unsorted"
+        );
     }
 }
