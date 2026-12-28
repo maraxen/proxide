@@ -250,9 +250,12 @@ pub fn resolve_variant_alias(
         ResidueNamingConvention::Standard => {
             let residue_atoms = get_residue_atoms();
             let expected: HashSet<&str> = residue_atoms.get(target)?.iter().copied().collect();
+            // OXT marks a C-terminus, not a side-chain feature: the templates below
+            // omit it, so it must not count as an unexpected atom. Otherwise a
+            // C-terminal CYX/HID/ASH is rejected and becomes UNK.
             let n_unexpected = observed_heavy_atom_names
                 .iter()
-                .filter(|a| !expected.contains(*a))
+                .filter(|a| **a != "OXT" && !expected.contains(*a))
                 .count();
             if n_unexpected <= match_config.max_unexpected_atoms {
                 Some(target)
@@ -505,6 +508,43 @@ mod tests {
             resolved, None,
             "a genuine CCD collision (extra atom not in CYS's template) must not be aliased"
         );
+    }
+
+    #[test]
+    fn test_resolve_variant_alias_accepts_c_terminal_oxt() {
+        // A C-terminal residue carries OXT, which the templates omit. The alias
+        // must still resolve: OXT is not a side-chain atom.
+        for alias in ["CYX", "CYM", "HID", "HIE", "HIP", "ASH", "GLH", "LYN"] {
+            let target = build_variant_alias_table()[alias];
+            let mut observed: HashSet<&str> = get_residue_atoms()[target].iter().copied().collect();
+            observed.insert("OXT");
+            let resolved = resolve_variant_alias(
+                alias,
+                &observed,
+                ResidueNamingConvention::Standard,
+                &AliasMatchConfig::default(),
+            );
+            assert_eq!(
+                resolved,
+                Some(target),
+                "{alias} with OXT must resolve to {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_resolve_variant_alias_still_rejects_s_methylcysteine_with_oxt() {
+        // Real CCD CYM with a C-terminal OXT: the extra methyl CM still rejects it.
+        let mut observed: HashSet<&str> = get_residue_atoms()["CYS"].iter().copied().collect();
+        observed.insert("CM");
+        observed.insert("OXT");
+        let resolved = resolve_variant_alias(
+            "CYM",
+            &observed,
+            ResidueNamingConvention::Standard,
+            &AliasMatchConfig::default(),
+        );
+        assert_eq!(resolved, None);
     }
 
     #[test]
