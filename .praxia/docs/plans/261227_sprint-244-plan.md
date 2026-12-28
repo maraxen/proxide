@@ -54,25 +54,28 @@ All measured on 2026-12-26 and 2026-12-27 with throwaway probes; none of these n
 
 The placer itself is specified in `.praxia/docs/specs/261227_hydrogen-placer.md` and is not part of 0.3.2. Debts 4448 and 4544 stay open.
 
-- FR-6: `parse_structure` with `add_hydrogens=True` raises before any file is read. The message says that placement is wrong in released versions, that OpenMM's `Modeller.addHydrogens` does it, and to pass `add_hydrogens=False`. This holds for every caller, the CLI option included.
+- FR-6: `add_hydrogens=True` raises for the Rust parser. The message says that placement is wrong in released versions, that OpenMM's `Modeller.addHydrogens` does it, and to pass `add_hydrogens=False`. The check is the first statement of both `parse_structure` and `parse_amber_trajectory` (`py_parsers.rs`), and `load_rust` repeats it before it reads a stream or writes a temporary file. Two callers ignore the option today and raise instead: `tools.convert` with a trajectory input (so the CLI's `--add-hydrogens` too) and `load_pqr`, which swallows it in `**kwargs`.
 - FR-7: `load_rust` defaults to `add_hydrogens=False`. Docstring, README, `docs/` and changelog agree.
-- FR-8: `create_protein_dataset` (`src/proxide/ops/dataset.py`, line 176) no longer turns hydrogens on for electrostatics or van der Waals features. Before changing it, establish what those features contain for a file without hydrogens. If they would be computed from an incomplete atom set without any signal, the dataset warns and names the file.
-- FR-9: `load_mdtraj` and `load_mdcath` add hydrogens with another library (`hydride`). They are not changed.
+- FR-8: `create_protein_dataset` (`src/proxide/ops/dataset.py`, line 174) sets `add_hydrogens` from the electrostatics and van der Waals flags and passes it to every loader. After the change the Rust parser gets False unless the user passes a value, and the trajectory loaders get the value they get today.
+- FR-9: `load_mdtraj` and `parse_mdcath_to_processed_structure` add hydrogens with another library (`hydride`) and keep their default of True. The ruling on the default covers the Rust placement only.
 - FR-10: SystemPrep has the same class of error (debt 4544) and records its hydrogens in `approximate_atoms`. It is a Rust-only crate with no Python binding. Its documentation says that the positions are not usable for simulation; its code does not change in 0.3.2.
 - FR-11: the Rust placement function and its unit tests stay until the placer replaces them. Python tests that pass `True` are listed in the PR, and each is either changed to expect the error or moved to a file that has its hydrogens. None is deleted without saying why.
 
 Acceptance:
 
-- AC-1: every public Python entry point that takes `add_hydrogens` is called with `True` in a test, and either raises the FR-6 error or is one of the two in FR-9.
+- AC-1: a test calls each of these with `add_hydrogens=True` and gets the FR-6 message: `parse_structure`, `parse_amber_trajectory`, `load_rust` with a path and with a stream (iterated, since it is a generator that wraps errors in `ParsingError`), `parse_input`, `load_pqr`, `tools.convert` with a structure and with a trajectory, and the CLI. The two loaders in FR-9 still work.
 - AC-2: `load_rust(path)` on a file without hydrogens returns the input atoms only.
+- AC-6: `create_protein_dataset` with each flag on a PDB file and on an h5 file: a test records the value that each loader receives.
+
+Found on the way and filed as debt 4555, not fixed here: the dataset's physics features do not depend on hydrogens at all. Without a force field they are constants or raise for missing charges, and the van der Waals flag does nothing.
 
 ## Track 3: force-field fidelity (backlog 7465, two PRs)
 
-- FR-12 (4469): the template index of each atom comes from matching residue bonds and elements to the template, as OpenMM does, not from atom names alone. Names still decide which template is used. If the match fails (missing atom, extra inferred bond), the present name lookup is used and the residue is listed in the result; it is not silent.
-- FR-13 (4513): every direct child of `<ForceField>` that proxide does not read raises an error that names the element and the file. `Info` is allowed.
-- FR-14: inside residues, `<VirtualSite>` (4 and 5-site waters) and, in `<NonbondedForce>`, `<UseAttributeFromResidue>` (ff14SB itself) keep loading as today. An audit of all shipped files lists every other ignored nested element and attribute; each is read, refused, or written down as harmless with a reason.
+- FR-12 (4469): the template index of each atom comes from matching residue bonds and elements to the template, as OpenMM does, not from atom names alone. Names still decide which template is used. If the match fails (missing atom, extra inferred bond), the present name lookup is used and the residue is listed in the result; it is not silent. Absent hydrogens alone are not a failed match, since most crystal structures have none: the heavy atoms are matched and the hydrogens stay in `missing_template_atoms`.
+- FR-13 (4513): every direct child of `<ForceField>` that proxide does not read raises an error that names the element and the file. `Info` is allowed. This includes self-closing elements, which the parser handles in a separate branch (`xml_parser.rs` lines 216 and 220).
+- FR-14: ignored content below the first level. These keep loading as today: `<VirtualSite>` (24 files), `<AllowPatch>` (CHARMM), `<UseAttributeFromResidue>` (81 files, ff14SB among them), and `useDispersionCorrection`. A `<NonbondedForce>` without `coulomb14scale` or `lj14scale` raises: today proxide fills in 0.8333 and 0.5, which hides that `amber99Test.xml` spells them differently. A script lists every element and attribute name in the shipped files that the parser never reads. Each is read, refused, or written down as harmless with a reason. The review's list is the starting point and is not complete.
 - FR-15 (4513): `Script` and `InitializationScript` raise with a message that says what the file's script changes. For GLYCAM_06j-1 (two copies) and Lipid21 (two copies) that is the 1-4 scaling. The five implicit-solvent files hold only a script. `swm4ndp.xml` (`DrudeForce`) and `charmm36_cgenff.xml` (`Patches`) have no script and fall under FR-13.
-- FR-16: `allow_unread_elements`, default false, on the force-field loader and on `OutputSpec`, loads such a file anyway. The loaded force field and the parsed structure list the unread elements in `unread_force_field_elements`. `LennardJonesForce` and `Include` stay refused with the option on. A merged load (several files) reports the elements of each file.
+- FR-16: `allow_unread_elements`, default false, on the force-field loader and on `OutputSpec`, loads files refused under FR-13 and FR-15 anyway. The loaded force field and the parsed structure list the unread elements in `unread_force_field_elements`. `LennardJonesForce` and `Include` stay refused with the option on. A merged load (several files) reports the elements of each file.
 - FR-17: when a file has several problems, the message names all of them, so that check order does not decide what the user sees.
 
 Acceptance:
@@ -108,3 +111,4 @@ Haiku implements, Sonnet reviews, Opus audits. Every merge is the owner's decisi
 
 - 2026-12-27: first draft.
 - 2026-12-27: adversarial review by a Sonnet spec-challenger (dispatch `dsp_2fc7efd5d180b420`), verdict not ready, 21 objections. The owner then moved the placer to 0.3.3. Track 2 is now only the switch-off; the placer has its own spec, which answers objections 1 to 17. Track 3 is rewritten for objections 18 to 21. Requirement and acceptance ids are renumbered.
+- 2026-12-27: second review round (same dispatch, sequence 2). Track 3 ready with warnings, track 2 not ready for wording. FR-6, FR-8, FR-9, FR-12 to FR-14, FR-16 and AC-1 are changed for it, and AC-6 is new. These changes were not reviewed a third time.
