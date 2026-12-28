@@ -1,7 +1,7 @@
 ---
 title: 'Sprint 244 plan: structure-preparation correctness and the 0.3.2 release'
 description: Requirements, acceptance checks, assumptions and order for the disulfide, histidine, term-order, index and force-field fixes, and the switch-off of hydrogen placement, that go into proxide 0.3.2.
-status: draft
+status: approved
 task_id: 261226_proxide-correctness-sprint
 date: '261227'
 ---
@@ -20,6 +20,7 @@ Make a structure parsed by proxide chemically right before it is parameterized: 
 - 2026-12-27 (after the plan review): 0.3.2 ships without the placer. `add_hydrogens` is off by default, and `True` raises an error that points to OpenMM. The placer follows in 0.3.3.
 - 2026-12-27: when the placer exists, ligands and ions keep their input atoms and are listed with a warning; water is always handled; an unknown residue inside a protein or nucleic acid chain raises. In a cut side chain every hydrogen with a defined position is placed and the others are listed with a warning.
 - 2026-12-27: GLYCAM and Lipid21 are refused unless the user opts in.
+- 2026-12-28: plan approved; tracks 2 and 3 start. A force-field file without the 1-4 scale factors raises, so `amber99Test.xml` stops loading.
 
 ## Non-goals
 
@@ -112,3 +113,4 @@ Haiku implements, Sonnet reviews, Opus audits. Every merge is the owner's decisi
 - 2026-12-27: first draft.
 - 2026-12-27: adversarial review by a Sonnet spec-challenger (dispatch `dsp_2fc7efd5d180b420`), verdict not ready, 21 objections. The owner then moved the placer to 0.3.3. Track 2 is now only the switch-off; the placer has its own spec, which answers objections 1 to 17. Track 3 is rewritten for objections 18 to 21. Requirement and acceptance ids are renumbered.
 - 2026-12-27: second review round (same dispatch, sequence 2). Track 3 ready with warnings, track 2 not ready for wording. FR-6, FR-8, FR-9, FR-12 to FR-14, FR-16 and AC-1 are changed for it, and AC-6 is new. These changes were not reviewed a third time.
+- 2026-12-28: approved by the owner.
