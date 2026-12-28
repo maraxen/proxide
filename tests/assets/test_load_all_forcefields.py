@@ -14,54 +14,59 @@ from proxide import _proxider
 ASSETS_DIR = Path(__file__).parent.parent.parent / "src" / "proxide" / "assets"
 
 
-_INCLUDE = "<Include> is not supported"
-_EMPTY = "is empty"
-_AMOEBA = "AmoebaVdwForce"
-_LJ = "<LennardJonesForce> is not supported"
-
-# Files the Rust parser rejects, keyed by path under ASSETS_DIR. The same set is
-# pinned in crates/proxide-core/tests/shipped_forcefield_xml.rs.
-EXPECTED_ERRORS = {
-    "charmm/charmm36.xml": _INCLUDE,
-    "openmm_bundled/amber14-all.xml": _INCLUDE,
-    "openmm_bundled/amber19-all.xml": _INCLUDE,
-    "water/opc_standard.xml": _INCLUDE,
-    "openmm_bundled/amoeba2009.xml": _AMOEBA,
-    "openmm_bundled/amoeba2013.xml": _AMOEBA,
-    "openmm_bundled/amoeba2018.xml": _AMOEBA,
-    "openmm_bundled/iamoeba.xml": _AMOEBA,
-    "openmm_bundled/amoeba2009_gk.xml": _EMPTY,
-    "openmm_bundled/amoeba2013_gk.xml": _EMPTY,
-    "openmm_bundled/amoeba2018_gk.xml": _EMPTY,
-    "openmm_bundled/implicit/gbn.xml": _EMPTY,
-    "openmm_bundled/implicit/gbn2.xml": _EMPTY,
-    "openmm_bundled/implicit/hct.xml": _EMPTY,
-    "openmm_bundled/implicit/obc1.xml": _EMPTY,
-    "openmm_bundled/implicit/obc2.xml": _EMPTY,
-    "charmm/charmm36_nowaters.xml": _LJ,
-    "charmm/charmm36_protein.xml": _LJ,
-    "charmm/waters_ions_default.xml": _LJ,
-    "charmm/waters_ions_tip3p_pme_b.xml": _LJ,
-    "openmm_bundled/charmm36.xml": _LJ,
-    "openmm_bundled/charmm36/spce.xml": _LJ,
-    "openmm_bundled/charmm36/tip3p-pme-b.xml": _LJ,
-    "openmm_bundled/charmm36/tip3p-pme-f.xml": _LJ,
-    "openmm_bundled/charmm36/tip4p2005.xml": _LJ,
-    "openmm_bundled/charmm36/tip4pew.xml": _LJ,
-    "openmm_bundled/charmm36/tip5p.xml": _LJ,
-    "openmm_bundled/charmm36/tip5pew.xml": _LJ,
-    "openmm_bundled/charmm36/water.xml": _LJ,
-    "openmm_bundled/charmm36_2024.xml": _LJ,
-    "openmm_bundled/charmm36_2024/spce.xml": _LJ,
-    "openmm_bundled/charmm36_2024/tip3p-pme-b.xml": _LJ,
-    "openmm_bundled/charmm36_2024/tip3p-pme-f.xml": _LJ,
-    "openmm_bundled/charmm36_2024/tip4p2005.xml": _LJ,
-    "openmm_bundled/charmm36_2024/tip4pew.xml": _LJ,
-    "openmm_bundled/charmm36_2024/tip5p.xml": _LJ,
-    "openmm_bundled/charmm36_2024/tip5pew.xml": _LJ,
-    "openmm_bundled/charmm36_2024/water.xml": _LJ,
-    "openmm_bundled/charmm_polar_2019.xml": _LJ,
-    "openmm_bundled/charmm_polar_2023.xml": _LJ,
+# Files the Rust parser refuses by default, keyed by path under ASSETS_DIR, with each
+# fragment that the refusal message must contain (the message names every problem of
+# the file). The same set is pinned in crates/proxide-core/tests/shipped_forcefield_xml.rs.
+EXPECTED_ERRORS: dict[str, tuple[str, ...]] = {
+    "amber/lipid21_merged.xml": ('<Script> ',),
+    "amber/GLYCAM_06j-1.xml": ('<InitializationScript> ', '<Script> '),
+    "water/opc_standard.xml": ('<Include> of',),
+    "charmm/charmm36_nowaters.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<Script> ', '<Patches> is not read by proxide'),
+    "charmm/charmm36_protein.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<Script> ', '<Patches> is not read by proxide'),
+    "charmm/waters_ions_tip3p_pme_b.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented'),
+    "charmm/waters_ions_default.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented'),
+    "charmm/charmm36.xml": ('<Include> of',),
+    "charmm/charmm36_cgenff.xml": ('<Patches> is not read by proxide',),
+    "openmm_bundled/amoeba2018_gk.xml": ('<AmoebaGeneralizedKirkwoodForce> is not implemented', '<AmoebaWcaDispersionForce> is not implemented'),
+    "openmm_bundled/amoeba2013.xml": ('<AmoebaAngleForce> is not implemented', '<AmoebaBondForce> is not implemented', '<AmoebaMultipoleForce> is not implemented', '<AmoebaOutOfPlaneBendForce> is not implemented', '<AmoebaPiTorsionForce> is not implemented', '<AmoebaStretchBendForce> is not implemented', '<AmoebaTorsionTorsionForce> is not implemented', '<AmoebaUreyBradleyForce> is not implemented', '<AmoebaVdwForce> is not implemented'),
+    "openmm_bundled/charmm_polar_2019.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<CustomTorsionForce> is not read by proxide', '<DrudeForce> is not read by proxide', '<Patches> is not read by proxide'),
+    "openmm_bundled/amoeba2009_gk.xml": ('<AmoebaGeneralizedKirkwoodForce> is not implemented', '<AmoebaWcaDispersionForce> is not implemented'),
+    "openmm_bundled/charmm36_2024.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> ', '<Script> ', '<Patches> is not read by proxide'),
+    "openmm_bundled/pdbNames.xml": ('Missing required attribute: type',),
+    "openmm_bundled/amber99Test.xml": ('has no coulomb14scale', 'has no lj14scale'),
+    "openmm_bundled/iamoeba.xml": ('<AmoebaAngleForce> is not implemented', '<AmoebaBondForce> is not implemented', '<AmoebaMultipoleForce> is not implemented', '<AmoebaOutOfPlaneBendForce> is not implemented', '<AmoebaUreyBradleyForce> is not implemented', '<AmoebaVdwForce> is not implemented'),
+    "openmm_bundled/swm4ndp.xml": ('<DrudeForce> is not read by proxide',),
+    "openmm_bundled/implicit/hct.xml": ('<Script> ',),
+    "openmm_bundled/implicit/obc2.xml": ('<Script> ',),
+    "openmm_bundled/implicit/gbn.xml": ('<Script> ',),
+    "openmm_bundled/implicit/obc1.xml": ('<Script> ',),
+    "openmm_bundled/implicit/gbn2.xml": ('<Script> ',),
+    "openmm_bundled/charmm36.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> ', '<CustomTorsionForce> is not read by proxide', '<Patches> is not read by proxide'),
+    "openmm_bundled/amber19-all.xml": ('<Include> of',),
+    "openmm_bundled/charmm36_2024/tip5p.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/tip4pew.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/tip3p-pme-f.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/tip3p-pme-b.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/spce.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/tip5pew.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/tip4p2005.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36_2024/water.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/amber14-all.xml": ('<Include> of',),
+    "openmm_bundled/amber19/lipid21.xml": ('<Script> ',),
+    "openmm_bundled/charmm_polar_2023.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<Script> ', '<DrudeForce> is not read by proxide', '<Patches> is not read by proxide'),
+    "openmm_bundled/amoeba2018.xml": ('<AmoebaAngleForce> is not implemented', '<AmoebaAngleTorsionForce> is not implemented', '<AmoebaBondForce> is not implemented', '<AmoebaMultipoleForce> is not implemented', '<AmoebaOutOfPlaneBendForce> is not implemented', '<AmoebaPiTorsionForce> is not implemented', '<AmoebaStretchBendForce> is not implemented', '<AmoebaStretchTorsionForce> is not implemented', '<AmoebaTorsionTorsionForce> is not implemented', '<AmoebaUreyBradleyForce> is not implemented', '<AmoebaVdwForce> is not implemented'),
+    "openmm_bundled/amoeba2013_gk.xml": ('<AmoebaGeneralizedKirkwoodForce> is not implemented', '<AmoebaWcaDispersionForce> is not implemented'),
+    "openmm_bundled/charmm36/tip5p.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/tip4pew.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/tip3p-pme-f.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/tip3p-pme-b.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/spce.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/tip5pew.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/tip4p2005.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm36/water.xml": ('<LennardJonesForce> is not read', '<AmoebaUreyBradleyForce> is not implemented', '<InitializationScript> '),
+    "openmm_bundled/charmm_polar_2013.xml": ('<Script> ', '<CustomTorsionForce> is not read by proxide', '<DrudeForce> is not read by proxide'),
+    "openmm_bundled/amoeba2009.xml": ('<AmoebaAngleForce> is not implemented', '<AmoebaBondForce> is not implemented', '<AmoebaMultipoleForce> is not implemented', '<AmoebaOutOfPlaneBendForce> is not implemented', '<AmoebaPiTorsionForce> is not implemented', '<AmoebaStretchBendForce> is not implemented', '<AmoebaTorsionTorsionForce> is not implemented', '<AmoebaUreyBradleyForce> is not implemented', '<AmoebaVdwForce> is not implemented'),
+    "openmm_bundled/amber14/GLYCAM_06j-1.xml": ('<InitializationScript> ', '<Script> '),
 }
 
 
@@ -101,10 +106,12 @@ class TestLoadAllForceFields:
     )
     def test_load_xml_file(self, xml_file: Path) -> None:
         """Each XML file loads non-empty, or raises the error listed for it."""
-        expected_error = EXPECTED_ERRORS.get(xml_file.relative_to(ASSETS_DIR).as_posix())
-        if expected_error is not None:
-            with pytest.raises(ValueError, match=expected_error):
+        fragments = EXPECTED_ERRORS.get(xml_file.relative_to(ASSETS_DIR).as_posix())
+        if fragments is not None:
+            with pytest.raises(ValueError) as info:
                 _proxider.load_forcefield(str(xml_file))
+            for fragment in fragments:
+                assert fragment in str(info.value), str(info.value)
             return
 
         result = _proxider.load_forcefield(str(xml_file))

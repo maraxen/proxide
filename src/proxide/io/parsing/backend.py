@@ -617,6 +617,8 @@ class ForceFieldData:
   gbsa_obc_params: list[dict]
   cmap_maps: list[dict] | None = None
   cmap_torsions: list[dict] | None = None
+  # Elements of the file that proxide skipped on purpose (allow_unread_elements); None when unknown
+  unread_force_field_elements: tuple[str, ...] | None = None
 
   def get_residue(self, name: str) -> dict | None:
     """Get residue template by name."""
@@ -949,11 +951,18 @@ def parse_mmcif_rust(
   return _raw_atom_data_from_dict(result)
 
 
-def load_forcefield_rust(file_path: str | Path) -> ForceFieldData:
+def load_forcefield_rust(
+  file_path: str | Path, *, allow_unread_elements: bool = False
+) -> ForceFieldData:
   """Load a force field from an OpenMM-style XML file.
 
   Args:
       file_path: Path to force field XML file
+      allow_unread_elements: Load the direct children of the root that proxide does not
+          read (for example ``<Patches>`` or ``<Script>``) and list them in
+          ``unread_force_field_elements``. Off by default, so such a file is refused.
+          It does not lift the refusal of ``<LennardJonesForce>``, ``<Include>``, AMOEBA
+          forces, a missing 1-4 scale factor, or an unparsable number.
 
   Returns:
       ForceFieldData with parsed force field parameters
@@ -969,7 +978,7 @@ def load_forcefield_rust(file_path: str | Path) -> ForceFieldData:
       >>> print(f"ALA has {len(ala['atoms'])} atoms")
 
   """
-  result = _proxider.load_forcefield(str(file_path))
+  result = _proxider.load_forcefield(str(file_path), allow_unread_elements)
 
   return ForceFieldData(
     name=result.get("name", ""),
@@ -992,6 +1001,7 @@ def load_forcefield_rust(file_path: str | Path) -> ForceFieldData:
     gbsa_obc_params=result.get("gbsa_obc_params", []),
     cmap_maps=result.get("cmap_maps"),
     cmap_torsions=result.get("cmap_torsions"),
+    unread_force_field_elements=result.get("unread_force_field_elements"),
   )
 
 
