@@ -412,6 +412,9 @@ _ATOM37_PER_RESIDUE_FIELDS: tuple[str, ...] = (
 # belong to. When full_coordinates has one row per atom and the same length as charges, the group
 # describes the whole structure and is kept uncropped (as before the crop code), so
 # use_electrostatics works after a crop. Otherwise the group is None, with a warning.
+# Electrostatic-group fields that are one row per atom slot (n_res * slots) when there are no
+# charges; a crop without charges windows them, rather than dropping them.
+_PER_SLOT_ELECTROSTATIC_FIELDS: tuple[str, ...] = ("full_coordinates", "full_atom_mask")
 _ELECTROSTATIC_GROUP: tuple[str, ...] = (
   "charges",
   "sigmas",
@@ -466,7 +469,9 @@ def _crop_full(protein: Protein, start: int, end: int) -> Protein:
   if rows_all is None:
     msg = (
       "truncate_protein: this Full structure has no atom_residue_rows, so its residues cannot be "
-      "matched to the kept atoms; parse the file again (the parser sets this field)"
+      "matched to the kept atoms; parse the file again (the parser sets this field). Padding drops "
+      "the field, so crop before padding; joining drops it when only some inputs have it, so crop "
+      "those before joining"
     )
     raise ValueError(msg)
   n_atoms = int(protein.coordinates.shape[0])
@@ -520,7 +525,8 @@ def _crop_residues(protein: Protein, start: int, end: int) -> Protein:
   The electrostatic group (charges, sigmas, epsilons, radii, full_coordinates, full_atom_mask) is
   kept uncropped when full_coordinates has one row per atom, the same length as charges: that is
   the whole structure's electrostatic environment, which use_electrostatics reads as a whole. In
-  any other case the group is None, with a warning.
+  the other cases full_coordinates and full_atom_mask are windowed when they have one row per atom
+  slot (n_res * slots), and every other member of the group is None, with a warning.
   """
   n_res = int(protein.coordinates.shape[0])
   dropped: list[str] = []
@@ -530,10 +536,17 @@ def _crop_residues(protein: Protein, start: int, end: int) -> Protein:
     _check_rows(name, value, n_res, "per-residue")
     out[name] = None if value is None else _slice_window(value, start, end)
   if not _atom37_electrostatics_kept(protein):
+    slots = int(np.shape(protein.coordinates)[1])
     for name in _ELECTROSTATIC_GROUP:
-      if getattr(protein, name) is not None:
-        out[name] = None
-        dropped.append(name)
+      value = getattr(protein, name)
+      if value is None:
+        continue
+      if name in _PER_SLOT_ELECTROSTATIC_FIELDS and _leading_len(value) == n_res * slots:
+        # One row per atom slot (residue-major): the window is the same residues' slots.
+        out[name] = _slice_window(value, start * slots, end * slots)
+        continue
+      out[name] = None
+      dropped.append(name)
   for name in _ATOM37_FLAT_FIELDS:
     if getattr(protein, name) is not None:
       out[name] = None
@@ -825,10 +838,14 @@ def _warn_lost_joined_fields(proteins: Sequence[Protein], joined: Protein) -> No
 
   A field the join fills is never named, and a field is named once however many reasons dropped it.
   """
+  # format, source and numbering are None when the inputs differ: that is the join's documented
+  # result for them (main does not warn about them), so they are not named here.
   lost = [
     f.name
     for f in dataclasses.fields(Protein)
-    if any(getattr(p, f.name) is not None for p in proteins) and getattr(joined, f.name) is None
+    if f.name not in ("format", "source", "numbering")
+    and any(getattr(p, f.name) is not None for p in proteins)
+    and getattr(joined, f.name) is None
   ]
   # The per-atom icode pair is named first, in that order, as the Full-layout message says.
   lead = ("insertion_codes", "hetero")

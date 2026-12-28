@@ -791,6 +791,77 @@ def test_atom37_crop_keeps_electrostatic_environment_like_main(atom37_inputs):
   assert float(np.sum(np.asarray(batch.charges))) == pytest.approx(-39.10289764404297, rel=1e-5)
 
 
+def test_atom37_crop_without_charges_windows_the_per_slot_coordinates():
+  # Plain 1CRN, Atom37, no physics: charges are None, so the electrostatic group is not kept.
+  # full_coordinates and full_atom_mask have one row per atom slot (46 x 37), and they are
+  # windowed to the kept residues' slots, not dropped.
+  import warnings as _warnings
+
+  raw = next(
+    iter(
+      load_rust(
+        CIF_DATA / "1CRN.cif",
+        coord_format=CoordFormat.Atom37,
+        add_hydrogens=False,
+        populate_physics=False,
+        return_type="Protein",
+      )
+    )
+  )
+  assert raw.charges is None
+  slots = int(np.shape(raw.coordinates)[1])
+  full_coords = np.asarray(raw.full_coordinates)
+  full_mask = np.asarray(raw.full_atom_mask)
+  assert full_coords.shape[0] == raw.coordinates.shape[0] * slots
+  assert full_mask.shape[0] == full_coords.shape[0]
+
+  with _warnings.catch_warnings(record=True) as rec:
+    _warnings.simplefilter("always")
+    cropped = truncate_protein(raw, 23, strategy="center_crop")
+  assert not [w for w in rec if "full_coordinates" in str(w.message)]
+
+  n = 23 * slots
+  assert cropped.coordinates.shape[0] == 23
+  got = np.asarray(cropped.full_coordinates)
+  got_mask = np.asarray(cropped.full_atom_mask)
+  assert got.shape[0] == n and got_mask.shape[0] == n
+  starts = [
+    k
+    for k in range(full_coords.shape[0] - n + 1)
+    if np.array_equal(full_coords[k : k + n], got) and np.array_equal(full_mask[k : k + n], got_mask)
+  ]
+  assert starts, "the cropped per-slot rows must be a contiguous window of the original"
+  assert starts[0] % slots == 0, "the window must start at a residue boundary"
+
+
+def test_join_of_differing_source_and_format_does_not_warn_about_them(atom37_inputs):
+  # source, format and numbering differ between inputs: the join sets them to None, as main does,
+  # and does not name them in the warning (main never warned about them).
+  import warnings as _warnings
+
+  a = atom37_inputs[0].replace(source="a.pdb", format="pdb")
+  b = atom37_inputs[1].replace(source="b.pdb", format="cif")
+  with _warnings.catch_warnings(record=True) as rec:
+    _warnings.simplefilter("always")
+    joined = concatenate_proteins_for_inter_mode([a, b])
+  assert joined.source is None and joined.format is None
+  for w in rec:
+    text = str(w.message)
+    for name in ("source", "format", "numbering"):
+      assert name not in text.split("cannot be concatenated")[0].split(":")[-1], text
+
+
+def test_crop_message_says_padding_and_joining_drop_the_map(atom37_inputs):
+  # A Full structure without atom_residue_rows: the message names the parser and the two
+  # operations that drop the field, so the caller knows where to crop.
+  full = _load("1CRN.cif", CoordFormat.Full)
+  no_rows = full.replace(atom_residue_rows=None)
+  with pytest.raises(ValueError, match="parse the file again") as exc:
+    truncate_protein(no_rows, 10, strategy="center_crop")
+  assert "crop before padding" in str(exc.value)
+  assert "before joining" in str(exc.value)
+
+
 def test_one_join_warning_names_each_lost_field_once(atom37_inputs):
   import warnings as _warnings
 
