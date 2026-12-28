@@ -327,6 +327,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     format=obj.format,
     source=obj.source,
     numbering=obj.numbering,
+    unread_force_field_elements=obj.unread_force_field_elements,
     coulomb14scale=getattr(obj, "coulomb14scale", None),
     lj14scale=getattr(obj, "lj14scale", None),
     unk_residues=_remap_residue_pairs(getattr(obj, "unk_residues", None), res_mask),

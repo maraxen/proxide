@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from proxide import _proxider
+from proxide import _proxider, parse_structure
 from proxide.io.parsing.backend import OutputSpec
+from proxide.ops.transforms import concatenate_proteins_for_inter_mode
 
 ASSETS = Path(__file__).parent.parent / "src" / "proxide" / "assets"
 FF14SB = ASSETS / "protein.ff14SB.xml"
@@ -74,3 +75,66 @@ def test_nothing_skipped_gives_an_empty_tuple(pdb: Path) -> None:
 def test_no_force_field_gives_none(pdb: Path) -> None:
     result = _proxider.parse_structure(str(pdb), OutputSpec())
     assert result["unread_force_field_elements"] is None
+
+
+def test_protein_from_the_public_parser_carries_the_skipped_elements(
+    pdb: Path, ff14sb_with_script: Path
+) -> None:
+    protein = parse_structure(
+        str(pdb),
+        OutputSpec(
+            parameterize_md=True,
+            force_field=str(ff14sb_with_script),
+            allow_unread_elements=True,
+        ),
+    )
+    assert protein.unread_force_field_elements == ("ForceField/Script",)
+
+
+def test_protein_without_a_force_field_has_none(pdb: Path) -> None:
+    protein = parse_structure(str(pdb), OutputSpec())
+    assert protein.unread_force_field_elements is None
+
+
+def test_cache_hit_has_the_key_too(pdb: Path) -> None:
+    spec = OutputSpec(enable_caching=True)
+    hits_before = _proxider._format_cache_stats()[0]  # noqa: SLF001
+    first = _proxider.parse_structure(str(pdb), spec)
+    second = _proxider.parse_structure(str(pdb), spec)
+    assert _proxider._format_cache_stats()[0] > hits_before  # noqa: SLF001
+    assert "unread_force_field_elements" in first
+    assert "unread_force_field_elements" in second
+    assert second["unread_force_field_elements"] is None
+
+
+def test_output_spec_takes_the_new_option_last() -> None:
+    signature = OutputSpec.__text_signature__ or ""
+    assert signature.rstrip(")").endswith("allow_unread_elements=False"), signature
+
+
+def test_joined_proteins_keep_the_list_when_they_agree(pdb: Path, ff14sb_with_script: Path) -> None:
+    options = dict(parameterize_md=True, allow_unread_elements=True)
+    one = parse_structure(str(pdb), OutputSpec(force_field=str(ff14sb_with_script), **options))
+    two = parse_structure(str(pdb), OutputSpec(force_field=str(ff14sb_with_script), **options))
+    joined = concatenate_proteins_for_inter_mode([one, two])
+    assert joined.unread_force_field_elements == ("ForceField/Script",)
+
+
+def test_joined_proteins_disagreeing_give_none_with_a_warning(
+    pdb: Path, ff14sb_with_script: Path
+) -> None:
+    one = parse_structure(
+        str(pdb),
+        OutputSpec(
+            parameterize_md=True,
+            force_field=str(ff14sb_with_script),
+            allow_unread_elements=True,
+        ),
+    )
+    # Both parameterized, so the join itself is valid; only the skipped lists differ
+    two = parse_structure(
+        str(pdb), OutputSpec(parameterize_md=True, force_field=str(FF14SB))
+    )
+    with pytest.warns(UserWarning, match="unread_force_field_elements cannot be concatenated"):
+        joined = concatenate_proteins_for_inter_mode([one, two])
+    assert joined.unread_force_field_elements is None

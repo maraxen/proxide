@@ -305,6 +305,21 @@ def truncate_protein(
   )
 
 
+def _agreed_unread_force_field_elements(proteins: Sequence[Protein]) -> tuple[str, ...] | None:
+  """The skipped force-field elements of a batch. Kept when every protein agrees; otherwise None,
+  because no single list describes the batch."""
+  values = {p.unread_force_field_elements for p in proteins}
+  if len(values) <= 1:
+    return next(iter(values), None)
+  warnings.warn(
+    "proteins were parsed with different skipped force-field elements; "
+    "unread_force_field_elements is set to None for the batch",
+    UserWarning,
+    stacklevel=3,
+  )
+  return None
+
+
 def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
   """Concatenate proteins for inter-chain mode (pass_mode='inter').
 
@@ -415,16 +430,34 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     all_chain_ids.extend(names + [""] * (span - len(names)))
   string_fields = sorted(
     {name for p in proteins for name in _string_valued_field_names(p)}
-    - {"residue_names", "insertion_codes", "chain_ids", "format", "source", "numbering"}
+    - {
+      "residue_names",
+      "insertion_codes",
+      "chain_ids",
+      "format",
+      "source",
+      "numbering",
+      "unread_force_field_elements",
+    }
   )
-  if string_fields:
+  # The skipped force-field elements are kept when every input agrees, else None (see meta_fields)
+  unread_disagree = len({p.unread_force_field_elements for p in proteins}) > 1
+  if string_fields or unread_disagree:
+    names = [*string_fields, *(["unread_force_field_elements"] if unread_disagree else [])]
     warnings.warn(
       "concatenate_proteins_for_inter_mode: "
-      f"{', '.join(string_fields)} cannot be concatenated; those fields are None in the result",
+      f"{', '.join(names)} cannot be concatenated; those fields are None in the result",
       UserWarning,
       stacklevel=2,
     )
-  meta_fields = ("format", "source", "numbering", "coulomb14scale", "lj14scale")
+  meta_fields = (
+    "format",
+    "source",
+    "numbering",
+    "coulomb14scale",
+    "lj14scale",
+    "unread_force_field_elements",
+  )
   meta: dict[str, Any] = {
     name: getattr(proteins[0], name)
     if all(getattr(p, name) == getattr(proteins[0], name) for p in proteins)
@@ -935,6 +968,7 @@ def _stack_padded_proteins(
     chain_ids=chain_ids_per_row,
     residue_names=residue_names_per_row,
     insertion_codes=insertion_codes_per_row,
+    unread_force_field_elements=_agreed_unread_force_field_elements(padded_proteins),
   )
 
 
