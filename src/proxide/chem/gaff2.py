@@ -1378,9 +1378,9 @@ class Gaff2DefInvalidError(Gaff2DefError, ValueError):
 
 
 # Single source of truth for ATOMTYPE_GFF2.DEF's upstream location and
-# content digest -- see that file's own header comment. Mirrored (not read)
-# by .github/workflows/ci.yml's rust-checks job and
-# crates/proxide-gaff2/src/rules_loader.rs's digest test.
+# content digest -- see that file's own header comment. Read by
+# scripts/fetch_amber_assets.py, which every workflow runs to fetch the DEF;
+# mirrored (not read) by crates/proxide-gaff2/src/rules_loader.rs's digest test.
 _PIN_PATH = Path(__file__).parent.parent / "assets" / "gaff" / "ATOMTYPE_GFF2.pin.toml"
 
 
