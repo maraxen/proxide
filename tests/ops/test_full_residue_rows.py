@@ -43,19 +43,19 @@ def _write_atoms(path: Path, atoms) -> Path:
   return path
 
 
-def _three_residues_with_hydrogen_last(path: Path) -> Path:
-  """A water, then ALA 1, GLY 2, SER 3, then one hydrogen of SER 3 at the end of the file.
+def _two_chains_hydrogen_after_chain_b(path: Path) -> Path:
+  """A water, chain A (ALA 1, GLY 2), chain B (SER 1, ALA 2), then a hydrogen of chain A's GLY 2.
 
-  The hydrogen belongs to the last residue, so its residue key does not reappear after another
-  residue; the reader rejects a reappearing key (debt #1931), and this file must load. The test
-  checks that the hydrogen takes SER 3's row, which the mapping must do by key, not by position.
+  The hydrogen is written after chain B, so it is not in GLY 2's range of atoms (its atoms are
+  indices 5 to 8). The reader accepts it: a residue key is only refused when it reappears in the
+  same chain after a different residue (debt #1931), and chain A's GLY 2 is the last residue of
+  chain A. A mapping that takes each residue's atoms from its range leaves this hydrogen out.
   """
   atoms = [("A", 100, " ", "HOH", "O", 20.0, 0.0, 0.0)]
-  for k, (resseq, resname) in enumerate([(1, "ALA"), (2, "GLY"), (3, "SER")]):
-    base = 3.8 * k
+  for chain, resseq, resname in [("A", 1, "ALA"), ("A", 2, "GLY"), ("B", 1, "SER"), ("B", 2, "ALA")]:
     for name, dx in [("N", 0.0), ("CA", 1.5), ("C", 2.5), ("O", 3.0)]:
-      atoms.append(("A", resseq, " ", resname, name, base + dx, 0.0, 0.0))
-  atoms.append(("A", 3, " ", "SER", "H", 7.5, 1.0, 0.0))
+      atoms.append((chain, resseq, " ", resname, name, dx, 0.0, 0.0))
+  atoms.append(("A", 2, " ", "GLY", "H", 7.5, 1.0, 0.0))
   return _write_atoms(path, atoms)
 
 
@@ -108,21 +108,22 @@ def _atom_indices(p: Protein, name: str, resname: str) -> list[int]:
   ]
 
 
-def test_hydrogen_listed_last_loads_as_full_and_takes_its_residue_row(tmp_path):
-  p = _parse(_three_residues_with_hydrogen_last(tmp_path / "h_last.pdb"))
+def test_hydrogen_after_chain_b_loads_as_full_and_takes_its_residue_row(tmp_path):
+  p = _parse(_two_chains_hydrogen_after_chain_b(tmp_path / "h_last.pdb"))
 
-  assert p.aatype.shape[0] == 3
+  assert p.aatype.shape[0] == 4
   rows = np.asarray(p.atom_residue_rows)
-  (h_atom,) = _atom_indices(p, "H", "SER")
-  (ser_n,) = _atom_indices(p, "N", "SER")
-  assert rows[h_atom] == rows[ser_n] >= 0
+  (h_atom,) = _atom_indices(p, "H", "GLY")
+  (gly_n,) = _atom_indices(p, "N", "GLY")
+  assert h_atom > gly_n + 4, "the hydrogen must lie outside the GLY residue's atom range"
+  assert rows[h_atom] == rows[gly_n] >= 0
   (water,) = _atom_indices(p, "O", "HOH")
   assert rows[water] == -1
   _assert_rows_name_their_residues(p)
 
 
 def test_crop_after_hydrogen_last_keeps_rows_consistent(tmp_path):
-  p = _parse(_three_residues_with_hydrogen_last(tmp_path / "h_last_crop.pdb"))
+  p = _parse(_two_chains_hydrogen_after_chain_b(tmp_path / "h_last_crop.pdb"))
 
   cropped = truncate_protein(p, 2, strategy="center_crop")
 
