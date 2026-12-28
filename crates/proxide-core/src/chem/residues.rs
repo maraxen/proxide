@@ -205,6 +205,11 @@ pub struct AliasMatchConfig {
     pub max_unexpected_atoms: usize,
 }
 
+/// Terminal carboxyl oxygens of a C-terminal residue, by naming convention: PDB `OXT`,
+/// CHARMM `OT1`/`OT2`, GROMACS `OC1`/`OC2`. The residue templates omit them, so they must
+/// not count as unexpected atoms when matching an alias.
+pub const TERMINAL_CARBOXYL_ATOMS: [&str; 5] = ["OXT", "OT1", "OT2", "OC1", "OC2"];
+
 /// Candidate residue-name aliases for known CHARMM/AMBER protonation-state and
 /// disulfide-bonding conventions. Deliberately excludes codes that are
 /// unambiguously resolvable via the real CCD (e.g. `MSE`, selenomethionine --
@@ -250,12 +255,12 @@ pub fn resolve_variant_alias(
         ResidueNamingConvention::Standard => {
             let residue_atoms = get_residue_atoms();
             let expected: HashSet<&str> = residue_atoms.get(target)?.iter().copied().collect();
-            // OXT marks a C-terminus, not a side-chain feature: the templates below
-            // omit it, so it must not count as an unexpected atom. Otherwise a
-            // C-terminal CYX/HID/ASH is rejected and becomes UNK.
+            // A terminal carboxyl oxygen marks a C-terminus, not a side-chain feature: the
+            // templates below omit it, so it must not count as an unexpected atom.
+            // Otherwise a C-terminal CYX/HID/ASH is rejected and becomes UNK.
             let n_unexpected = observed_heavy_atom_names
                 .iter()
-                .filter(|a| **a != "OXT" && !expected.contains(*a))
+                .filter(|a| !TERMINAL_CARBOXYL_ATOMS.contains(&**a) && !expected.contains(*a))
                 .count();
             if n_unexpected <= match_config.max_unexpected_atoms {
                 Some(target)
@@ -494,10 +499,10 @@ mod tests {
     #[test]
     fn test_resolve_variant_alias_standard_rejects_real_ccd_collision() {
         // Real CCD CYM is S-methylcysteine: CYS's heavy atoms plus an extra
-        // methyl carbon ("CM") that CYS's template does not have. This must
+        // methyl carbon ("CD") that CYS's template does not have. This must
         // NOT be aliased to CYS under the default (Standard, strict) config.
         let mut observed: HashSet<&str> = get_residue_atoms()["CYS"].iter().copied().collect();
-        observed.insert("CM");
+        observed.insert("CD");
         let resolved = resolve_variant_alias(
             "CYM",
             &observed,
@@ -533,10 +538,35 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_variant_alias_accepts_every_terminal_carboxyl_name() {
+        // Each C-terminal carboxyl oxygen naming convention: PDB OXT, CHARMM OT1/OT2,
+        // GROMACS OC1/OC2. None is a side-chain atom, so none may block the alias.
+        for alias in ["CYX", "HID", "HIE", "HIP", "ASH", "GLH", "LYN"] {
+            let target = build_variant_alias_table()[alias];
+            for terminal in TERMINAL_CARBOXYL_ATOMS {
+                let mut observed: HashSet<&str> =
+                    get_residue_atoms()[target].iter().copied().collect();
+                observed.insert(terminal);
+                let resolved = resolve_variant_alias(
+                    alias,
+                    &observed,
+                    ResidueNamingConvention::Standard,
+                    &AliasMatchConfig::default(),
+                );
+                assert_eq!(
+                    resolved,
+                    Some(target),
+                    "{alias} with {terminal} must resolve"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_resolve_variant_alias_still_rejects_s_methylcysteine_with_oxt() {
-        // Real CCD CYM with a C-terminal OXT: the extra methyl CM still rejects it.
+        // Real CCD CYM with a C-terminal OXT: the extra methyl CD still rejects it.
         let mut observed: HashSet<&str> = get_residue_atoms()["CYS"].iter().copied().collect();
-        observed.insert("CM");
+        observed.insert("CD");
         observed.insert("OXT");
         let resolved = resolve_variant_alias(
             "CYM",
@@ -553,7 +583,7 @@ mod tests {
         // caller asserts the file is known force-field-prepped output -- the
         // alias should apply unconditionally, with no atom check at all.
         let mut observed: HashSet<&str> = get_residue_atoms()["CYS"].iter().copied().collect();
-        observed.insert("CM");
+        observed.insert("CD");
         let resolved = resolve_variant_alias(
             "CYM",
             &observed,
@@ -566,7 +596,7 @@ mod tests {
     #[test]
     fn test_resolve_variant_alias_max_unexpected_atoms_is_tunable() {
         let mut observed: HashSet<&str> = get_residue_atoms()["CYS"].iter().copied().collect();
-        observed.insert("CM");
+        observed.insert("CD");
 
         // Default (0) rejects the single extra atom.
         assert_eq!(
