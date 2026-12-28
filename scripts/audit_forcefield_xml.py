@@ -293,7 +293,7 @@ HARMLESS = {
   (
     "GBSAOBCForce/Atom",
     "charge",
-  ): "GBSA charge not read; the charges come from the residue templates (not verified against OpenMM's GBSA)",
+  ): "GBSA charge not read. Correct only where residue templates carry the charge: implicit/ and amber{03,96,99,10}_obc.xml have GBSA atoms with charges and no templates, so proxide holds no charge for those atoms (not verified against OpenMM's GBSA)",
   (
     "Residues/Residue",
     "type",
