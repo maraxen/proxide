@@ -96,9 +96,9 @@ def _raise_missing_template_atoms(protein: Any, missing: tuple[tuple[int, str], 
     names[r] == "CYS" and atoms == ["HG"] for r, atoms in by_residue.items() if r < len(names)
   ):
     cys_hint = (
-      " A cysteine missing only HG is probably in a disulfide: if its SG is bonded to another SG,"
-      " name both cysteines CYX (a bonded SG carries no HG, so adding H with Modeller"
-      " will not help)."
+      " A cysteine here lacks only HG. Parsing names a pair of cysteines CYX when their SG atoms"
+      " are within 2.5 angstrom, and this one has no such partner. If it is in a longer disulfide,"
+      " name both cysteines CYX; otherwise add the hydrogen."
     )
   total = len(missing)
   raise ValueError(
