@@ -2,6 +2,12 @@
 //!
 //! Parses force field XML files (e.g., protein.ff19SB.xml) into
 //! the ForceField data structure.
+//!
+//! The parser never drops content silently. Every direct child of the root that it
+//! does not read, every `<Include>`, every `<LennardJonesForce>`, every missing 1-4
+//! scale factor and every unparsable or non-finite number is a [`Problem`]. A file
+//! with any problem the caller has not allowed fails with [`ParseError::UnsupportedContent`],
+//! which names all of its problems.
 
 use std::fs::File;
 use std::io::BufReader;
@@ -12,6 +18,127 @@ use quick_xml::Reader;
 use thiserror::Error;
 
 use super::types::*;
+
+/// What the caller allows. The default refuses everything proxide does not read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParseOptions {
+    /// Load direct children of the root that proxide does not read (for example
+    /// `<Patches>`, `<DrudeForce>` or `<Script>`), and list them in
+    /// [`ForceField::unread_elements`]. Their parameters are not used.
+    ///
+    /// This does not lift the refusal of `<LennardJonesForce>`, `<Include>`, the AMOEBA
+    /// forces, a missing 1-4 scale factor, or an unparsable number.
+    pub allow_unread_elements: bool,
+}
+
+/// One thing in a file that proxide does not load
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// `<Include>`: the included files are not resolved
+    Include { targets: Vec<String> },
+    /// `<LennardJonesForce>`: not read, so the Lennard-Jones parameters would be missing
+    LennardJonesForce,
+    /// A force proxide does not implement (the AMOEBA forces and `MultipoleForce`)
+    NotImplemented { element: String },
+    /// A direct child of the root that proxide does not read
+    UnreadElement { element: String },
+    /// A `<Script>` or `<InitializationScript>`. `effect` is what the script changes,
+    /// when its text makes that known.
+    Script {
+        element: String,
+        effect: Option<&'static str>,
+    },
+    /// A `<NonbondedForce>` without this 1-4 scale factor. proxide does not assume one.
+    MissingScale { attribute: &'static str },
+}
+
+impl Problem {
+    /// Whether [`ParseOptions::allow_unread_elements`] lets this problem through
+    fn lifted_by_option(&self) -> bool {
+        matches!(self, Problem::UnreadElement { .. } | Problem::Script { .. })
+    }
+
+    /// Path listed in [`ForceField::unread_elements`], for the problems the option lifts
+    fn unread_path(&self, root: &str) -> Option<String> {
+        match self {
+            Problem::UnreadElement { element } | Problem::Script { element, .. } => {
+                Some(format!("{root}/{element}"))
+            }
+            _ => None,
+        }
+    }
+
+    fn refused_under(&self, options: ParseOptions) -> bool {
+        !(self.lifted_by_option() && options.allow_unread_elements)
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Problem::Include { targets } => {
+                write!(f, "<Include> of [{}] is not resolved", targets.join(", "))
+            }
+            Problem::LennardJonesForce => write!(
+                f,
+                "<LennardJonesForce> is not read, so the Lennard-Jones parameters would be missing"
+            ),
+            Problem::NotImplemented { element } => {
+                write!(f, "<{element}> is not implemented")
+            }
+            Problem::UnreadElement { element } => {
+                write!(f, "<{element}> is not read by proxide")
+            }
+            Problem::Script { element, effect } => match effect {
+                Some(effect) => write!(f, "<{element}> {effect}"),
+                None => write!(
+                    f,
+                    "<{element}> changes the force field with Python, and proxide does not know what it changes"
+                ),
+            },
+            Problem::MissingScale { attribute } => write!(
+                f,
+                "<NonbondedForce> has no {attribute}; proxide does not assume a 1-4 scale factor"
+            ),
+        }
+    }
+}
+
+/// Text of [`ParseError::UnsupportedContent`]: every problem of the file, then how to opt in
+fn unsupported_message(file: &str, problems: &[Problem]) -> String {
+    let listed: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
+    let mut text = format!("{file} cannot be loaded: {}.", listed.join("; "));
+    if problems.iter().any(Problem::lifted_by_option) {
+        text.push_str(
+            " To load the elements proxide does not read anyway, pass allow_unread_elements=True. \
+             Their parameters are then not used, and they are listed in unread_force_field_elements.",
+        );
+    }
+    if problems.iter().any(|p| {
+        matches!(
+            p,
+            Problem::Script {
+                effect: Some(_),
+                ..
+            }
+        )
+    }) {
+        text.push_str(
+            " For GLYCAM and Lipid21 that gives wrong 1-4 terms, because the 1-4 scaling their \
+             scripts set is not applied.",
+        );
+    }
+    text
+}
+
+/// Text of [`ParseError::AttributeProblem`]
+fn attribute_problem_message(file: &str, element: &str, attribute: &str, detail: &str) -> String {
+    if attribute.is_empty() {
+        format!("{file}: <{element}>: {detail}")
+    } else {
+        format!("{file}: <{element}> {attribute}: {detail}")
+    }
+}
 
 /// Errors that can occur during force field parsing
 #[derive(Error, Debug)]
@@ -40,21 +167,26 @@ pub enum ParseError {
     )]
     UnsupportedImproperOrdering(String),
 
-    #[error(
-        "<Include> is not supported in {file}: the force field includes [{}], which would not be \
-         loaded",
-        .targets.join(", ")
-    )]
-    UnsupportedInclude { file: String, targets: Vec<String> },
+    /// The file holds problems that the caller has not allowed. `problems` lists all of
+    /// them, not only the first one found.
+    #[error("{}", unsupported_message(.file, .problems))]
+    UnsupportedContent {
+        file: String,
+        problems: Vec<Problem>,
+    },
+
+    /// A number, or a value, that cannot be read as given. `file` is empty until the
+    /// parser attaches it, which it does before the error leaves [`parse_forcefield_xml`].
+    #[error("{}", attribute_problem_message(.file, .element, .attribute, .detail))]
+    AttributeProblem {
+        file: String,
+        element: String,
+        attribute: String,
+        detail: String,
+    },
 
     #[error("Force field '{0}' is empty: no supported parameters or templates were parsed")]
     EmptyForceField(String),
-
-    #[error(
-        "<LennardJonesForce> is not supported in {file}: proxide does not read it, so the force \
-         field would load without its Lennard-Jones parameters"
-    )]
-    UnsupportedLennardJonesForce { file: String },
 
     /// The file has no harmonic bond and no harmonic angle, so there is no bonded geometry to
     /// read. A file of templates alone is not a geometry source.
@@ -62,8 +194,36 @@ pub enum ParseError {
     NoBondedGeometry { file: String },
 }
 
-/// Parse a force field XML file
+impl ParseError {
+    /// Name the file in an error that the section parsers raised without one
+    fn in_file(self, file: &str) -> Self {
+        match self {
+            ParseError::AttributeProblem {
+                file: _,
+                element,
+                attribute,
+                detail,
+            } => ParseError::AttributeProblem {
+                file: file.to_string(),
+                element,
+                attribute,
+                detail,
+            },
+            other => other,
+        }
+    }
+}
+
+/// Parse a force field XML file, refusing any content proxide does not read
 pub fn parse_forcefield_xml(path: &str) -> Result<ForceField, ParseError> {
+    parse_forcefield_xml_with(path, ParseOptions::default())
+}
+
+/// [`parse_forcefield_xml`] with the caller's [`ParseOptions`]
+pub fn parse_forcefield_xml_with(
+    path: &str,
+    options: ParseOptions,
+) -> Result<ForceField, ParseError> {
     let file_path = Path::new(path);
     let file = File::open(file_path)?;
     let reader = BufReader::new(file);
@@ -74,36 +234,72 @@ pub fn parse_forcefield_xml(path: &str) -> Result<ForceField, ParseError> {
         .unwrap_or("unknown")
         .to_string();
 
-    parse_xml_reader_in(reader, name, path)
+    parse_xml_reader_in(reader, name, path, options)
 }
 
-/// Parse from any reader
+/// Parse from any reader, refusing any content proxide does not read.
 ///
-/// `<Include>` is not resolved: it returns [`ParseError::UnsupportedInclude`]
-/// naming every included file. `<LennardJonesForce>` is not read: it returns
-/// [`ParseError::UnsupportedLennardJonesForce`]. A document that yields no
-/// parameters or templates returns [`ParseError::EmptyForceField`].
+/// `<Include>` is not resolved and `<LennardJonesForce>` is not read: both are refused with
+/// the other problems of the file. A document that yields no parameters or templates returns
+/// [`ParseError::EmptyForceField`].
 pub fn parse_xml_reader<R: std::io::BufRead>(
     reader: R,
     name: String,
 ) -> Result<ForceField, ParseError> {
-    let file = name.clone();
-    parse_xml_reader_in(reader, name, &file)
+    parse_xml_reader_with(reader, name, ParseOptions::default())
 }
 
-/// [`parse_xml_reader`] for a document read from `file`, which the errors name.
-fn parse_xml_reader_in<R: std::io::BufRead>(
+/// [`parse_xml_reader`] with the caller's [`ParseOptions`]
+pub fn parse_xml_reader_with<R: std::io::BufRead>(
     reader: R,
     name: String,
-    file: &str,
+    options: ParseOptions,
 ) -> Result<ForceField, ParseError> {
-    let (document, has_lennard_jones_force) = read_document(reader, file)?;
-    if has_lennard_jones_force {
-        return Err(ParseError::UnsupportedLennardJonesForce {
+    let file = name.clone();
+    parse_xml_reader_in(reader, name, &file, options)
+}
+
+/// [`parse_xml_reader_with`] for a document read from `file`, which the errors name.
+fn parse_xml_reader_in<R: std::io::BufRead>(
+    mut reader: R,
+    name: String,
+    file: &str,
+    options: ParseOptions,
+) -> Result<ForceField, ParseError> {
+    let mut document = Vec::new();
+    reader.read_to_end(&mut document)?;
+    let (mut ff, problems) = parse_sections(&document, name, file)?;
+
+    if problems.iter().any(|p| p.refused_under(options)) {
+        return Err(ParseError::UnsupportedContent {
             file: file.to_string(),
+            problems,
         });
     }
-    parse_sections(&document, name, file)
+    if is_empty(&ff) {
+        return Err(ParseError::EmptyForceField(file.to_string()));
+    }
+    ff.unread_elements = Some(
+        problems
+            .iter()
+            .filter_map(|p| p.unread_path(&ff_root_name(&document)))
+            .collect(),
+    );
+    Ok(ff)
+}
+
+/// Root element name of a document, for the paths listed in `unread_elements`
+fn ff_root_name(document: &[u8]) -> String {
+    let mut reader = Reader::from_reader(document);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
+                return String::from_utf8_lossy(e.name().as_ref()).into_owned();
+            }
+            Ok(Event::Eof) | Err(_) => return "ForceField".to_string(),
+            _ => {}
+        }
+    }
 }
 
 /// The bonded geometry of a force field. It exposes residue names, the atom
@@ -141,8 +337,8 @@ impl BondedGeometry {
 /// Read only the bonded geometry from a force field XML file.
 ///
 /// For callers that need ideal bond lengths and angles and nothing else. It
-/// accepts files with `<LennardJonesForce>`, which [`parse_forcefield_xml`]
-/// rejects. `<Include>` is still an error.
+/// accepts files with `<LennardJonesForce>` or other content it does not read,
+/// which [`parse_forcefield_xml`] rejects. `<Include>` and the AMOEBA forces are still errors.
 pub fn parse_bonded_geometry_only_xml(path: &str) -> Result<BondedGeometry, ParseError> {
     let file_path = Path::new(path);
     let reader = BufReader::new(File::open(file_path)?);
@@ -167,12 +363,22 @@ pub fn parse_bonded_geometry_only_reader<R: std::io::BufRead>(
 /// [`parse_bonded_geometry_only_reader`] for a document read from `file`, which the errors name.
 /// A document with neither harmonic bonds nor harmonic angles is an error: it has no geometry.
 fn parse_bonded_geometry_in<R: std::io::BufRead>(
-    reader: R,
+    mut reader: R,
     name: String,
     file: &str,
 ) -> Result<BondedGeometry, ParseError> {
-    let (document, _) = read_document(reader, file)?;
-    let ff = parse_sections(&document, name, file)?;
+    let mut document = Vec::new();
+    reader.read_to_end(&mut document)?;
+    let (ff, problems) = parse_sections(&document, name, file)?;
+    let blocking = problems
+        .iter()
+        .any(|p| matches!(p, Problem::Include { .. } | Problem::NotImplemented { .. }));
+    if blocking {
+        return Err(ParseError::UnsupportedContent {
+            file: file.to_string(),
+            problems,
+        });
+    }
     if ff.harmonic_bonds.is_empty() && ff.harmonic_angles.is_empty() {
         return Err(ParseError::NoBondedGeometry {
             file: file.to_string(),
@@ -181,97 +387,155 @@ fn parse_bonded_geometry_in<R: std::io::BufRead>(
     Ok(BondedGeometry(ff))
 }
 
-/// Parse the supported sections of a document already checked by [`read_document`]
-fn parse_sections(document: &[u8], name: String, file: &str) -> Result<ForceField, ParseError> {
-    let mut xml_reader = Reader::from_reader(document);
-    xml_reader.trim_text(true);
-
-    let mut ff = ForceField::new(name);
+/// Read the text of the element that was just opened, up to its end tag
+fn read_text_until<R: std::io::BufRead>(
+    reader: &mut Reader<R>,
+    end: &[u8],
+) -> Result<String, ParseError> {
     let mut buf = Vec::new();
-
+    let mut text = String::new();
     loop {
-        match xml_reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) => match e.name().as_ref() {
-                b"AtomTypes" => parse_atom_types(&mut xml_reader, &mut ff)?,
-                b"Residues" => parse_residues(&mut xml_reader, &mut ff)?,
-                b"HarmonicBondForce" => parse_harmonic_bonds(&mut xml_reader, &mut ff)?,
-                b"HarmonicAngleForce" => parse_harmonic_angles(&mut xml_reader, &mut ff)?,
-                b"PeriodicTorsionForce" => {
-                    let ordering = improper_ordering_attr(e)?;
-                    parse_periodic_torsions(&mut xml_reader, &mut ff, ordering)?
-                }
-                b"NonbondedForce" => parse_nonbonded(&mut xml_reader, &mut ff, e)?,
-                b"GBSAOBCForce" => parse_gbsa_obc(&mut xml_reader, &mut ff)?,
-                b"CMAPTorsionForce" => parse_cmap(&mut xml_reader, &mut ff)?,
-                b"AmoebaMultipoleForce" | b"MultipoleForce" => {
-                    return Err(ParseError::NotImplemented(
-                        "MultipoleForce (AMOEBA) is not yet supported".to_string(),
-                    ));
-                }
-                b"AmoebaVdwForce" => {
-                    return Err(ParseError::NotImplemented(
-                        "AmoebaVdwForce is not yet supported".to_string(),
-                    ));
-                }
-                _ => {}
-            },
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Text(e)) => text.push_str(&e.unescape()?),
+            Ok(Event::End(ref e)) if e.name().as_ref() == end => break,
             Ok(Event::Eof) => break,
             Err(e) => return Err(ParseError::Xml(e)),
             _ => {}
         }
         buf.clear();
     }
-
-    if is_empty(&ff) {
-        return Err(ParseError::EmptyForceField(file.to_string()));
-    }
-
-    ff.build_indices();
-    Ok(ff)
+    Ok(text)
 }
 
-/// Buffer a document and check every element, at any depth, because the section
-/// parsers skip elements they do not know.
-///
-/// Errors on `<Include>`. Returns the bytes and whether `<LennardJonesForce>`
-/// occurs, which each entry point handles itself.
-fn read_document<R: std::io::BufRead>(
-    mut reader: R,
-    file: &str,
-) -> Result<(Vec<u8>, bool), ParseError> {
-    let mut document = Vec::new();
-    reader.read_to_end(&mut document)?;
+/// What a `<Script>` changes, when its text says so
+fn script_effect(text: &str) -> Option<&'static str> {
+    if text.contains("1-4 interactions should be unscaled") || text.contains("scee_table") {
+        Some("changes the 1-4 scaling of this force field")
+    } else {
+        None
+    }
+}
 
-    let mut xml_reader = Reader::from_reader(document.as_slice());
+/// Parse the document. Returns the force field and every [`Problem`] in it, in document order.
+///
+/// Only direct children of the root are dispatched to section parsers. Anything else at that
+/// level is skipped whole and recorded, so a nested element cannot be read as a section.
+/// Self-closing and closing-tag spellings of an element arrive as the same events.
+fn parse_sections(
+    document: &[u8],
+    name: String,
+    file: &str,
+) -> Result<(ForceField, Vec<Problem>), ParseError> {
+    let mut xml_reader = Reader::from_reader(document);
+    xml_reader.trim_text(true);
+    xml_reader.expand_empty_elements(true);
+
+    let mut ff = ForceField::new(name);
+    let mut problems = prescan_refusals(document)?;
     let mut buf = Vec::new();
-    let mut includes = Vec::new();
-    let mut has_lennard_jones_force = false;
+    // 0 before the root, 1 directly inside it, deeper while skipping unread content
+    let mut depth = 0usize;
 
     loop {
-        match xml_reader.read_event_into(&mut buf)? {
-            Event::Start(ref e) | Event::Empty(ref e) => match e.name().as_ref() {
-                b"Include" => includes.push(get_attr(e, b"file")?),
-                b"LennardJonesForce" => has_lennard_jones_force = true,
-                // Checked here as well as in the section parser: a self-closing
-                // `<PeriodicTorsionForce ordering="..."/>` never reaches that parser.
-                b"PeriodicTorsionForce" => {
-                    improper_ordering_attr(e)?;
+        buf.clear();
+        let event = xml_reader
+            .read_event_into(&mut buf)
+            .map_err(ParseError::Xml)?;
+        match event {
+            Event::Start(e) if depth == 0 => {
+                depth = 1;
+                if e.name().as_ref() == b"Residues" {
+                    // A residue library: the root is the section
+                    parse_residues(&mut xml_reader, &mut ff).map_err(|e| e.in_file(file))?;
+                    depth = 0;
                 }
-                _ => {}
-            },
+            }
+            Event::Start(e) if depth == 1 => {
+                let at = |err: ParseError| err.in_file(file);
+                match e.name().as_ref() {
+                    b"AtomTypes" => parse_atom_types(&mut xml_reader, &mut ff).map_err(at)?,
+                    b"Residues" => parse_residues(&mut xml_reader, &mut ff).map_err(at)?,
+                    b"HarmonicBondForce" => {
+                        parse_harmonic_bonds(&mut xml_reader, &mut ff).map_err(at)?
+                    }
+                    b"HarmonicAngleForce" => {
+                        parse_harmonic_angles(&mut xml_reader, &mut ff).map_err(at)?
+                    }
+                    b"PeriodicTorsionForce" => {
+                        let ordering = improper_ordering_attr(&e)?;
+                        parse_periodic_torsions(&mut xml_reader, &mut ff, ordering).map_err(at)?
+                    }
+                    b"NonbondedForce" => {
+                        parse_nonbonded(&mut xml_reader, &mut ff, &e, &mut problems).map_err(at)?
+                    }
+                    b"GBSAOBCForce" => parse_gbsa_obc(&mut xml_reader, &mut ff).map_err(at)?,
+                    b"CMAPTorsionForce" => parse_cmap(&mut xml_reader, &mut ff).map_err(at)?,
+                    b"Info" => skip_element(&mut depth),
+                    // Recorded by `prescan_refusals`, which sees them at any depth
+                    b"Include" | b"LennardJonesForce" => skip_element(&mut depth),
+                    b"Script" | b"InitializationScript" => {
+                        let element = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                        let text =
+                            read_text_until(&mut xml_reader, e.name().as_ref()).map_err(at)?;
+                        problems.push(Problem::Script {
+                            element,
+                            effect: script_effect(&text),
+                        });
+                    }
+                    b"MultipoleForce" | b"AmoebaMultipoleForce" | b"AmoebaVdwForce" => {
+                        problems.push(Problem::NotImplemented {
+                            element: String::from_utf8_lossy(e.name().as_ref()).into_owned(),
+                        });
+                        skip_element(&mut depth);
+                    }
+                    other => {
+                        let element = String::from_utf8_lossy(other).into_owned();
+                        if other.starts_with(b"Amoeba") {
+                            problems.push(Problem::NotImplemented { element });
+                        } else {
+                            problems.push(Problem::UnreadElement { element });
+                        }
+                        skip_element(&mut depth);
+                    }
+                }
+            }
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
             Event::Eof => break,
             _ => {}
         }
-        buf.clear();
     }
 
-    if !includes.is_empty() {
-        return Err(ParseError::UnsupportedInclude {
-            file: file.to_string(),
-            targets: includes,
-        });
+    ff.build_indices();
+    Ok((ff, problems))
+}
+
+/// `<Include>` and `<LennardJonesForce>` are refused wherever they occur, including inside a
+/// section that would otherwise read its own children.
+fn prescan_refusals(document: &[u8]) -> Result<Vec<Problem>, ParseError> {
+    let mut reader = Reader::from_reader(document);
+    reader.expand_empty_elements(true);
+    let mut problems = Vec::new();
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf).map_err(ParseError::Xml)? {
+            Event::Start(e) if e.name().as_ref() == b"Include" => problems.push(Problem::Include {
+                targets: vec![get_attr(&e, b"file")?],
+            }),
+            Event::Start(e) if e.name().as_ref() == b"LennardJonesForce" => {
+                problems.push(Problem::LennardJonesForce)
+            }
+            Event::Eof => break,
+            _ => {}
+        }
     }
-    Ok((document, has_lennard_jones_force))
+    Ok(problems)
+}
+
+/// Skip the element whose start tag was just read: its end tag will lower the depth
+fn skip_element(depth: &mut usize) {
+    *depth += 1;
 }
 
 /// True when no parameter or template collection received any entry
@@ -323,23 +587,48 @@ fn get_attr_either(e: &BytesStart, name1: &[u8], name2: &[u8]) -> Result<String,
         })
 }
 
+/// An error for an attribute of `e` that cannot be read. The file is attached later.
+fn attr_problem(e: &BytesStart, name: &[u8], detail: String) -> ParseError {
+    ParseError::AttributeProblem {
+        file: String::new(),
+        element: String::from_utf8_lossy(e.name().as_ref()).into_owned(),
+        attribute: String::from_utf8_lossy(name).into_owned(),
+        detail,
+    }
+}
+
+/// Parse a number that must be finite. NaN and infinity are refused, not stored.
+fn parse_finite_f32(e: &BytesStart, name: &[u8], text: &str) -> Result<f32, ParseError> {
+    match text.trim().parse::<f32>() {
+        Ok(value) if value.is_finite() => Ok(value),
+        _ => Err(attr_problem(
+            e,
+            name,
+            format!("'{text}' is not a finite number"),
+        )),
+    }
+}
+
 /// Helper to parse f32 attribute
 fn get_attr_f32(e: &BytesStart, name: &[u8]) -> Result<f32, ParseError> {
     let val = get_attr(e, name)?;
-    val.parse::<f32>()
-        .map_err(|_| ParseError::InvalidValue(format!("Cannot parse '{}' as f32", val)))
+    parse_finite_f32(e, name, &val)
 }
 
-/// Helper to parse optional f32 attribute
-fn get_attr_f32_opt(e: &BytesStart, name: &[u8]) -> Option<f32> {
-    get_attr_opt(e, name).and_then(|v| v.parse().ok())
+/// Helper to parse optional f32 attribute: `None` when absent, an error when unparsable
+fn get_attr_f32_opt(e: &BytesStart, name: &[u8]) -> Result<Option<f32>, ParseError> {
+    match get_attr_opt(e, name) {
+        None => Ok(None),
+        Some(text) => parse_finite_f32(e, name, &text).map(Some),
+    }
 }
 
 /// Helper to parse u32 attribute
 fn get_attr_u32(e: &BytesStart, name: &[u8]) -> Result<u32, ParseError> {
     let val = get_attr(e, name)?;
-    val.parse::<u32>()
-        .map_err(|_| ParseError::InvalidValue(format!("Cannot parse '{}' as u32", val)))
+    val.trim()
+        .parse::<u32>()
+        .map_err(|_| attr_problem(e, name, format!("'{val}' is not a non-negative integer")))
 }
 
 /// Parse <AtomTypes> section
@@ -351,14 +640,14 @@ fn parse_atom_types<R: std::io::BufRead>(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Type" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Type" => {
                 let atom_type = AtomType {
                     name: get_attr(e, b"name")?,
                     class: get_attr_either(e, b"class", b"type")
                         .unwrap_or_else(|_| get_attr(e, b"name").unwrap_or_default()),
                     element: get_attr_opt(e, b"element").unwrap_or_default(),
                     mass: get_attr_f32(e, b"mass")?,
-                    charge: get_attr_f32_opt(e, b"charge"),
+                    charge: get_attr_f32_opt(e, b"charge")?,
                 };
                 ff.atom_types.push(atom_type);
             }
@@ -403,7 +692,12 @@ fn parse_single_residue<R: std::io::BufRead>(
     start: &BytesStart,
 ) -> Result<ResidueTemplate, ParseError> {
     let name = get_attr(start, b"name")?;
-    let override_level = get_attr_opt(start, b"override").and_then(|v| v.parse().ok());
+    let override_level = match get_attr_opt(start, b"override") {
+        None => None,
+        Some(text) => Some(text.trim().parse::<u32>().map_err(|_| {
+            attr_problem(start, b"override", format!("'{text}' is not an integer"))
+        })?),
+    };
 
     let mut atoms = Vec::new();
     let mut bonds = Vec::new();
@@ -413,7 +707,7 @@ fn parse_single_residue<R: std::io::BufRead>(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
                 b"Atom" => {
                     let atom_name = get_attr(e, b"name")?;
                     let atom_type = get_attr(e, b"type")?;
@@ -427,7 +721,7 @@ fn parse_single_residue<R: std::io::BufRead>(
                     atoms.push(ResidueAtom {
                         name: atom_name,
                         atom_type,
-                        charge: get_attr_f32_opt(e, b"charge"),
+                        charge: get_attr_f32_opt(e, b"charge")?,
                     });
                 }
                 b"Bond" => {
@@ -519,7 +813,7 @@ fn parse_harmonic_bonds<R: std::io::BufRead>(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Bond" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Bond" => {
                 ff.harmonic_bonds.push(HarmonicBondParam {
                     class1: get_attr_either(e, b"class1", b"type1")?,
                     class2: get_attr_either(e, b"class2", b"type2")?,
@@ -547,7 +841,7 @@ fn parse_harmonic_angles<R: std::io::BufRead>(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Angle" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Angle" => {
                 ff.harmonic_angles.push(HarmonicAngleParam {
                     class1: get_attr_either(e, b"class1", b"type1")?,
                     class2: get_attr_either(e, b"class2", b"type2")?,
@@ -589,7 +883,7 @@ fn parse_periodic_torsions<R: std::io::BufRead>(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
+            Ok(Event::Start(ref e)) => match e.name().as_ref() {
                 b"Proper" => {
                     let torsion = parse_torsion_element(e)?;
                     ff.proper_torsions.push(ProperTorsionParam {
@@ -625,6 +919,43 @@ fn parse_periodic_torsions<R: std::io::BufRead>(
 }
 
 /// Parse a torsion element with potentially multiple periodicities
+/// One torsion term from `periodicity`, `phase` and `k` attributes with the given names.
+/// `None` when none of the three is present. Refuses a partial term and a periodicity that is
+/// not a non-negative integer.
+fn torsion_term(
+    e: &BytesStart,
+    per_key: &[u8],
+    phase_key: &[u8],
+    k_key: &[u8],
+) -> Result<Option<TorsionTerm>, ParseError> {
+    let per = get_attr_f32_opt(e, per_key)?;
+    let phase = get_attr_f32_opt(e, phase_key)?;
+    let k = get_attr_f32_opt(e, k_key)?;
+    match (per, phase, k) {
+        (None, None, None) => Ok(None),
+        (Some(per), Some(phase), Some(k)) => {
+            if per < 0.0 || per.fract() != 0.0 {
+                return Err(attr_problem(
+                    e,
+                    per_key,
+                    format!("periodicity {per} is not a non-negative integer"),
+                ));
+            }
+            Ok(Some(TorsionTerm {
+                periodicity: per as u32,
+                phase,
+                k,
+            }))
+        }
+        _ => Err(attr_problem(
+            e,
+            per_key,
+            "torsion term is incomplete: periodicity, phase and k must be given together"
+                .to_string(),
+        )),
+    }
+}
+
 fn parse_torsion_element(
     e: &BytesStart,
 ) -> Result<(String, String, String, String, Vec<TorsionTerm>), ParseError> {
@@ -643,35 +974,40 @@ fn parse_torsion_element(
 
     let mut terms = Vec::new();
 
-    // Check for single term (periodicity, phase, k)
-    if let (Some(periodicity), Some(phase), Some(k)) = (
-        get_attr_f32_opt(e, b"periodicity"),
-        get_attr_f32_opt(e, b"phase"),
-        get_attr_f32_opt(e, b"k"),
-    ) {
-        terms.push(TorsionTerm {
-            periodicity: periodicity as u32,
-            phase,
-            k,
-        });
+    // A term is periodicity, phase and k together. A partial term is an error, not a skip.
+    let single = torsion_term(e, b"periodicity", b"phase", b"k")?;
+    if let Some(term) = single {
+        terms.push(term);
     }
-
-    // Check for multiple terms (periodicity1, phase1, k1, etc.)
     for i in 1..=6 {
         let per_key = format!("periodicity{}", i);
         let phase_key = format!("phase{}", i);
         let k_key = format!("k{}", i);
-
-        if let (Some(periodicity), Some(phase), Some(k)) = (
-            get_attr_f32_opt(e, per_key.as_bytes()),
-            get_attr_f32_opt(e, phase_key.as_bytes()),
-            get_attr_f32_opt(e, k_key.as_bytes()),
-        ) {
-            terms.push(TorsionTerm {
-                periodicity: periodicity as u32,
-                phase,
-                k,
-            });
+        if let Some(term) = torsion_term(
+            e,
+            per_key.as_bytes(),
+            phase_key.as_bytes(),
+            k_key.as_bytes(),
+        )? {
+            terms.push(term);
+        }
+    }
+    // Terms 7 and up are not read. Refuse them rather than drop them.
+    for attr in e.attributes().flatten() {
+        let key = String::from_utf8_lossy(attr.key.as_ref()).into_owned();
+        if let Some(index) = key
+            .strip_prefix("periodicity")
+            .and_then(|n| n.parse::<u32>().ok())
+        {
+            if index > 6 {
+                return Err(attr_problem(
+                    e,
+                    key.as_bytes(),
+                    format!(
+                        "torsion term {index} is not read: only periodicity1 to periodicity6 are"
+                    ),
+                ));
+            }
         }
     }
 
@@ -686,22 +1022,34 @@ fn parse_nonbonded<R: std::io::BufRead>(
     reader: &mut Reader<R>,
     ff: &mut ForceField,
     e: &BytesStart,
+    problems: &mut Vec<Problem>,
 ) -> Result<(), ParseError> {
-    ff.lj14scale = get_attr_f32_opt(e, b"lj14scale").unwrap_or(0.5);
-    ff.coulomb14scale = get_attr_f32_opt(e, b"coulomb14scale").unwrap_or(0.833333);
+    // A missing scale is refused: proxide does not assume AMBER's 0.5 and 0.833333.
+    match get_attr_f32_opt(e, b"lj14scale")? {
+        Some(value) => ff.lj14scale = value,
+        None => problems.push(Problem::MissingScale {
+            attribute: "lj14scale",
+        }),
+    }
+    match get_attr_f32_opt(e, b"coulomb14scale")? {
+        Some(value) => ff.coulomb14scale = value,
+        None => problems.push(Problem::MissingScale {
+            attribute: "coulomb14scale",
+        }),
+    }
 
     let mut buf = Vec::new();
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Atom" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Atom" => {
                 // Try "type" first, fall back to "class"
                 let atom_type = get_attr_opt(e, b"type")
                     .or_else(|| get_attr_opt(e, b"class"))
                     .ok_or_else(|| ParseError::MissingAttribute("type or class".to_string()))?;
 
                 // Charge is optional (may be defined per-residue)
-                let charge = get_attr_f32_opt(e, b"charge").unwrap_or(0.0);
+                let charge = get_attr_f32_opt(e, b"charge")?.unwrap_or(0.0);
 
                 ff.nonbonded_params.push(NonbondedParam {
                     atom_type,
@@ -710,7 +1058,7 @@ fn parse_nonbonded<R: std::io::BufRead>(
                     epsilon: get_attr_f32(e, b"epsilon")?,
                 });
             }
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Exception" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Exception" => {
                 ff.exceptions.push(NonbondedException {
                     type1: get_attr(e, b"type1")?,
                     type2: get_attr(e, b"type2")?,
@@ -739,7 +1087,7 @@ fn parse_gbsa_obc<R: std::io::BufRead>(
 
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Atom" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Atom" => {
                 ff.gbsa_obc_params.push(GBSAOBCParam {
                     atom_type: get_attr(e, b"type")?,
                     radius: get_attr_f32(e, b"radius")?,
@@ -773,7 +1121,7 @@ fn parse_cmap<R: std::io::BufRead>(
                 let grid = parse_cmap_grid(reader)?;
                 maps.push(grid);
             }
-            Ok(Event::Empty(ref e)) if e.name().as_ref() == b"Torsion" => {
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Torsion" => {
                 torsions.push(CMAPTorsion {
                     class1: get_attr_either(e, b"class1", b"type1")?,
                     type2: get_attr_either(e, b"class2", b"type2")?,
@@ -806,7 +1154,7 @@ fn parse_cmap_grid<R: std::io::BufRead>(reader: &mut Reader<R>) -> Result<CMAPGr
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Text(e)) => {
-                text_content.push_str(&e.unescape().unwrap_or_default());
+                text_content.push_str(&e.unescape()?);
             }
             Ok(Event::End(ref e)) if e.name().as_ref() == b"Map" => break,
             Ok(Event::Eof) => break,
@@ -817,13 +1165,31 @@ fn parse_cmap_grid<R: std::io::BufRead>(reader: &mut Reader<R>) -> Result<CMAPGr
     }
 
     // Parse space-separated floats
-    let energies: Vec<f32> = text_content
-        .split_whitespace()
-        .filter_map(|s| s.parse().ok())
-        .collect();
+    let mut energies: Vec<f32> = Vec::new();
+    for token in text_content.split_whitespace() {
+        match token.parse::<f32>() {
+            Ok(value) if value.is_finite() => energies.push(value),
+            _ => {
+                return Err(ParseError::AttributeProblem {
+                    file: String::new(),
+                    element: "Map".to_string(),
+                    attribute: String::new(),
+                    detail: format!("CMAP energy '{token}' is not a finite number"),
+                })
+            }
+        }
+    }
 
-    // Determine grid size (typically 24x24 = 576)
-    let size = (energies.len() as f64).sqrt() as usize;
+    // Determine grid size (typically 24x24 = 576): the grid must be square
+    let size = (energies.len() as f64).sqrt().round() as usize;
+    if size * size != energies.len() {
+        return Err(ParseError::AttributeProblem {
+            file: String::new(),
+            element: "Map".to_string(),
+            attribute: String::new(),
+            detail: format!("CMAP grid of {} values is not square", energies.len()),
+        });
+    }
 
     Ok(CMAPGrid { size, energies })
 }
@@ -1039,8 +1405,15 @@ mod tests {
 
     fn include_targets(xml: &str) -> Vec<String> {
         match parse_xml_reader(xml.as_bytes(), "test".to_string()) {
-            Err(ParseError::UnsupportedInclude { targets, .. }) => targets,
-            other => panic!("expected UnsupportedInclude, got {other:?}"),
+            Err(ParseError::UnsupportedContent { problems, .. }) => problems
+                .iter()
+                .filter_map(|p| match p {
+                    Problem::Include { targets } => Some(targets.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect(),
+            other => panic!("expected UnsupportedContent, got {other:?}"),
         }
     }
 
@@ -1080,11 +1453,7 @@ mod tests {
 
     #[test]
     fn test_empty_force_field_errors() {
-        for xml in [
-            "",
-            "<ForceField/>",
-            "<ForceField><Script>x</Script></ForceField>",
-        ] {
+        for xml in ["", "<ForceField/>"] {
             let res = parse_xml_reader(xml.as_bytes(), "test".to_string());
             assert!(
                 matches!(res, Err(ParseError::EmptyForceField(_))),
@@ -1120,7 +1489,8 @@ mod tests {
         for xml in [WITH_LJ, nested] {
             let err = parse_xml_reader(xml.as_bytes(), "test".to_string()).unwrap_err();
             assert!(
-                matches!(err, ParseError::UnsupportedLennardJonesForce { .. }),
+                matches!(&err, ParseError::UnsupportedContent { problems, .. }
+                    if problems.contains(&Problem::LennardJonesForce)),
                 "{err:?}"
             );
             assert!(err.to_string().contains("LennardJonesForce"), "{err}");
@@ -1145,7 +1515,7 @@ mod tests {
             r#"<ForceField><Include file="x.xml"/></ForceField>"#.as_bytes(),
             "test".to_string(),
         );
-        assert!(matches!(res, Err(ParseError::UnsupportedInclude { .. })));
+        assert!(matches!(res, Err(ParseError::UnsupportedContent { .. })));
     }
 
     /// A temporary file that is removed when the test ends, even if an assertion panics.
@@ -1224,14 +1594,19 @@ mod tests {
         let xml = r#"<ForceField><Include file="other.xml"/></ForceField>"#;
         let file = TempXml::new("geometry_include", xml);
         match parse_bonded_geometry_only_xml(file.path_str()) {
-            Err(ParseError::UnsupportedInclude {
+            Err(ParseError::UnsupportedContent {
                 file: named,
-                targets,
+                problems,
             }) => {
                 assert_eq!(named, file.path_str());
-                assert_eq!(targets, vec!["other.xml".to_string()]);
+                assert!(
+                    problems.contains(&Problem::Include {
+                        targets: vec!["other.xml".to_string()]
+                    }),
+                    "{problems:?}"
+                );
             }
-            Err(other) => panic!("expected UnsupportedInclude, got {other}"),
+            Err(other) => panic!("expected UnsupportedContent, got {other}"),
             Ok(_) => panic!("an Include must raise"),
         }
     }
