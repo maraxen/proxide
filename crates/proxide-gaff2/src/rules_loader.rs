@@ -218,8 +218,8 @@ mod tests {
     /// forces re-running the parity campaign, not a silent behavior change
     /// picked up by whoever next rebuilds this crate. The expected digest is
     /// derived from `ATOMTYPE_GFF2.pin.toml` (the single source of truth
-    /// this test, `gaff2.py`, `scripts/fetch_amber_assets.py`, and
-    /// `ci.yml`'s rust-checks job all key off) rather than duplicated here
+    /// this test, `gaff2.py` and `scripts/fetch_amber_assets.py` all key off;
+    /// the CI workflows reach it through that script) rather than duplicated here
     /// as a second hardcoded literal.
     #[test]
     fn embedded_default_def_content_digest_is_pinned() {
@@ -231,8 +231,8 @@ mod tests {
             pinned_sha256(),
             "ATOMTYPE_GFF2.DEF content changed (sha256 mismatch against \
              ATOMTYPE_GFF2.pin.toml) -- if this is a deliberate AmberTools update, \
-             update the pin file (and the mirrored literals in ci.yml's rust-checks \
-             job) AND re-run the full geostd parity campaign before merging"
+             update the pin file AND re-run the full geostd parity campaign before \
+             merging"
         );
     }
 
