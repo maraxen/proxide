@@ -725,7 +725,9 @@ def parse_pdb_to_protein(
     spec.altloc = altloc
 
   result = _proxider.parse_structure(str(file_path), spec, numbering)
-  return Protein.from_rust_dict(result, source=str(file_path), use_jax=use_jax, numbering=numbering)
+  return Protein.from_rust_dict(
+    result, source=str(file_path), use_jax=use_jax, numbering=numbering
+  )
 
 
 def parse_structure(

@@ -472,7 +472,8 @@ class Protein:
       )
     if self.virtual_site_def is not None and np.size(self.virtual_site_def):
       raise ValueError(
-        "Protein.to_openmm_system: virtual_site_def present; virtual sites cannot be exported"
+        "Protein.to_openmm_system: virtual_site_def present; "
+        "virtual sites cannot be exported"
       )
     if (self.pairs_14 is None) != (self.exception_14_params is None):
       raise ValueError(
@@ -492,7 +493,9 @@ class Protein:
 
     n_atoms = len(self.elements) if self.elements is not None else 0
     # Coordinates do not enter an OpenMM System; the shape placeholder is only for AtomicState.
-    coords = self.full_coordinates if self.full_coordinates is not None else np.zeros((n_atoms, 3))
+    coords = (
+      self.full_coordinates if self.full_coordinates is not None else np.zeros((n_atoms, 3))
+    )
     system = AtomicSystem(
       topology=MolecularTopology(
         elements=self.elements,

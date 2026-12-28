@@ -128,7 +128,12 @@ impl FullFormatter {
 
         // Atom residue IDs (per atom)
         let atom_residue_ids = processed.raw_atoms.res_ids.clone();
-        let atom_residue_rows = residue_rows_per_atom(processed)?;
+        // None (no residue row: a water, ligand or ion) becomes -1 at this boundary only.
+        let atom_residue_rows: Vec<i32> = processed
+            .atom_residue_rows()
+            .into_iter()
+            .map(|row| row.map_or(-1, |r| r as i32))
+            .collect();
 
         Ok(FormattedFull {
             coordinates,
@@ -157,48 +162,6 @@ impl FullFormatter {
             coord_shape: (num_atoms, 3, 1), // Flat shape indicator
         })
     }
-}
-
-/// Row of each atom in `residue_info`, from the parser's residue ranges.
-///
-/// A residue row owns the atoms `start_atom .. start_atom + num_atoms`. Each of those atoms must
-/// carry that row's residue number, chain and insertion code, and no atom may be claimed by two
-/// rows. Otherwise the ranges do not describe the residues and this returns an error rather than
-/// a guessed map. Atoms outside every row get -1.
-pub fn residue_rows_per_atom(processed: &ProcessedStructure) -> Result<Vec<i32>, String> {
-    let raw = &processed.raw_atoms;
-    let n = raw.num_atoms;
-    let mut rows = vec![-1i32; n];
-    for (r, res) in processed.residue_info.iter().enumerate() {
-        let label = format!(
-            "{} {}{} chain {}",
-            res.res_name, res.res_id, res.insertion_code, res.chain_id
-        );
-        let end = res
-            .start_atom
-            .checked_add(res.num_atoms)
-            .filter(|&e| e <= n)
-            .ok_or_else(|| format!("residue row {r} ({label}) points past the atom list"))?;
-        for a in res.start_atom..end {
-            if raw.res_ids[a] != res.res_id
-                || raw.chain_ids[a] != res.chain_id
-                || raw.insertion_codes[a] != res.insertion_code
-            {
-                return Err(format!(
-                    "residue row {r} ({label}) covers atom {a}, which belongs to another residue; \
-                     its atoms are not one contiguous range in the file"
-                ));
-            }
-            if rows[a] != -1 {
-                return Err(format!(
-                    "atom {a} is claimed by residue rows {} and {r}",
-                    rows[a]
-                ));
-            }
-            rows[a] = r as i32;
-        }
-    }
-    Ok(rows)
 }
 
 impl FormattedFull {}
