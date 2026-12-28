@@ -553,6 +553,36 @@ pub fn _hetatm_residues() -> Vec<&'static str> {
 }
 
 /// Emit a silenceable `UserWarning` when Atom37 formats UNK-typed residues.
+/// Reports disulfide contradictions from the protonation pass for one file.
+///
+/// A contradiction is an SG-SG pair whose input carries a thiol hydrogen. Its names are
+/// kept as written. With `raise` (parameterize_md, which needs the bonds resolved) this is
+/// a ValueError. Otherwise it is one UserWarning naming every pair. Same text either way.
+fn report_disulfide_contradictions(
+    py: Python,
+    contradictions: &[crate::processing::protonation::DisulfideContradiction],
+    raise: bool,
+) -> PyResult<()> {
+    if contradictions.is_empty() {
+        return Ok(());
+    }
+    let pairs: Vec<String> = contradictions.iter().map(|c| c.to_string()).collect();
+    let msg = format!(
+        "{} disulfide contradiction(s) in the input; the input names are kept: {}",
+        pairs.len(),
+        pairs.join("; ")
+    );
+    if raise {
+        return Err(pyo3::exceptions::PyValueError::new_err(msg));
+    }
+    PyErr::warn_bound(
+        py,
+        &py.get_type_bound::<pyo3::exceptions::PyUserWarning>(),
+        &msg,
+        1,
+    )
+}
+
 fn warn_unk_atom37(py: Python, unk_residues: &[(usize, String)]) -> PyResult<()> {
     if unk_residues.is_empty() {
         return Ok(());
@@ -768,13 +798,14 @@ fn process_models(
         })?;
 
     // Normalize protonation states based on local topology and pH
-    crate::processing::protonation::determine_protonation_states(
-        &mut processed,
-        spec.ph.unwrap_or(7.0),
-    )
-    .map_err(|e| {
-        pyo3::exceptions::PyValueError::new_err(format!("Protonation logic failed: {}", e))
-    })?;
+    let mut disulfide_contradictions =
+        crate::processing::protonation::determine_protonation_states(
+            &mut processed,
+            spec.ph.unwrap_or(7.0),
+        )
+        .map_err(|e| {
+            pyo3::exceptions::PyValueError::new_err(format!("Protonation logic failed: {}", e))
+        })?;
 
     // 4. Add Hydrogens / Infer Bonds on Reference
     if spec.add_hydrogens {
@@ -945,17 +976,19 @@ fn process_models(
                             })?;
 
                     // Normalize protonation states based on local topology and pH
-                    crate::processing::protonation::determine_protonation_states(
-                        &mut m_processed,
-                        spec.ph.unwrap_or(7.0),
-                    )
-                    .map_err(|e| {
-                        pyo3::exceptions::PyValueError::new_err(format!(
-                            "Protonation logic failed for model {}: {}",
-                            i + 1,
-                            e
-                        ))
-                    })?;
+                    disulfide_contradictions.extend(
+                        crate::processing::protonation::determine_protonation_states(
+                            &mut m_processed,
+                            spec.ph.unwrap_or(7.0),
+                        )
+                        .map_err(|e| {
+                            pyo3::exceptions::PyValueError::new_err(format!(
+                                "Protonation logic failed for model {}: {}",
+                                i + 1,
+                                e
+                            ))
+                        })?,
+                    );
 
                     if spec.add_hydrogens {
                         // Re-infer for consistent H addition
@@ -1210,6 +1243,15 @@ fn process_models(
 
     let unique_chains_list: Vec<&str> = unique_chains.iter().map(|s| s.as_str()).collect();
     dict_bound.set_item("unique_chain_ids", unique_chains_list)?;
+
+    // Disulfide contradictions: raise under parameterize_md, otherwise one warning
+    // for the file. A file with contradictions is not cached, so every load reports.
+    report_disulfide_contradictions(py, &disulfide_contradictions, spec.parameterize_md)?;
+    let cached_structure = if disulfide_contradictions.is_empty() {
+        cached_structure
+    } else {
+        None
+    };
 
     // Insert into cache if needed -- after the chain vocabulary exists, so a
     // cache hit returns it too (it used to return chain_ids=None, and the
@@ -1797,10 +1839,13 @@ pub fn project_to_mpnn_batch(
 
     // Normalize protonation states
     let default_ph = 7.0; // PDB default
-    crate::processing::protonation::determine_protonation_states(&mut structure, default_ph)
-        .map_err(|e| {
-            pyo3::exceptions::PyValueError::new_err(format!("Protonation logic failed: {}", e))
-        })?;
+    let contradictions =
+        crate::processing::protonation::determine_protonation_states(&mut structure, default_ph)
+            .map_err(|e| {
+                pyo3::exceptions::PyValueError::new_err(format!("Protonation logic failed: {}", e))
+            })?;
+    // Projection has no parameterisation step to fail, so contradictions only warn.
+    report_disulfide_contradictions(py, &contradictions, false)?;
 
     // 4. Project to MPNNBatch
     let result = processing::project_to_mpnn_batch(

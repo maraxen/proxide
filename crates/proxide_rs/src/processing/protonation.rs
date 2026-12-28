@@ -1,5 +1,6 @@
 use crate::processing::residues::ProcessedStructure;
 use proxide_geometry::geometry::cell_list::CellList;
+use std::fmt;
 
 // Coordinates passed to this module by `extract_all_coords` are in Angstrom,
 // so every distance constant below is in Angstrom.
@@ -14,15 +15,61 @@ const HBOND_DONOR_ACCEPTOR_CUTOFF_A: f32 = 3.5;
 /// Length of the predicted N-H bond used to place the histidine hydrogen.
 const HBOND_NH_LENGTH_A: f32 = 1.0;
 
-/// True when atom `atom` belongs to a residue that has an atom named `name`.
-fn atom_residue_has(processed: &ProcessedStructure, atom: usize, name: &str) -> bool {
-    processed.residue_info.iter().any(|r| {
-        let span = r.start_atom..(r.start_atom + r.num_atoms);
-        span.contains(&atom)
-            && span
-                .clone()
-                .any(|i| processed.raw_atoms.atom_names[i] == name)
-    })
+/// A hydrogen this close to an SG (and in the same residue) is a thiol hydrogen.
+const THIOL_HYDROGEN_SG_CUTOFF_A: f32 = 1.6;
+
+/// A residue as the input names it, for messages and reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResidueSite {
+    pub res_name: String,
+    pub chain_id: String,
+    pub res_id: i32,
+    pub insertion_code: char,
+}
+
+impl fmt::Display for ResidueSite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} chain {} {}",
+            self.res_name, self.chain_id, self.res_id
+        )?;
+        if self.insertion_code != ' ' {
+            write!(f, "{}", self.insertion_code)?;
+        }
+        Ok(())
+    }
+}
+
+/// An SG-SG pair within the disulfide cutoff where the input carries a thiol hydrogen
+/// on at least one partner. Both residues keep their input names. The caller decides
+/// whether this is an error (parameterisation) or a warning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisulfideContradiction {
+    /// Partner with the lower SG atom index.
+    pub first: ResidueSite,
+    pub second: ResidueSite,
+    pub distance_a: f32,
+    /// The partner(s) whose SG carries a thiol hydrogen. Never empty.
+    pub thiol_hydrogen_on: Vec<ResidueSite>,
+}
+
+impl fmt::Display for DisulfideContradiction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let holders: Vec<String> = self
+            .thiol_hydrogen_on
+            .iter()
+            .map(|r| r.to_string())
+            .collect();
+        write!(
+            f,
+            "{} and {} form an SG-SG bond ({:.2} A), but {} carries a thiol hydrogen; the input names are kept",
+            self.first,
+            self.second,
+            self.distance_a,
+            holders.join(" and ")
+        )
+    }
 }
 
 /// Normalizes a single residue's name across both the ResidueInfo and its constituent RawAtoms
@@ -36,11 +83,18 @@ fn rename_residue(processed: &mut ProcessedStructure, res_idx: usize, new_name: 
 }
 
 /// Determine protonation states for titratable residues based on local topology and pH.
-/// Follows OpenMM semantics for HIS, CYS, ASP, GLU, LYS rules.
+///
+/// Follows OpenMM semantics for HIS, CYS, ASP, GLU, LYS rules, with one exception: a HIS
+/// with no hydrogens and no H-bond signal is HIE here, where OpenMM falls back to HID.
+///
+/// Disulfides are paired one-to-one: SG pairs are taken closest first (ties by atom
+/// index), and a residue is used at most once. A pair is renamed CYX on both residues,
+/// unless either SG carries a thiol hydrogen. Such a pair keeps the input names and is
+/// returned as a [`DisulfideContradiction`].
 pub fn determine_protonation_states(
     processed: &mut ProcessedStructure,
     ph: f32,
-) -> Result<(), String> {
+) -> Result<Vec<DisulfideContradiction>, String> {
     // Check if we even need to bother with topology checks
     let has_titratable = processed
         .residue_info
@@ -48,7 +102,7 @@ pub fn determine_protonation_states(
         .any(|r| matches!(r.res_name.as_str(), "HIS" | "CYS" | "ASP" | "GLU" | "LYS"));
 
     if !has_titratable {
-        return Ok(());
+        return Ok(Vec::new());
     }
 
     let all_coords = processed.extract_all_coords();
@@ -56,12 +110,29 @@ pub fn determine_protonation_states(
     // cell size must be at least the largest query radius used below.
     let cell_size_a = DISULFIDE_SG_SG_CUTOFF_A.max(HBOND_DONOR_ACCEPTOR_CUTOFF_A);
     let cell_list = CellList::new(&all_coords, cell_size_a);
+    let residue_of = residue_of_atoms(processed);
 
-    let mut modifications = 0;
+    // Renames are gathered first and applied after every residue has been read.
+    let mut updates: Vec<(usize, &'static str)> = Vec::new();
+    let mut contradictions = Vec::new();
 
-    // We can't mutate `processed.residue_info` while iterating over it safely if we also need to access `raw_atoms` and other things.
-    // So we'll run a pass to gather updates.
-    let mut updates = Vec::new();
+    for pair in pair_disulfides(processed, &all_coords, &cell_list, &residue_of) {
+        let thiol_holders: Vec<ResidueSite> = (0..2)
+            .filter(|&k| has_thiol_hydrogen(processed, &all_coords, pair.residue[k], pair.sg[k]))
+            .map(|k| residue_site(processed, pair.residue[k]))
+            .collect();
+        if thiol_holders.is_empty() {
+            updates.push((pair.residue[0], "CYX"));
+            updates.push((pair.residue[1], "CYX"));
+        } else {
+            contradictions.push(DisulfideContradiction {
+                first: residue_site(processed, pair.residue[0]),
+                second: residue_site(processed, pair.residue[1]),
+                distance_a: pair.distance_a,
+                thiol_hydrogen_on: thiol_holders,
+            });
+        }
+    }
 
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
         let name = res_info.res_name.as_str();
@@ -85,56 +156,6 @@ pub fn determine_protonation_states(
                     updates.push((res_idx, "LYN"));
                 }
             }
-            "CYS" => {
-                // Check for disulfide bridge
-                // Find SG atom
-                let mut sg_idx = None;
-                let span = res_info.start_atom..(res_info.start_atom + res_info.num_atoms);
-                for (i, atom_name) in processed.raw_atoms.atom_names[span.clone()]
-                    .iter()
-                    .enumerate()
-                {
-                    if atom_name == "SG" {
-                        sg_idx = Some(span.start + i);
-                        break;
-                    }
-                }
-
-                if let Some(sg) = sg_idx {
-                    // Partner must be the SG of another CYS or CYX. Any other sulfur
-                    // (e.g. MET SD) within the cutoff does not make a disulfide.
-                    let partner_sg = cell_list
-                        .query_neighbors(&all_coords[sg], &all_coords, DISULFIDE_SG_SG_CUTOFF_A)
-                        .into_iter()
-                        .find(|&nb| {
-                            let outside = nb < res_info.start_atom
-                                || nb >= res_info.start_atom + res_info.num_atoms;
-                            outside
-                                && processed.raw_atoms.atom_names[nb] == "SG"
-                                && matches!(
-                                    processed.raw_atoms.res_names[nb].as_str(),
-                                    "CYS" | "CYX"
-                                )
-                        });
-
-                    if let Some(nb) = partner_sg {
-                        // A disulfide has no thiol hydrogen. An explicit HG on either
-                        // partner contradicts the bond, so fail rather than guess.
-                        if atom_residue_has(processed, sg, "HG")
-                            || atom_residue_has(processed, nb, "HG")
-                        {
-                            return Err(format!(
-                                "{} {} and the SG at atom {} form a disulfide ({:.2} A) but one residue has an HG atom; remove the HG or the S-S bond from the input",
-                                res_info.res_name,
-                                res_info.res_id,
-                                nb,
-                                distance(&all_coords[sg], &all_coords[nb]),
-                            ));
-                        }
-                        updates.push((res_idx, "CYX"));
-                    }
-                }
-            }
             "HIS" => {
                 // HIS determination is the most complex
                 let result =
@@ -145,9 +166,9 @@ pub fn determine_protonation_states(
         }
     }
 
+    let modifications = updates.len();
     for (res_idx, new_name) in updates {
         rename_residue(processed, res_idx, new_name);
-        modifications += 1;
     }
 
     if modifications > 0 {
@@ -158,7 +179,108 @@ pub fn determine_protonation_states(
         );
     }
 
-    Ok(())
+    Ok(contradictions)
+}
+
+/// An SG-SG pair chosen for a disulfide: atom indices and their residues.
+#[derive(Debug, Clone, Copy)]
+struct SgPair {
+    sg: [usize; 2],
+    residue: [usize; 2],
+    distance_a: f32,
+}
+
+/// Residue index of every atom, or `None` for an atom outside every residue.
+fn residue_of_atoms(processed: &ProcessedStructure) -> Vec<Option<usize>> {
+    let mut out = vec![None; processed.raw_atoms.atom_names.len()];
+    for (ri, r) in processed.residue_info.iter().enumerate() {
+        for slot in out.iter_mut().skip(r.start_atom).take(r.num_atoms) {
+            *slot = Some(ri);
+        }
+    }
+    out
+}
+
+/// Pairs CYS/CYX SG atoms of different residues within the disulfide cutoff.
+///
+/// Every SG conformer is a candidate (altloc "all"). Pairs are taken closest first,
+/// ties broken by atom index, and a residue is used at most once. So three SG in a row
+/// give one pair and one free residue, and both residues of a pair are decided together.
+fn pair_disulfides(
+    processed: &ProcessedStructure,
+    all_coords: &[[f32; 3]],
+    cell_list: &CellList,
+    residue_of: &[Option<usize>],
+) -> Vec<SgPair> {
+    let is_cys = |name: &str| matches!(name, "CYS" | "CYX");
+    let mut candidates: Vec<SgPair> = Vec::new();
+
+    for (ri, r) in processed.residue_info.iter().enumerate() {
+        if !is_cys(&r.res_name) {
+            continue;
+        }
+        let span = r.start_atom..(r.start_atom + r.num_atoms);
+        for sg in span.filter(|&i| processed.raw_atoms.atom_names[i] == "SG") {
+            for nb in
+                cell_list.query_neighbors(&all_coords[sg], all_coords, DISULFIDE_SG_SG_CUTOFF_A)
+            {
+                // Each unordered SG pair once: the lower index is the one that finds it.
+                if nb <= sg || processed.raw_atoms.atom_names[nb] != "SG" {
+                    continue;
+                }
+                let Some(rj) = residue_of[nb] else { continue };
+                if rj == ri || !is_cys(&processed.residue_info[rj].res_name) {
+                    continue;
+                }
+                candidates.push(SgPair {
+                    sg: [sg, nb],
+                    residue: [ri, rj],
+                    distance_a: distance(&all_coords[sg], &all_coords[nb]),
+                });
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| a.distance_a.total_cmp(&b.distance_a).then(a.sg.cmp(&b.sg)));
+
+    let mut taken = vec![false; processed.residue_info.len()];
+    let mut pairs = Vec::new();
+    for c in candidates {
+        let [ra, rb] = c.residue;
+        if taken[ra] || taken[rb] {
+            continue;
+        }
+        taken[ra] = true;
+        taken[rb] = true;
+        pairs.push(c);
+    }
+    pairs
+}
+
+/// True when `residue` has a thiol hydrogen on its SG atom `sg`: an H named HG or HG1,
+/// or any H within `THIOL_HYDROGEN_SG_CUTOFF_A` of SG. Decided by element, then name.
+fn has_thiol_hydrogen(
+    processed: &ProcessedStructure,
+    all_coords: &[[f32; 3]],
+    residue: usize,
+    sg: usize,
+) -> bool {
+    let r = &processed.residue_info[residue];
+    (r.start_atom..(r.start_atom + r.num_atoms)).any(|k| {
+        processed.raw_atoms.elements[k].to_uppercase() == "H"
+            && (matches!(processed.raw_atoms.atom_names[k].as_str(), "HG" | "HG1")
+                || distance(&all_coords[k], &all_coords[sg]) <= THIOL_HYDROGEN_SG_CUTOFF_A)
+    })
+}
+
+fn residue_site(processed: &ProcessedStructure, residue: usize) -> ResidueSite {
+    let r = &processed.residue_info[residue];
+    ResidueSite {
+        res_name: r.res_name.clone(),
+        chain_id: r.chain_id.clone(),
+        res_id: r.res_id,
+        insertion_code: r.insertion_code,
+    }
 }
 
 fn determine_histidine_state(
@@ -222,16 +344,9 @@ fn determine_histidine_state(
     }
 
     // 4. H-Bond Scoring
-    // Calculate predicted normal vectors representing the lone pairs.
-    // We approximate the H position by bisecting the outer angle.
-    // For ND1, bonded to CG and CE1.
-    // Vector CG->ND1 + Vector CE1->ND1 is roughly pointing OUT of the ring.
-    let vec_out_nd1 = add_vec(&sub_vec(p_nd1, p_cg), &sub_vec(p_nd1, p_ce1));
-    let h_nd1_pred = add_vec(p_nd1, &scale_to(vec_out_nd1, HBOND_NH_LENGTH_A));
-
-    // For NE2, bonded to CE1 and CD2.
-    let vec_out_ne2 = add_vec(&sub_vec(p_ne2, p_ce1), &sub_vec(p_ne2, p_cd2));
-    let h_ne2_pred = add_vec(p_ne2, &scale_to(vec_out_ne2, HBOND_NH_LENGTH_A));
+    // ND1 is bonded to CG and CE1; NE2 to CE1 and CD2.
+    let h_nd1_pred = predicted_hydrogen(p_nd1, p_cg, p_ce1, HBOND_NH_LENGTH_A);
+    let h_ne2_pred = predicted_hydrogen(p_ne2, p_ce1, p_cd2, HBOND_NH_LENGTH_A);
 
     let nd1_forms_hbond = check_h_bond(
         p_nd1,
@@ -258,6 +373,22 @@ fn determine_histidine_state(
     } else {
         "HIE" // Default common tautomer
     }
+}
+
+/// Predicted N-H hydrogen of a ring nitrogen bonded to `bonded_a` and `bonded_b`.
+///
+/// The H is placed `length` A out from the nitrogen along the outer bisector: the sum of
+/// the two bond vectors points out of the ring for a planar ring atom. Only the direction
+/// matters for the H-bond angle test, so `length` changes where the H sits, not whether
+/// an acceptor is found.
+fn predicted_hydrogen(
+    nitrogen: &[f32; 3],
+    bonded_a: &[f32; 3],
+    bonded_b: &[f32; 3],
+    length: f32,
+) -> [f32; 3] {
+    let vec_out = add_vec(&sub_vec(nitrogen, bonded_a), &sub_vec(nitrogen, bonded_b));
+    add_vec(nitrogen, &scale_to(vec_out, length))
 }
 
 /// Checks if a predicted hydrogen forms a valid H-bond with nearby acceptors
@@ -618,14 +749,64 @@ mod tests {
     }
 
     #[test]
-    fn test_disulfide_with_hg_on_one_partner_is_an_error() {
-        // A disulfide has no thiol hydrogen. The input contradicts itself, so the
-        // call fails and nothing is renamed.
+    fn test_disulfide_with_hg_on_one_partner_keeps_input_names() {
+        // Explicit hydrogens in the input win: a bonded SG with a thiol H keeps
+        // both names, and the contradiction is returned rather than raised.
         let mut p = cys_pair(2.05, true);
-        let err = determine_protonation_states(&mut p, 7.0).unwrap_err();
-        assert!(err.contains("HG"), "error should name the hydrogen: {err}");
+        determine_protonation_states(&mut p, 7.0).unwrap();
         assert_eq!(p.residue_info[0].res_name, "CYS");
         assert_eq!(p.residue_info[1].res_name, "CYS");
+    }
+
+    #[test]
+    fn test_disulfide_with_hg1_partner_keeps_input_names() {
+        // CHARMM names the thiol hydrogen HG1.
+        let mut p = cys_pair(2.05, true);
+        for atom in &mut p.raw_atoms.atom_names {
+            if atom == "HG" {
+                *atom = "HG1".to_string();
+            }
+        }
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "CYS");
+        assert_eq!(p.residue_info[1].res_name, "CYS");
+    }
+
+    #[test]
+    fn test_three_sg_in_a_row_gives_one_pair_and_one_free_cys() {
+        // SG at x = 0, 2.0, 4.0 (A). Pairs (0,1) and (1,2) are both 2.0 A; the
+        // closest-first rule takes (0,1) by atom index and leaves residue 3 free.
+        let mut raw = RawAtomData::with_capacity(9);
+        for (k, x) in [0.0_f32, 2.0, 4.0].into_iter().enumerate() {
+            let seq = k as i32 + 1;
+            raw.add_atom(rec(seq * 2 - 1, "CB", "CYS", seq, [x, 0.0, 0.0], "C"));
+            raw.add_atom(rec(seq * 2, "SG", "CYS", seq, [x, 2.0, 0.0], "S"));
+        }
+        let mut p = ProcessedStructure::from_raw(raw).unwrap();
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        let names: Vec<&str> = p.residue_info.iter().map(|r| r.res_name.as_str()).collect();
+        assert_eq!(names, ["CYX", "CYX", "CYS"]);
+    }
+
+    #[test]
+    fn test_altloc_conformer_pairs_and_renames_both_residues() {
+        // Residue 1 has two SG conformers. altA (listed first) is unbonded, altB
+        // is 2.0 A from residue 2. The pair must be found through altB and both
+        // residues renamed; the first-listed conformer must not decide alone.
+        let mut raw = RawAtomData::with_capacity(5);
+        let mut alt_a = rec(2, "SG", "CYS", 1, [0.0, 8.0, 0.0], "S");
+        alt_a.alt_loc = 'A';
+        let mut alt_b = rec(3, "SG", "CYS", 1, [0.0, 2.0, 0.0], "S");
+        alt_b.alt_loc = 'B';
+        raw.add_atom(rec(1, "CB", "CYS", 1, [0.0, 0.0, 0.0], "C"));
+        raw.add_atom(alt_a);
+        raw.add_atom(alt_b);
+        raw.add_atom(rec(4, "CB", "CYS", 2, [2.0, 0.0, 0.0], "C"));
+        raw.add_atom(rec(5, "SG", "CYS", 2, [0.0, 4.0, 0.0], "S"));
+        let mut p = ProcessedStructure::from_raw(raw).unwrap();
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "CYX");
+        assert_eq!(p.residue_info[1].res_name, "CYX");
     }
 
     /// Regular pentagon ring of a HIS side chain (Angstrom). Ring bonds are 1.37 A,
@@ -670,11 +851,12 @@ mod tests {
     }
 
     #[test]
-    fn test_his_h_bond_scoring_ne2_donor_at_physical_distance_gives_hie() {
-        // O 2.9 A from NE2 along its predicted N-H: NE2 donates, so HIE.
-        let mut p = his_ring_with_acceptor(2.9, false);
-        determine_protonation_states(&mut p, 7.0).unwrap();
-        assert_eq!(p.residue_info[0].res_name, "HIE");
+    fn test_his_h_bond_scoring_ne2_donor_at_physical_distance_is_detected() {
+        // O 2.9 A from NE2 along its predicted N-H. The final name is HIE, which is
+        // also the default, so assert on the detection itself.
+        let p = his_ring_with_acceptor(2.9, false);
+        assert!(donates(&p, "NE2", HBOND_NH_LENGTH_A));
+        assert!(!donates(&p, "ND1", HBOND_NH_LENGTH_A));
     }
 
     #[test]
@@ -684,5 +866,122 @@ mod tests {
         let mut p = his_ring_with_acceptor(4.0, true);
         determine_protonation_states(&mut p, 7.0).unwrap();
         assert_eq!(p.residue_info[0].res_name, "HIE");
+    }
+
+    /// Ring radius (A) of a regular pentagon with 1.37 A bonds.
+    const RING_R_A: f32 = 1.166;
+
+    fn ring_pos(deg: f32) -> [f32; 3] {
+        let t = deg.to_radians();
+        [RING_R_A * t.cos(), RING_R_A * t.sin(), 0.0]
+    }
+
+    /// Unit vector at `deg` (radial from the ring centre) and its +90 deg turn.
+    fn radial(deg: f32) -> [f32; 3] {
+        let t = deg.to_radians();
+        [t.cos(), t.sin(), 0.0]
+    }
+
+    fn perpendicular(deg: f32) -> [f32; 3] {
+        let t = deg.to_radians();
+        [-t.sin(), t.cos(), 0.0]
+    }
+
+    fn offset(from: [f32; 3], dir: [f32; 3], d: f32) -> [f32; 3] {
+        [
+            from[0] + d * dir[0],
+            from[1] + d * dir[1],
+            from[2] + d * dir[2],
+        ]
+    }
+
+    /// HIS ring (CG 90, ND1 162, CE1 234, NE2 306, CD2 18 deg) plus waters at `waters`.
+    fn his_ring_with_waters(waters: &[[f32; 3]]) -> ProcessedStructure {
+        let ring = [
+            ("CG", 90.0, "C"),
+            ("ND1", 162.0, "N"),
+            ("CE1", 234.0, "C"),
+            ("NE2", 306.0, "N"),
+            ("CD2", 18.0, "C"),
+        ];
+        let mut raw = RawAtomData::with_capacity(5 + waters.len());
+        for (i, (name, deg, el)) in ring.iter().enumerate() {
+            raw.add_atom(rec(i as i32 + 1, name, "HIS", 1, ring_pos(*deg), el));
+        }
+        for (k, w) in waters.iter().enumerate() {
+            raw.add_atom(rec(10 + k as i32, "O", "HOH", 2 + k as i32, *w, "O"));
+        }
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    /// Whether `check_h_bond` finds an acceptor for the predicted N-H of ring nitrogen
+    /// `nitrogen` ("ND1" or "NE2"), with the hydrogen placed `length` A out.
+    fn donates(p: &ProcessedStructure, nitrogen: &str, length: f32) -> bool {
+        let all = p.extract_all_coords();
+        let cell_list = CellList::new(&all, HBOND_DONOR_ACCEPTOR_CUTOFF_A);
+        let index = |name: &str| {
+            p.raw_atoms
+                .atom_names
+                .iter()
+                .position(|a| a == name)
+                .unwrap()
+        };
+        let (a, b) = match nitrogen {
+            "ND1" => ("CG", "CE1"),
+            "NE2" => ("CE1", "CD2"),
+            other => panic!("not a histidine ring nitrogen: {other}"),
+        };
+        let n = index(nitrogen);
+        let h = predicted_hydrogen(&all[n], &all[index(a)], &all[index(b)], length);
+        check_h_bond(&all[n], &h, &cell_list, &all, p, &p.residue_info[0])
+    }
+
+    #[test]
+    fn test_his_ne2_detected_while_nd1_neighbour_is_off_axis() {
+        // Both nitrogens have a heavy neighbour within 3.5 A. ND1's neighbour lies 90
+        // deg off its predicted N-H, so the angle test rejects it. NE2's lies on axis.
+        let nd1_off_axis = offset(ring_pos(162.0), perpendicular(162.0), 2.9);
+        let ne2_on_axis = offset(ring_pos(306.0), radial(306.0), 2.9);
+        let p = his_ring_with_waters(&[nd1_off_axis, ne2_on_axis]);
+
+        assert!(
+            distance(&nd1_off_axis, &ring_pos(162.0)) <= HBOND_DONOR_ACCEPTOR_CUTOFF_A,
+            "the ND1 neighbour must be in range for this test to mean anything"
+        );
+        assert!(!donates(&p, "ND1", HBOND_NH_LENGTH_A));
+        assert!(donates(&p, "NE2", HBOND_NH_LENGTH_A));
+    }
+
+    #[test]
+    fn test_his_both_nitrogens_donate_and_default_stays_hie() {
+        let nd1_on_axis = offset(ring_pos(162.0), radial(162.0), 2.9);
+        let ne2_on_axis = offset(ring_pos(306.0), radial(306.0), 2.9);
+        let p = his_ring_with_waters(&[nd1_on_axis, ne2_on_axis]);
+        assert!(donates(&p, "ND1", HBOND_NH_LENGTH_A));
+        assert!(donates(&p, "NE2", HBOND_NH_LENGTH_A));
+        let mut p = p;
+        determine_protonation_states(&mut p, 7.0).unwrap();
+        assert_eq!(p.residue_info[0].res_name, "HIE");
+    }
+
+    #[test]
+    fn test_his_detection_does_not_depend_on_nh_length() {
+        // The angle is taken at the donor, so scaling the predicted N-H changes where the
+        // H sits but not the outcome. Check both an on-axis and an off-axis case.
+        let nd1_on_axis = offset(ring_pos(162.0), radial(162.0), 2.9);
+        let nd1_off_axis = offset(ring_pos(162.0), perpendicular(162.0), 2.9);
+        let on = his_ring_with_waters(&[nd1_on_axis]);
+        let off = his_ring_with_waters(&[nd1_off_axis]);
+        for length in [0.5_f32, HBOND_NH_LENGTH_A, 1.5] {
+            assert!(donates(&on, "ND1", length), "on-axis at length {length}");
+            assert!(!donates(&off, "ND1", length), "off-axis at length {length}");
+        }
+    }
+
+    #[test]
+    fn test_predicted_hydrogen_is_placed_one_angstrom_out() {
+        let all = his_ring_with_waters(&[]).extract_all_coords();
+        let h = predicted_hydrogen(&all[1], &all[0], &all[2], HBOND_NH_LENGTH_A);
+        assert!((distance(&h, &all[1]) - HBOND_NH_LENGTH_A).abs() < 1e-4);
     }
 }
