@@ -474,3 +474,120 @@ def test_truncate_full_partial_groups_are_unknown_not_a_crash(full_inputs):
   with pytest.warns(UserWarning, match="cmap_torsions"):
     cropped = truncate_protein(q, n // 2, strategy="center_crop")
   assert cropped.cmap_torsions is None
+
+
+# ---------------------------------------------------------------- crop: per-atom identity (review of 5208a46)
+
+
+def _centre_window(p: Protein) -> tuple[int, int]:
+  """Window of atoms [start, end) that ``truncate_protein(center_crop)`` keeps for half the atoms."""
+  n = int(p.coordinates.shape[0])
+  max_length = n // 2
+  start = (n - max_length) // 2
+  return start, start + max_length
+
+
+@pytest.mark.parametrize("field", ["bonds", "angles", "proper_dihedrals", "impropers"])
+def test_full_crop_topology_keeps_the_same_atoms_by_name_element_and_position(full_inputs, field):
+  p = full_inputs[0]
+  start, end = _centre_window(p)
+  cropped = truncate_protein(p, end - start, strategy="center_crop")
+  rows = np.asarray(getattr(p, field))
+  kept = [k for k, row in enumerate(rows) if all(start <= int(a) < end for a in row)]
+  new_rows = np.asarray(getattr(cropped, field))
+  assert len(kept) > 0
+  assert len(new_rows) == len(kept)
+  names_old, names_new = np.asarray(p.atom_names), np.asarray(cropped.atom_names)
+  for new_k, old_k in enumerate(kept):
+    for col in range(rows.shape[1]):
+      new_atom, old_atom = int(new_rows[new_k][col]), int(rows[old_k][col])
+      assert new_atom == old_atom - start
+      assert names_new[new_atom] == names_old[old_atom], f"{field} row {new_k} col {col}"
+      assert cropped.elements[new_atom] == p.elements[old_atom]
+      np.testing.assert_array_equal(
+        np.asarray(cropped.coordinates)[new_atom], np.asarray(p.coordinates)[old_atom]
+      )
+
+
+def test_full_crop_per_atom_and_residue_fields_have_the_cropped_length(full_inputs):
+  p = full_inputs[0]
+  start, end = _centre_window(p)
+  n_atoms = end - start
+  cropped = truncate_protein(p, n_atoms, strategy="center_crop")
+  assert cropped.coordinates.shape[0] == n_atoms
+  for name in (
+    "atom_mask",
+    "atom_names",
+    "elements",
+    "res_names",
+    "atom_chain_ids",
+    "atom_types",
+    "charges",
+    "sigmas",
+    "epsilons",
+    "radii",
+    "atom_res_index",
+  ):
+    value = getattr(cropped, name)
+    if value is not None:
+      assert len(value) == n_atoms, f"{name} has {len(value)} rows; the crop has {n_atoms} atoms"
+  kept_residues = len(cropped.aatype)
+  assert 0 < kept_residues < len(p.aatype)
+  for name in ("residue_index", "mask", "residue_names"):
+    value = getattr(cropped, name)
+    if value is not None:
+      assert len(value) == kept_residues, name
+  first = int(np.asarray(p.residue_index).tolist().index(int(cropped.residue_index[0])))
+  np.testing.assert_array_equal(
+    np.asarray(cropped.residue_index), np.asarray(p.residue_index)[first : first + kept_residues]
+  )
+  np.testing.assert_array_equal(
+    np.asarray(cropped.aatype), np.asarray(p.aatype)[first : first + kept_residues]
+  )
+
+
+def test_join_with_a_charge_less_input_is_unknown_not_a_crash(atom37_inputs):
+  # Without charges the atom index space of that input is unknown, so the bonds cannot be offset.
+  p = atom37_inputs[0].replace(charges=None)
+  with pytest.warns(UserWarning, match="charges"):
+    joined = concatenate_proteins_for_inter_mode([p, atom37_inputs[1]])
+  assert joined.bonds is None
+  assert joined.missing_bond_params is None
+
+
+def test_join_with_two_dimensional_charges_drops_the_index_fields(atom37_inputs):
+  # A (N_res, slots) charge array is not the flat parameter list, so it is no atom index space.
+  p = atom37_inputs[0].replace(charges=np.zeros((atom37_inputs[0].coordinates.shape[0], 37)))
+  q = atom37_inputs[1].replace(charges=np.zeros((atom37_inputs[1].coordinates.shape[0], 37)))
+  with pytest.warns(UserWarning, match="bonds"):
+    joined = concatenate_proteins_for_inter_mode([p, q])
+  assert joined.bonds is None
+  assert joined.unparameterized_atoms is None
+
+
+def test_gap_list_present_on_one_input_is_named_when_the_join_drops_it(full_inputs):
+  a = full_inputs[0].replace(missing_charge_atoms=(0,))
+  b = full_inputs[1].replace(missing_charge_atoms=None)
+  with pytest.warns(UserWarning, match="missing_charge_atoms"):
+    joined = concatenate_proteins_for_inter_mode([a, b])
+  assert joined.missing_charge_atoms is None
+
+
+def test_stack_with_a_field_on_some_rows_only_is_none_with_warning(atom37_inputs):
+  from proxide.ops.transforms import _stack_padded_proteins
+
+  base = atom37_inputs[1]
+  a = base.replace(coulomb14scale=0.8333)
+  b = base.replace(coulomb14scale=None)
+  with pytest.warns(UserWarning, match="coulomb14scale"):
+    batched = _stack_padded_proteins([a, b])
+  assert batched.coulomb14scale is None
+
+
+def test_atom37_crop_sets_flat_per_atom_arrays_to_none_with_warning(atom37_inputs):
+  p = atom37_inputs[0]
+  with pytest.warns(UserWarning, match="charges"):
+    cropped = truncate_protein(p, 40, strategy="center_crop")
+  assert cropped.charges is None
+  assert cropped.sigmas is None
+  assert cropped.bonds is None

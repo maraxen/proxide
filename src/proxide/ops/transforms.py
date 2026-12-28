@@ -204,7 +204,7 @@ def _atom_space_size(protein: Protein) -> int | None:
   if _is_per_atom_layout(protein):
     return int(protein.coordinates.shape[0])
   charges = getattr(protein, "charges", None)
-  if charges is None or np.ndim(charges) == 0:
+  if charges is None or np.ndim(charges) != 1:
     return None
   return int(np.shape(charges)[0])
 
@@ -311,12 +311,300 @@ def _drop_message(site: str, names: Sequence[str], reason: str) -> str:
   return f"{site}: {', '.join(sorted(set(names)))} {reason}; those fields are None in the result"
 
 
+def _leading_len(value: Any) -> int | None:
+  """Length of the leading axis of an array or list; None for anything else."""
+  if isinstance(value, (list, tuple)):
+    return len(value)
+  shape = getattr(value, "shape", None)
+  if shape is None or len(shape) == 0:
+    return None
+  return int(shape[0])
+
+
+def _slice_window(value: Any, start: int, end: int) -> Any:
+  """``value[start:end]`` along the leading axis. Lists stay lists."""
+  if isinstance(value, (list, tuple)):
+    return list(value)[start:end]
+  return value[start:end]
+
+
+def _take_rows(value: Any, rows: np.ndarray) -> Any:
+  """The leading-axis rows ``rows`` (integer positions) of ``value``. Lists stay lists."""
+  if isinstance(value, (list, tuple)):
+    return [value[int(i)] for i in rows]
+  return value[rows]
+
+
+# Fields of a Full (per-atom) structure. Each is placed by its leading-axis length: the atom count
+# takes the atom window, the residue count takes the kept residue rows (see _crop_length_checked).
+_FULL_CROPPED_FIELDS: tuple[str, ...] = (
+  "coordinates",
+  "atom_mask",
+  "full_coordinates",
+  "full_atom_mask",
+  "charges",
+  "sigmas",
+  "epsilons",
+  "radii",
+  "masses",
+  "gbsa_scales",
+  "scaled_radii",
+  "molecule_type",
+  "atom_types",
+  "atom_names",
+  "elements",
+  "res_names",
+  "atom_chain_ids",
+  "atom_res_index",
+  "aatype",
+  "residue_index",
+  "chain_index",
+  "mask",
+  "one_hot_sequence",
+  "dihedrals",
+  "mapping",
+  "physics_features",
+  "residue_names",
+  "b_factors",
+  "occupancies",
+  "vdw_features",
+  "electrostatic_features",
+)
+# Atom37/Atom14 per-residue fields: the leading axis is the residue count.
+_ATOM37_CROPPED_FIELDS: tuple[str, ...] = (
+  "coordinates",
+  "aatype",
+  "mask",
+  "one_hot_sequence",
+  "atom_mask",
+  "residue_index",
+  "chain_index",
+  "dihedrals",
+  "mapping",
+  "physics_features",
+  "b_factors",
+  "occupancies",
+  "residue_names",
+  "insertion_codes",
+  "vdw_features",
+  "electrostatic_features",
+)
+# Residue-indexed pairs, remapped to the kept residue rows (Full) or shifted to the window (Atom37).
+_RESIDUE_PAIR_FIELDS: tuple[str, ...] = (
+  "unk_residues",
+  "unplaced_residues",
+  "missing_template_atoms",
+)
+# Per-atom flat arrays of an Atom37/Atom14 structure. They index the parameterizer's flat atom list,
+# which the residue window does not map, so after a crop they would describe the whole structure.
+_ATOM37_FLAT_FIELDS: tuple[str, ...] = (
+  "charges",
+  "sigmas",
+  "epsilons",
+  "radii",
+  "masses",
+  "gbsa_scales",
+  "scaled_radii",
+  "molecule_type",
+  "atom_types",
+  "atom_names",
+  "elements",
+  "res_names",
+  "atom_chain_ids",
+  "atom_res_index",
+)
+
+
+def _crop_length_checked(
+  name: str,
+  value: Any,
+  n_atoms: int,
+  n_res: int,
+  start: int,
+  end: int,
+  kept: np.ndarray,
+  dropped: list[str],
+) -> Any:
+  """Crop one Full field by the length of its leading axis.
+
+  Length == atom count (and not the residue count) takes the atom window [start, end). Length ==
+  residue count (and not the atom count) takes the kept residue rows. Any other length, or a length
+  equal to both counts, cannot be placed: the field becomes None and its name goes into ``dropped``.
+  Guessing a placement would be a silent wrong answer.
+  """
+  if value is None:
+    return None
+  n = _leading_len(value)
+  if n is not None and n == n_atoms and n != n_res:
+    return _slice_window(value, start, end)
+  if n is not None and n == n_res and n != n_atoms:
+    return _take_rows(value, kept)
+  dropped.append(name)
+  return None
+
+
+def _atom_residue_rows(protein: Protein) -> np.ndarray:
+  """Residue row of each atom of a Full structure, or -1 for an atom with no residue row.
+
+  Atoms are grouped into runs of equal (residue number, insertion code, chain). A run matches the
+  next residue row when that row has the same residue number and chain; the insertion code is not
+  stored per residue in this layout, so it only splits runs. Other runs (waters, ligands) have no
+  row. Raises when the structure has no atom_res_index, or when not every residue row is matched,
+  because a residue could then not be cropped without a guess.
+  """
+  if protein.atom_res_index is None:
+    msg = (
+      "truncate_protein: a Full structure without atom_res_index cannot be cropped; its residue "
+      "rows cannot be matched to the kept atoms"
+    )
+    raise ValueError(msg)
+  n_atoms = int(protein.coordinates.shape[0])
+  n_res = int(np.shape(protein.aatype)[0])
+  atom_res_no = np.asarray(protein.atom_res_index).tolist()
+  atom_icode = (
+    [str(c) for c in protein.insertion_codes]
+    if protein.insertion_codes is not None
+    else [""] * n_atoms
+  )
+  atom_chain = (
+    [str(c) for c in protein.atom_chain_ids]
+    if protein.atom_chain_ids is not None
+    else [""] * n_atoms
+  )
+  res_no = np.asarray(protein.residue_index).tolist()
+  res_chain = (
+    [str(protein.chain_ids[int(c)]) for c in np.asarray(protein.chain_index).tolist()]
+    if protein.chain_ids is not None
+    else [""] * n_res
+  )
+  rows = np.full(n_atoms, -1, dtype=np.int64)
+  r = 0
+  a = 0
+  while a < n_atoms:
+    key = (atom_res_no[a], atom_icode[a], atom_chain[a])
+    b = a + 1
+    while b < n_atoms and (atom_res_no[b], atom_icode[b], atom_chain[b]) == key:
+      b += 1
+    if r < n_res and (res_no[r], res_chain[r]) == (key[0], key[2]):
+      rows[a:b] = r
+      r += 1
+    a = b
+  if r != n_res:
+    msg = (
+      f"truncate_protein: matched {r} of {n_res} residue rows to the atoms of this Full "
+      "structure; it cannot be cropped without guessing the residue of each atom"
+    )
+    raise ValueError(msg)
+  return rows
+
+
+def _crop_full(protein: Protein, start: int, end: int) -> Protein:
+  """Crop a Full (per-atom) structure to the atoms [start, end) and the residues they belong to."""
+  rows = _atom_residue_rows(protein)
+  n_atoms = int(protein.coordinates.shape[0])
+  n_res = int(np.shape(protein.aatype)[0])
+  window_rows = rows[start:end]
+  kept = np.unique(window_rows[window_rows >= 0])
+  new_row = np.full(n_res, -1, dtype=np.int64)
+  new_row[kept] = np.arange(len(kept))
+
+  dropped: list[str] = []
+  out: dict[str, Any] = {}
+  for name in _FULL_CROPPED_FIELDS:
+    out[name] = _crop_length_checked(
+      name, getattr(protein, name), n_atoms, n_res, start, end, kept, dropped
+    )
+  for name in _RESIDUE_PAIR_FIELDS:
+    pairs = getattr(protein, name)
+    out[name] = (
+      None
+      if pairs is None
+      else tuple(
+        (int(new_row[idx]), pair_name)
+        for idx, pair_name in pairs
+        if 0 <= idx < n_res and new_row[idx] >= 0
+      )
+    )
+  # Per-atom icodes and hetero flags are not carried through a Full crop: None, with the same
+  # warning the join gives for them.
+  icode_names = _full_icode_fields_to_drop(protein)
+  if icode_names:
+    _warn_dropped_icode_fields(icode_names, "truncate_protein")
+  out["insertion_codes"] = None
+  out["hetero"] = None
+
+  index_fields, index_dropped = _crop_index_fields(protein, start, end)
+  _warn_cropped(dropped + index_dropped)
+  return protein.replace(**out, **index_fields)
+
+
+def _crop_residues(protein: Protein, start: int, end: int) -> Protein:
+  """Crop an Atom37/Atom14 structure to the residues [start, end)."""
+  n_res = int(protein.coordinates.shape[0])
+  slots = int(protein.coordinates.shape[1]) if protein.coordinates.ndim >= 2 else 1
+  dropped: list[str] = []
+  out: dict[str, Any] = {}
+  for name in _ATOM37_CROPPED_FIELDS:
+    value = getattr(protein, name)
+    if value is None:
+      out[name] = None
+    elif _leading_len(value) == n_res:
+      out[name] = _slice_window(value, start, end)
+    else:
+      out[name] = None
+      dropped.append(name)
+  for name in ("full_coordinates", "full_atom_mask"):
+    value = getattr(protein, name)
+    if value is None:
+      out[name] = None
+    elif _leading_len(value) == n_res * slots:
+      out[name] = _slice_window(value, start * slots, end * slots)
+    else:
+      out[name] = None
+      dropped.append(name)
+  for name in _ATOM37_FLAT_FIELDS:
+    if getattr(protein, name) is not None:
+      out[name] = None
+      dropped.append(name)
+  for name in _RESIDUE_PAIR_FIELDS:
+    pairs = getattr(protein, name)
+    out[name] = (
+      None
+      if pairs is None
+      else tuple((idx - start, pair_name) for idx, pair_name in pairs if start <= idx < end)
+    )
+  if protein.hetero is not None:
+    dropped.append("hetero")
+  out["hetero"] = None
+
+  index_fields, index_dropped = _crop_index_fields(protein, start, end)
+  _warn_cropped(dropped + index_dropped)
+  return protein.replace(**out, **index_fields)
+
+
+def _warn_cropped(names: Sequence[str]) -> None:
+  """One warning naming every field a crop could not carry, in place of a silent None."""
+  if names:
+    msg = _drop_message(
+      "truncate_protein",
+      names,
+      "cannot follow this crop (no atom map for this layout, a flat per-atom array, a length "
+      "matching neither the atom nor the residue count, or an unverified index meaning)",
+    )
+    warnings.warn(msg, UserWarning, stacklevel=3)
+
+
 def truncate_protein(
   protein: Protein,
   max_length: int | None,
   strategy: str = "none",
 ) -> Protein:
   """Truncate a protein to a maximum length.
+
+  A Full (per-atom) structure is cropped to a window of atoms, keeping the residues that have an
+  atom in it. Atom37/Atom14 is cropped to a window of residues. Every per-atom and per-residue
+  array or list is cropped with the window, and index fields follow the kept rows. A field that
+  cannot follow the crop is None, with a warning. A Full structure without atom_res_index raises.
 
   Args:
     protein: The protein to truncate.
@@ -348,80 +636,19 @@ def truncate_protein(
     raise ValueError(msg)
 
   end = start + max_length
-
-  # Per-residue icodes crop like residue_names. Per-atom (Full) icodes and hetero cannot follow
-  # a residue crop, so they drop to None with a warning.
-  insertion_codes = None
   if _is_per_atom_layout(protein):
-    _warn_dropped_icode_fields(_full_icode_fields_to_drop(protein), "truncate_protein")
-  elif protein.insertion_codes is not None:
-    insertion_codes = list(protein.insertion_codes)[start:end]
-
-  def slice_array(arr: Any | None) -> Any | None:
-    if arr is None:
-      return None
-    # Assuming the first dimension is always the residue dimension for arrays that need slicing
-    if hasattr(arr, "shape") and arr.shape[0] == length:
-      return arr[start:end]
-    return arr
-
-  index_fields = _crop_index_fields(protein, start, end)
-
-  return protein.replace(
-    coordinates=slice_array(protein.coordinates),
-    aatype=slice_array(protein.aatype),
-    mask=slice_array(protein.mask),
-    one_hot_sequence=slice_array(protein.one_hot_sequence),
-    atom_mask=slice_array(protein.atom_mask),
-    residue_index=slice_array(protein.residue_index),
-    chain_index=slice_array(protein.chain_index),
-    full_coordinates=slice_array(protein.full_coordinates),
-    dihedrals=slice_array(protein.dihedrals),
-    mapping=slice_array(protein.mapping),
-    charges=slice_array(protein.charges),
-    radii=slice_array(protein.radii),
-    sigmas=slice_array(protein.sigmas),
-    epsilons=slice_array(protein.epsilons),
-    physics_features=slice_array(protein.physics_features),
-    # AtomicSystem fields (previously MD fields). Index-valued fields are cropped by
-    # _crop_index_fields, not by slice_array: slice_array would crop a field whose row count
-    # happens to equal the crop length, which is not a residue or atom count.
-    b_factors=slice_array(protein.b_factors),
-    occupancies=slice_array(protein.occupancies),
-    residue_names=None if protein.residue_names is None else list(protein.residue_names)[start:end],
-    insertion_codes=insertion_codes,
-    hetero=None,
-    unk_residues=None
-    if protein.unk_residues is None
-    else tuple((idx - start, name) for idx, name in protein.unk_residues if start <= idx < end),
-    unplaced_residues=None
-    if protein.unplaced_residues is None
-    else tuple(
-      (idx - start, name) for idx, name in protein.unplaced_residues if start <= idx < end
-    ),
-    # On a per-atom (Full) structure the crop above works in atom units, so residue-indexed
-    # pairs cannot be remapped here: the list becomes unknown rather than wrong.
-    missing_template_atoms=None
-    if protein.missing_template_atoms is None or _is_per_atom_layout(protein)
-    else tuple(
-      (idx - start, name) for idx, name in protein.missing_template_atoms if start <= idx < end
-    ),
-    missing_charge_atoms=_crop_atom_gap_list(protein, protein.missing_charge_atoms, start, end),
-    missing_nonbonded_atoms=_crop_atom_gap_list(
-      protein, protein.missing_nonbonded_atoms, start, end
-    ),
-    **index_fields,
-  )
+    return _crop_full(protein, start, end)
+  return _crop_residues(protein, start, end)
 
 
-def _crop_index_fields(protein: Protein, start: int, end: int) -> dict[str, Any]:
-  """Index-valued fields of ``protein`` after a crop to ``[start, end)``.
+def _crop_index_fields(protein: Protein, start: int, end: int) -> tuple[dict[str, Any], list[str]]:
+  """Index-valued fields of ``protein`` after a crop, and the names that could not be kept.
 
   A per-atom (Full) crop keeps an atom-index row when every atom in it is inside the window, and
-  the atom indices move by ``start``. A list of row indices keeps the rows that survive. Any other
-  layout has no map from its residues to its atoms, so every atom index becomes unknown (None),
-  and so do the fields whose meaning no producer verifies. The per-residue neighbour lists are
-  unknown after any crop: a neighbour outside the window cannot be represented.
+  the atom indices move by ``start``. A row list keeps the rows that survive. Any other layout has
+  no map from its residues to its atoms, so every atom index becomes unknown (None), and so do the
+  fields whose meaning no producer verifies. Neighbour lists are unknown after any crop: a
+  neighbour outside the window cannot be represented.
   """
   per_atom = _is_per_atom_layout(protein)
   out: dict[str, Any] = {}
@@ -433,7 +660,7 @@ def _crop_index_fields(protein: Protein, start: int, end: int) -> dict[str, Any]
         dropped.append(name)
       out[name] = None
 
-  # Rows of each atom group that survive, for the row lists that index them.
+  # The atom rows of each topology group that survive, for the row lists that index them.
   kept_rows: dict[str, np.ndarray | None] = {}
   for topo_field, param_field in ATOM_INDEX_GROUPS:
     if not per_atom or _group_state([protein], (topo_field, param_field)) != "known":
@@ -453,6 +680,15 @@ def _crop_index_fields(protein: Protein, start: int, end: int) -> dict[str, Any]
   else:
     drop(("unparameterized_atoms",))
 
+  for name in GAP_ATOM_LISTS:
+    gap = getattr(protein, name)
+    if gap is None:
+      out[name] = None
+    elif per_atom:
+      out[name] = _crop_atom_gap_list(protein, gap, start, end)
+    else:
+      drop((name,))
+
   cmap_fields = ("cmap_torsions", "cmap_indices", "cmap_energy_grids")
   if per_atom and _group_state([protein], cmap_fields) == "known":
     mask = _window_rows(protein.cmap_torsions, start, end)
@@ -461,21 +697,17 @@ def _crop_index_fields(protein: Protein, start: int, end: int) -> dict[str, Any]
   else:
     drop(cmap_fields)
 
-  for name in ("neighbor_indices", "rbf_features"):
-    drop((name,))
+  drop(("neighbor_indices", "rbf_features"))
 
+  n_atoms = int(protein.coordinates.shape[0]) if per_atom else None
   for name in PAIRWISE_ATOM_FIELDS:
     value = getattr(protein, name)
-    n_atoms = _atom_space_size(protein)
-    if value is not None and per_atom and np.shape(value) == (n_atoms, n_atoms):
+    if value is not None and n_atoms is not None and np.shape(value) == (n_atoms, n_atoms):
       out[name] = np.asarray(value)[start:end, start:end]
     else:
       drop((name,))
 
   drop(UNVERIFIED_INDEX_FIELDS)
-
-  if per_atom and protein.atom_res_index is not None:
-    out["atom_res_index"] = np.asarray(protein.atom_res_index)[start:end]
 
   # A row list survives when its topology survives, and its row numbers move with the kept rows.
   for list_field, topo_field in (
@@ -490,18 +722,7 @@ def _crop_index_fields(protein: Protein, start: int, end: int) -> dict[str, Any]
     new_row = np.full(len(mask), -1, dtype=np.int64)
     new_row[mask] = np.arange(int(mask.sum()))
     out[list_field] = tuple(int(new_row[i]) for i in gap if new_row[i] >= 0)
-
-  if dropped:
-    warnings.warn(
-      _drop_message(
-        "truncate_protein",
-        dropped,
-        "cannot follow this crop (no atom map for this layout, or unverified index meaning)",
-      ),
-      UserWarning,
-      stacklevel=3,
-    )
-  return out
+  return out, dropped
 
 
 def _join_index_fields(proteins: list[Protein]) -> tuple[list[Protein], list[str]]:
@@ -609,6 +830,29 @@ def _join_index_fields(proteins: list[Protein]) -> tuple[list[Protein], list[str
 
   shifted = [p.replace(**update) for p, update in zip(proteins, updates, strict=True)]
   return shifted, dropped
+
+
+_JOIN_LOST_CANDIDATES: tuple[str, ...] = (
+  *GAP_ATOM_LISTS,
+  *GAP_BOND_ANGLE_LISTS,
+  *_RESIDUE_PAIR_FIELDS,
+)
+
+
+def _warn_lost_joined_fields(proteins: Sequence[Protein], joined: Protein) -> None:
+  """Warn, naming each field that some input had and the join had to set to None."""
+  lost = [
+    name
+    for name in _JOIN_LOST_CANDIDATES
+    if any(getattr(p, name) is not None for p in proteins) and getattr(joined, name) is None
+  ]
+  if lost:
+    msg = _drop_message(
+      "concatenate_proteins_for_inter_mode",
+      lost,
+      "cannot be joined (an input lacks it, or an input has no atom index space)",
+    )
+    warnings.warn(msg, UserWarning, stacklevel=3)
 
 
 def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
@@ -812,6 +1056,24 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       meta[field.name] = vals[0]
     else:
       meta[field.name] = None
+  # A field that only some inputs carry cannot be concatenated (tree_map sees a None leaf beside an
+  # array). It is None in the result, with a warning.
+  mixed_join = [
+    f.name
+    for f in dataclasses.fields(Protein)
+    if any(getattr(p, f.name) is None for p in shifted)
+    and any(getattr(p, f.name) is not None for p in shifted)
+  ]
+  if mixed_join:
+    warnings.warn(
+      _drop_message(
+        "concatenate_proteins_for_inter_mode",
+        mixed_join,
+        "is missing on some inputs and cannot be concatenated",
+      ),
+      UserWarning,
+      stacklevel=2,
+    )
   # hetero is per-atom and has no concatenation rule here: it is None in the result.
   stripped = [
     p.replace(
@@ -820,6 +1082,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
         | set(string_fields)
         | set(meta)
         | {"hetero", "unk_residues", "unplaced_residues", "missing_template_atoms"}
+        | set(mixed_join)
         | set(GAP_ATOM_LISTS)
         | set(GAP_BOND_ANGLE_LISTS),
       )
@@ -843,9 +1106,9 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       offset += len(p.aatype)
     return tuple(out)
 
-  bond_rows_known = _group_state(proteins, ATOM_INDEX_GROUPS[0]) == "known"
-  angle_rows_known = _group_state(proteins, ATOM_INDEX_GROUPS[1]) == "known"
-  return batched.replace(
+  bond_rows_known = _group_state(shifted, ATOM_INDEX_GROUPS[0]) == "known"
+  angle_rows_known = _group_state(shifted, ATOM_INDEX_GROUPS[1]) == "known"
+  joined = batched.replace(
     residue_names=all_names,
     insertion_codes=all_codes,
     chain_ids=all_chain_ids,
@@ -861,6 +1124,8 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     ),
     **meta,
   )
+  _warn_lost_joined_fields(proteins, joined)
+  return joined
 
 
 def _validate_and_flatten_elements(
@@ -1264,6 +1529,29 @@ def _stack_padded_proteins(
     )
     proteins_without_chain_ids = [
       p.replace(**{name: None for name in dropped}) for p in proteins_without_chain_ids
+    ]
+  mixed_fields = [
+    f.name
+    for f in dataclasses.fields(Protein)
+    if f.name not in dropped
+    and any(getattr(p, f.name) is not None for p in proteins_without_chain_ids)
+    and not all(getattr(p, f.name) is not None for p in proteins_without_chain_ids)
+  ]
+  if mixed_fields:
+    warnings.warn(
+      "_stack_padded_proteins: "
+      + "; ".join(
+        f"{name} is missing on "
+        f"{sum(getattr(p, name) is None for p in proteins_without_chain_ids)} of "
+        f"{len(padded_proteins)} proteins"
+        for name in mixed_fields
+      )
+      + "; those fields are None in the batch",
+      UserWarning,
+      stacklevel=2,
+    )
+    proteins_without_chain_ids = [
+      p.replace(**{name: None for name in mixed_fields}) for p in proteins_without_chain_ids
     ]
   batched = jax.tree_util.tree_map(stack_fn, *proteins_without_chain_ids)
   # A genuine shape mismatch (every row carries the field, the stack cannot form) is an error.
