@@ -7,6 +7,7 @@
 //! force field lists exactly those elements in `unread_elements`.
 
 use std::collections::BTreeMap;
+
 use std::path::{Path, PathBuf};
 
 use proxide_core::forcefield::{
@@ -14,14 +15,15 @@ use proxide_core::forcefield::{
 };
 
 /// Files that are refused by default, and every problem that refuses each one.
-/// `Empty` is a file with no parameters and no problem.
+/// `Empty` is a file with no parameters and no problem. A problem that occurs more than once is
+/// listed once with its count ("x2").
 const EXPECTED: &[(&str, &[&str])] = &[
     ("amber/lipid21_merged.xml", &["Script Script"]),
     (
         "amber/GLYCAM_06j-1.xml",
         &["Script InitializationScript", "Script Script"],
     ),
-    ("water/opc_standard.xml", &["Include", "Include"]),
+    ("water/opc_standard.xml", &["Include x2"]),
     (
         "charmm/charmm36_nowaters.xml",
         &[
@@ -48,7 +50,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
         "charmm/waters_ions_default.xml",
         &["LennardJones", "NotImplemented AmoebaUreyBradleyForce"],
     ),
-    ("charmm/charmm36.xml", &["Include", "Include"]),
+    ("charmm/charmm36.xml", &["Include x2"]),
     ("charmm/charmm36_cgenff.xml", &["Unread Patches"]),
     (
         "openmm_bundled/amoeba2018_gk.xml",
@@ -98,7 +100,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
             "Unread Patches",
         ],
     ),
-    ("openmm_bundled/pdbNames.xml", &["MissingAttribute type"]),
+    ("openmm_bundled/pdbNames.xml", &["Malformed Atom type x202"]),
     (
         "openmm_bundled/amber99Test.xml",
         &["MissingScale coulomb14scale", "MissingScale lj14scale"],
@@ -130,10 +132,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
             "Unread Patches",
         ],
     ),
-    (
-        "openmm_bundled/amber19-all.xml",
-        &["Include", "Include", "Include", "Include"],
-    ),
+    ("openmm_bundled/amber19-all.xml", &["Include x4"]),
     (
         "openmm_bundled/charmm36_2024/tip5p.xml",
         &[
@@ -198,18 +197,14 @@ const EXPECTED: &[(&str, &[&str])] = &[
             "Script InitializationScript",
         ],
     ),
-    (
-        "openmm_bundled/amber14-all.xml",
-        &["Include", "Include", "Include", "Include"],
-    ),
+    ("openmm_bundled/amber14-all.xml", &["Include x4"]),
     ("openmm_bundled/amber19/lipid21.xml", &["Script Script"]),
     (
         "openmm_bundled/charmm_polar_2023.xml",
         &[
             "LennardJones",
             "NotImplemented AmoebaUreyBradleyForce",
-            "Script Script",
-            "Script Script",
+            "Script Script x2",
             "Unread DrudeForce",
             "Unread Patches",
         ],
@@ -361,6 +356,12 @@ fn describe(problem: &Problem) -> String {
         Problem::UnreadElement { element } => format!("Unread {element}"),
         Problem::Script { element, .. } => format!("Script {element}"),
         Problem::MissingScale { attribute } => format!("MissingScale {attribute}"),
+        Problem::ConflictingScales { .. } => "ConflictingScales".to_string(),
+        Problem::Malformed {
+            element, attribute, ..
+        } => format!("Malformed {element} {attribute}")
+            .trim_end()
+            .to_string(),
     }
 }
 
@@ -375,12 +376,16 @@ fn lifted(problem: &Problem) -> bool {
 fn refusal(err: &ParseError) -> Vec<String> {
     match err {
         ParseError::UnsupportedContent { problems, .. } => {
-            let mut out: Vec<String> = problems.iter().map(describe).collect();
-            out.sort();
-            out
+            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+            for problem in problems {
+                *counts.entry(describe(problem)).or_default() += 1;
+            }
+            counts
+                .into_iter()
+                .map(|(d, n)| if n > 1 { format!("{d} x{n}") } else { d })
+                .collect()
         }
         ParseError::EmptyForceField(_) => vec!["Empty".to_string()],
-        ParseError::MissingAttribute(attribute) => vec![format!("MissingAttribute {attribute}")],
         other => panic!("unexpected error kind: {other}"),
     }
 }
@@ -423,10 +428,7 @@ fn every_shipped_xml_loads_or_is_refused_as_tabled() {
                 );
             }
             Err(err) => {
-                if matches!(
-                    err,
-                    ParseError::UnsupportedContent { .. } | ParseError::AttributeProblem { .. }
-                ) {
+                if matches!(err, ParseError::UnsupportedContent { .. }) {
                     let message = err.to_string();
                     assert!(message.contains(path_str), "{rel}: {message}");
                 }
@@ -467,7 +469,7 @@ fn allowing_unread_elements_lifts_only_the_lifted_refusals() {
                     "{rel}: refused with the option on, but only lifted problems: {problems:?}"
                 );
             }
-            Err(ParseError::EmptyForceField(_) | ParseError::MissingAttribute(_)) => {}
+            Err(ParseError::EmptyForceField(_)) => {}
             Err(other) => panic!("{rel}: unexpected error {other}"),
         }
     }
