@@ -85,6 +85,7 @@ INDEX_FIELD_CLASS: dict[str, str] = {
   "gbsa_scales": "per_atom_param",
   "scaled_radii": "per_atom_param",
   "atom_res_index": "per_atom_residue_number",
+  "atom_residue_rows": "per_atom_residue_row",
   "bonds": "atom_index",
   "bond_params": "row:bonds",
   "angles": "atom_index",
@@ -243,11 +244,13 @@ def test_full_topology_rows_name_the_same_atoms_after_join(full_inputs, field):
 
 @pytest.mark.parametrize("field", [f for f, _ in ATOM_GROUP_FIELDS])
 def test_a_none_topology_field_in_one_input_makes_the_join_unknown(full_inputs, field):
-  """None is unknown: a join with one unknown input is unknown, and it warns, not crashes."""
-  if all(getattr(p, field) is not None for p in full_inputs):
-    pytest.skip(f"every input has {field}; the mixed case is covered by test_mixed_none_topology")
+  """None is unknown: a join with one unknown input is unknown, and it warns, not crashes.
+
+  The first input has the field set to None explicitly, so the case applies to every field.
+  """
+  inputs = [full_inputs[0].replace(**{field: None}), *full_inputs[1:]]
   with pytest.warns(UserWarning, match=field):
-    joined = concatenate_proteins_for_inter_mode(full_inputs)
+    joined = concatenate_proteins_for_inter_mode(inputs)
   assert getattr(joined, field) is None
 
 
@@ -591,3 +594,217 @@ def test_atom37_crop_sets_flat_per_atom_arrays_to_none_with_warning(atom37_input
   assert cropped.charges is None
   assert cropped.sigmas is None
   assert cropped.bonds is None
+
+
+# ---------------------------------------------------------------- per-atom residue rows (round 2)
+
+_ONE_LETTER = {
+  "ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN": "Q", "GLU": "E", "GLY": "G",
+  "HIS": "H", "ILE": "I", "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P", "SER": "S",
+  "THR": "T", "TRP": "W", "TYR": "Y", "VAL": "V",
+  # Protonation and disulfide variants, and selenomethionine, type as their parent residue.
+  "HIE": "H", "HID": "H", "HIP": "H", "CYX": "C", "MSE": "M",
+}
+# aatype index order of the residue table (checked against 1CRN: its first residue THR is 16).
+_AATYPE_ORDER = "ARNDCQEGHILKMFPSTWYV"
+
+
+def _write_pdb(path: Path, residues) -> Path:
+  """A synthetic PDB. ``residues``: (chain, resseq, icode, resname, [(atom_name, x, y, z), ...])."""
+  lines, serial = [], 1
+  for chain, resseq, icode, resname, atoms in residues:
+    for name, x, y, z in atoms:
+      element = name.strip()[0]
+      lines.append(
+        f"ATOM  {serial:5d} {name:<4s} {resname:>3s} {chain}{resseq:4d}{icode}   "
+        f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00          {element:>2s}"
+      )
+      serial += 1
+  lines.append("END")
+  path.write_text("\n".join(lines) + "\n")
+  return path
+
+
+def _residues(spec):
+  """Two backbone-like atoms per residue, offset so that every residue has its own coordinates."""
+  out = []
+  for k, (chain, resseq, icode, resname) in enumerate(spec):
+    base = 3.8 * k
+    out.append((chain, resseq, icode, resname, [("N", base, 0.0, 0.0), ("CA", base, 1.5, 0.0)]))
+  return out
+
+
+def _parse(path: Path, chain: str | None = None) -> Protein:
+  kwargs = {"chain_id": chain} if chain is not None else {}
+  return next(
+    iter(
+      load_rust(
+        path,
+        coord_format=CoordFormat.Full,
+        add_hydrogens=False,
+        populate_physics=False,
+        return_type="Protein",
+        **kwargs,
+      )
+    )
+  )
+
+
+def _assert_rows_name_their_residues(p: Protein) -> None:
+  """Every atom with a residue row is in the residue of that row; every other atom is in no row.
+
+  The row's residue type and number must be the atom's own. Waters and ligands (no standard
+  residue name) must have row -1.
+  """
+  rows = np.asarray(p.atom_residue_rows)
+  assert rows.shape == (p.coordinates.shape[0],)
+  aatype = np.asarray(p.aatype)
+  residue_index = np.asarray(p.residue_index)
+  atom_res_index = np.asarray(p.atom_res_index)
+  for a, r in enumerate(rows.tolist()):
+    name = str(p.res_names[a])
+    if name not in _ONE_LETTER:
+      # Not a residue of the table: a water or a ligand. It must be in no row.
+      assert r == -1, f"atom {a} of {name} (not a residue row) has row {r}"
+      continue
+    assert r >= 0, f"atom {a} of {name} {atom_res_index[a]} has no residue row"
+    assert aatype[r] == _AATYPE_ORDER.index(_ONE_LETTER[name]), f"atom {a}: type of row {r}"
+    assert residue_index[r] == atom_res_index[a], f"atom {a}: number of row {r}"
+
+
+_ORDERED_SPEC = [
+  ("A", 1, "", "ALA"), ("A", 2, "", "GLY"), ("A", 3, "", "SER"), ("A", 4, "", "THR"),
+]
+
+
+def test_ca_only_full_crop_keeps_coordinates_and_residues(tmp_path):
+  full = _load("1CRN.cif", CoordFormat.Full)
+  lines = []
+  for i in range(full.coordinates.shape[0]):
+    if str(full.atom_names[i]).strip() != "CA":
+      continue
+    x, y, z = np.asarray(full.coordinates)[i]
+    lines.append(
+      f"ATOM  {len(lines) + 1:5d}  CA  {full.res_names[i]:>3s} A{int(full.atom_res_index[i]):4d}    "
+      f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00 20.00           C"
+    )
+  path = tmp_path / "ca_only.pdb"
+  path.write_text("\n".join([*lines, "END"]) + "\n")
+  p = _parse(path)
+  n = p.coordinates.shape[0]
+  assert n == len(p.aatype) == 46
+  cropped = truncate_protein(p, n // 2, strategy="center_crop")
+  start = (n - n // 2) // 2
+  assert cropped.coordinates is not None and cropped.aatype is not None
+  np.testing.assert_array_equal(
+    np.asarray(cropped.coordinates), np.asarray(p.coordinates)[start : start + n // 2]
+  )
+  assert len(cropped.aatype) == n // 2
+  _assert_rows_name_their_residues(cropped)
+
+
+def test_residue_6B_before_6A_is_matched_by_its_own_atoms(tmp_path):
+  spec = [("A", 5, "", "ALA"), ("A", 6, "B", "SER"), ("A", 6, "A", "ILE"), ("A", 7, "", "GLY")]
+  p = _parse(_write_pdb(tmp_path / "icode_order.pdb", _residues(spec)))
+  _assert_rows_name_their_residues(p)
+  rows = np.asarray(p.atom_residue_rows)
+  six_b = [a for a in range(len(p.res_names)) if str(p.res_names[a]) == "SER"]
+  six_a = [a for a in range(len(p.res_names)) if str(p.res_names[a]) == "ILE"]
+  assert {rows[a] for a in six_b} != {rows[a] for a in six_a}
+  cropped = truncate_protein(p, 6, strategy="center_crop")
+  _assert_rows_name_their_residues(cropped)
+
+
+def test_chain_B_before_chain_A_is_not_refused(tmp_path):
+  spec = [("B", 1, "", "ALA"), ("B", 2, "", "GLY"), ("A", 1, "", "SER"), ("A", 2, "", "THR")]
+  p = _parse(_write_pdb(tmp_path / "chain_order.pdb", _residues(spec)))
+  _assert_rows_name_their_residues(p)
+  cropped = truncate_protein(p, 4, strategy="center_crop")
+  _assert_rows_name_their_residues(cropped)
+
+
+def test_numbering_51_to_53_then_1_to_3_in_one_chain_is_not_refused(tmp_path):
+  spec = [("A", 51, "", "ALA"), ("A", 52, "", "GLY"), ("A", 53, "", "SER"),
+          ("A", 1, "", "THR"), ("A", 2, "", "ILE"), ("A", 3, "", "VAL")]
+  p = _parse(_write_pdb(tmp_path / "numbering.pdb", _residues(spec)))
+  _assert_rows_name_their_residues(p)
+  cropped = truncate_protein(p, 6, strategy="center_crop")
+  _assert_rows_name_their_residues(cropped)
+
+
+def test_two_crops_in_a_row_with_insertion_codes(tmp_path):
+  spec = [
+    ("A", 1, "", "ALA"), ("A", 2, "", "GLY"), ("A", 3, "", "SER"), ("A", 4, "", "THR"),
+    ("A", 5, "", "ILE"), ("A", 5, "A", "VAL"), ("A", 5, "B", "LEU"), ("A", 6, "", "LYS"),
+    ("A", 7, "", "PHE"), ("A", 8, "", "TYR"),
+  ]
+  p = _parse(_write_pdb(tmp_path / "icodes.pdb", _residues(spec)))
+  first = truncate_protein(p, 12, strategy="center_crop")
+  _assert_rows_name_their_residues(first)
+  second = truncate_protein(first, 6, strategy="center_crop")
+  _assert_rows_name_their_residues(second)
+  assert second.coordinates.shape[0] == 6
+
+
+def test_waters_and_protein_rows_on_1ubq_and_chain_filter_then_crop(tmp_path):
+  full = _load("1UBQ.cif", CoordFormat.Full)
+  rows = np.asarray(full.atom_residue_rows)
+  water = np.array([str(n) == "HOH" for n in full.res_names])
+  assert water.any()
+  assert (rows[water] == -1).all()
+  assert (rows[~water] >= 0).all()
+  _assert_rows_name_their_residues(full)
+  cropped = truncate_protein(full, 300, strategy="center_crop")
+  _assert_rows_name_their_residues(cropped)
+
+  spec = [("A", 1, "", "ALA"), ("A", 2, "", "GLY"), ("B", 1, "", "SER"), ("B", 2, "", "THR")]
+  residues = _residues(spec)
+  water_atoms = [("O", 50.0, 0.0, 0.0)]
+  residues.append(("A", 900, "", "HOH", water_atoms))
+  two_chain = _write_pdb(tmp_path / "two_chain.pdb", residues)
+  chain_b = _parse(two_chain, chain="B")
+  _assert_rows_name_their_residues(chain_b)
+  cropped_b = truncate_protein(chain_b, 2, strategy="center_crop")
+  _assert_rows_name_their_residues(cropped_b)
+
+
+def test_full_without_atom_residue_rows_raises_and_says_to_parse_again():
+  full = _load("1CRN.cif", CoordFormat.Full)
+  with pytest.raises(ValueError, match="parse the file again"):
+    truncate_protein(full.replace(atom_residue_rows=None), 20, strategy="center_crop")
+
+
+def test_atom37_crop_keeps_electrostatic_environment_like_main(atom37_inputs):
+  # Numbers from main's transforms.py on the same input: crop to 23 residues, then
+  # pad_and_collate_proteins(use_electrostatics=True). The electrostatic outputs and the
+  # charges, sigmas, epsilons and full_coordinates must agree with main.
+  full = _load("1CRN.cif", CoordFormat.Full)
+  p = atom37_inputs[1].replace(full_coordinates=full.coordinates)
+  cropped = truncate_protein(p, 23, strategy="center_crop")
+  np.testing.assert_array_equal(np.asarray(cropped.charges), np.asarray(p.charges))
+  np.testing.assert_array_equal(np.asarray(cropped.full_coordinates), np.asarray(p.full_coordinates))
+  from proxide.ops.transforms import pad_and_collate_proteins
+
+  batch = pad_and_collate_proteins([cropped], use_electrostatics=True)
+  assert float(np.sum(np.asarray(batch.physics_features))) == pytest.approx(5026.9306640625, rel=1e-5)
+  assert float(np.sum(np.asarray(batch.full_coordinates))) == pytest.approx(8509.5869140625, rel=1e-5)
+  assert float(np.sum(np.asarray(batch.charges))) == pytest.approx(-39.10289764404297, rel=1e-5)
+
+
+def test_one_join_warning_names_each_lost_field_once(atom37_inputs):
+  import warnings as _warnings
+
+  a = atom37_inputs[0]
+  b = atom37_inputs[1].replace(missing_charge_atoms=None, unk_residues=((0, "XXX"),))
+  with _warnings.catch_warnings(record=True) as rec:
+    _warnings.simplefilter("always")
+    joined = concatenate_proteins_for_inter_mode([a, b])
+  messages = [str(w.message) for w in rec if "concatenate_proteins_for_inter_mode:" in str(w.message)]
+  assert len(messages) == 1, messages
+  text = messages[0].split("concatenate_proteins_for_inter_mode: ", 1)[1]
+  names = text.split(" cannot be concatenated", 1)[0].split(", ")
+  assert len(names) == len(set(names)), names
+  for name in names:
+    assert getattr(joined, name) is None, f"{name} is named but filled in the result"
+  assert "missing_charge_atoms" in names
+  assert joined.mapping is None or "mapping" not in names
