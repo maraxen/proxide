@@ -184,7 +184,6 @@ impl PyOutputSpec {
         compute_vdw = false,
         parameterize_md = false,
         force_field = None,
-        allow_unread_elements = false,
         auto_terminal_caps = true,
         missing_residue_mode = PyMissingResidueMode::Fail,
         ph = Some(7.0),
@@ -195,7 +194,8 @@ impl PyOutputSpec {
         unit_system = PyUnitSystem::Amber,
         water_model = "TIP3P".to_string(),
         strict_parameterization = false,
-        modified_residue_typing = "parent_residue".to_string()
+        modified_residue_typing = "parent_residue".to_string(),
+        allow_unread_elements = false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -220,7 +220,6 @@ impl PyOutputSpec {
         compute_vdw: bool,
         parameterize_md: bool,
         force_field: Option<String>,
-        allow_unread_elements: bool,
         auto_terminal_caps: bool,
         missing_residue_mode: PyMissingResidueMode,
         ph: Option<f32>,
@@ -232,6 +231,7 @@ impl PyOutputSpec {
         water_model: String,
         strict_parameterization: bool,
         modified_residue_typing: String,
+        allow_unread_elements: bool,
     ) -> PyResult<Self> {
         let modified_residue_typing =
             proxide_rs::processing::ModifiedResidueTyping::from_name(&modified_residue_typing)

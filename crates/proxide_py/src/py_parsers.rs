@@ -646,7 +646,11 @@ pub fn parse_structure(
             if let Some(ref unk) = cached.unk_residues {
                 warn_unk_atom37(py, unk)?;
             }
-            return cached.to_py_dict(py).map(|d| d.into_py(py));
+            // Caching is off for parameterize_md, so a cached structure read no force
+            // field: nothing was skipped, and the key is None as on a fresh parse without one.
+            let dict = cached.to_py_dict(py)?;
+            dict.set_item("unread_force_field_elements", py.None())?;
+            return Ok(dict.into_py(py));
         }
     }
 
