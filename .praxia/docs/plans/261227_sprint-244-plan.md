@@ -1,6 +1,6 @@
 ---
 title: 'Sprint 244 plan: structure-preparation correctness and the 0.3.2 release'
-description: Requirements, acceptance checks, assumptions and order for the hydrogen, disulfide, histidine, term-order and force-field fixes that go into proxide 0.3.2.
+description: Requirements, acceptance checks, assumptions and order for the disulfide, histidine, term-order, index and force-field fixes, and the switch-off of hydrogen placement, that go into proxide 0.3.2.
 status: draft
 task_id: 261226_proxide-correctness-sprint
 date: '261227'
@@ -10,18 +10,22 @@ date: '261227'
 
 ## Goal
 
-Make a structure parsed by proxide chemically right before it is parameterized: real disulfides, sensible histidines, all hydrogens present, named and in the right place. Then release 0.3.2 from main. Base commit: `origin/main` at `109ebf6`.
+Make a structure parsed by proxide chemically right before it is parameterized: real disulfides, sensible histidines, no silently wrong hydrogens, and no force-field content dropped without a word. Then release 0.3.2 from main. Base commit: `origin/main` at `109ebf6`.
 
 ## Owner rulings
 
 - 2026-12-26: scope is the correctness fixes (4448, 4449, 4469, 4511, 4512, 4513, 4530). CHARMM (4338) waits. 0.3.2 is released from main; publishing needs its own approval.
 - 2026-12-27: `load_rust` defaults to `add_hydrogens=False`. The clear-cut fixes start before this plan is approved.
 - 2026-12-27: one combined hydrogen placer. This replaces an earlier ruling of the same day to reuse the SystemPrep placer, which was made on a wrong claim that its geometry was sound.
+- 2026-12-27 (after the plan review): 0.3.2 ships without the placer. `add_hydrogens` is off by default, and `True` raises an error that points to OpenMM. The placer follows in 0.3.3.
+- 2026-12-27: when the placer exists, ligands and ions keep their input atoms and are listed with a warning; water is always handled; an unknown residue inside a protein or nucleic acid chain raises. In a cut side chain every hydrogen with a defined position is placed and the others are listed with a warning.
+- 2026-12-27: GLYCAM and Lipid21 are refused unless the user opts in.
 
 ## Non-goals
 
 - CHARMM Lennard-Jones, NBFIX, Urey-Bradley and Drude support.
-- Matching OpenMM's energy-minimised hydrogen positions for rotatable groups.
+- Placing hydrogens (0.3.3, separate spec).
+- Implementing the 1-4 scaling scripts of GLYCAM and Lipid21.
 - pKa prediction in `parse_structure`. The pH rules stay as they are.
 - Running the Python `<Script>` sections of OpenMM force-field files.
 - ConFind (backlog 7405), which waits for a session opened by the owner.
@@ -46,62 +50,61 @@ All measured on 2026-12-26 and 2026-12-27 with throwaway probes; none of these n
 - FR-4 (4511): joining structures shifts every field that holds indices, or sets it to None.
 - FR-5 (4530): the Amber asset download retries temporary failures; URL and checksum live in one file.
 
-## Track 2: one hydrogen placer (backlog 7464, debts 4448 and 4544)
+## Track 2: switch the broken hydrogen placement off (backlog 7464, first part)
 
-- FR-6: One function decides which hydrogens are missing and where they go. `add_hydrogens` in `parse_structure` (first and later models) and SystemPrep both call it. The two old placement routines are removed.
-- FR-7: The list of hydrogens (name and parent atom) comes from the force-field template when `force_field` is given, with the same terminal-template choice as the parameterizer. Otherwise it comes from OpenMM's `hydrogens.xml`, using the residue variant already chosen (CYX, HID, HIE, HIP, ASH, GLH, LYN) and the `terminal` rules.
-- FR-8: Hydrogens in the input are never moved, renamed, removed or duplicated. A complete structure comes back unchanged. Names that are known aliases count as present (for example H1 for H on a first residue, HB1/HB2 numbering, and deuterium). Two readings of an existing name that cannot be told apart raise an error naming the residue.
-- FR-9: A residue with heavy atoms and no template raises an error that names chain, number, insertion code and residue. Exempt: monatomic ions, which have no hydrogens. Water has a template. Selenomethionine (MSE) uses the MET list, because its hydrogens and their parents are the same; other modified residues raise. `aminx` parses an MSE structure with `add_hydrogens=True` (`tests/io/test_modified_residue_typing.py`) and must keep working.
-- FR-10: A missing parent atom, or too few bonded atoms to define a position, raises an error that names the hydrogen. Nothing is skipped silently. SystemPrep keeps its present behaviour of recording these in `unplaced_hydrogens`, so that `is_complete()` is false.
-- FR-11: Positions depend only on the parent, the atoms bonded to it, and for rotatable groups the atoms one bond further. The residue's atom order has no effect. Bonds come from the template, plus the peptide bond to the previous residue for the amide H.
-- FR-12: Cases that must be covered: one H on a parent with three heavy neighbours (HA, HB of VAL, ILE and THR, HG of LEU); two H with two neighbours (CH2, GLY CA); one H on a planar parent with two neighbours (amide H, aromatic CH, histidine NH); planar NH2 (ASN, GLN, ARG, nucleobases); CH3 and NH3; OH and SH; water.
-- FR-13: Bond lengths and angles come from the force field when one is given, otherwise from one cited table. No uncited constants. New or changed constants go in their own commit with the source.
-- FR-14: For a rotatable group the torsion is staggered with respect to the next bond. For OH and SH the torsion with the least overlap is chosen. `relax_hydrogens` keeps working on the result and moves no heavy atom.
-- FR-15: `load_rust` defaults to `add_hydrogens=False`. Its docstring, the README, `docs/` and the changelog say so. Every caller in `src/` that needs hydrogens asks for them.
-- FR-23: In a multi-model file, residue variants (CYX, HID, HIE, HIP and so on) are chosen on the first model and used for all of them, so that every model has the same atoms.
-- FR-16: The placer writes no debug file. `/tmp/oxidize_debug.log` is gone. A fragment library that fails to load is an error, if the library is still used.
+The placer itself is specified in `.praxia/docs/specs/261227_hydrogen-placer.md` and is not part of 0.3.2. Debts 4448 and 4544 stay open.
 
-Acceptance, on at least five real structures (the tfr1 set, 1CRN and 1UBQ, with and without their hydrogens; 1CRN and 1UBQ need a fixture or a download step that CI already has):
+- FR-6: `parse_structure` with `add_hydrogens=True` raises before any file is read. The message says that placement is wrong in released versions, that OpenMM's `Modeller.addHydrogens` does it, and to pass `add_hydrogens=False`. This holds for every caller, the CLI option included.
+- FR-7: `load_rust` defaults to `add_hydrogens=False`. Docstring, README, `docs/` and changelog agree.
+- FR-8: `create_protein_dataset` (`src/proxide/ops/dataset.py`, line 176) no longer turns hydrogens on for electrostatics or van der Waals features. Before changing it, establish what those features contain for a file without hydrogens. If they would be computed from an incomplete atom set without any signal, the dataset warns and names the file.
+- FR-9: `load_mdtraj` and `load_mdcath` add hydrogens with another library (`hydride`). They are not changed.
+- FR-10: SystemPrep has the same class of error (debt 4544) and records its hydrogens in `approximate_atoms`. It is a Rust-only crate with no Python binding. Its documentation says that the positions are not usable for simulation; its code does not change in 0.3.2.
+- FR-11: the Rust placement function and its unit tests stay until the placer replaces them. Python tests that pass `True` are listed in the PR, and each is either changed to expect the error or moved to a file that has its hydrogens. None is deleted without saying why.
 
-- AC-1: with ff14SB, the set of (residue, atom name) equals OpenMM `Modeller.addHydrogens` after giving OpenMM the same variants. `unparameterized_atoms` is empty and the net charge is an integer within 1e-3.
-- AC-2: for hydrogens with a fixed position, the distance to OpenMM's position is at most 0.2 A for 95% and 0.4 A for all. These limits are proposed, not measured. OpenMM minimises its positions, so if a correct geometry misses them, report the distribution and ask; do not loosen them silently.
-- AC-3: no added hydrogen is within 1.5 A of a heavy atom other than its parent, except where OpenMM has the same contact. No two hydrogens are closer than 1.2 A, with the same exception.
-- AC-4: chirality test: HA is on the correct side for L residues, and for one D residue.
-- AC-5: shuffling the atoms of every residue gives the same positions.
-- AC-6: parsing a structure that already has all hydrogens with `add_hydrogens=True` returns the same atoms and coordinates.
-- AC-7: a removed parent atom and an unknown residue each raise the named error.
+Acceptance:
+
+- AC-1: every public Python entry point that takes `add_hydrogens` is called with `True` in a test, and either raises the FR-6 error or is one of the two in FR-9.
+- AC-2: `load_rust(path)` on a file without hydrogens returns the input atoms only.
 
 ## Track 3: force-field fidelity (backlog 7465, two PRs)
 
-- FR-17 (4469): the template index of each atom comes from matching residue bonds and elements to the template as OpenMM does, not from atom names alone. Shuffled TIM and 1UBQ give the same improper terms as OpenMM 8 to 1e-3 kJ/mol. Names still decide which template is used.
-- FR-18 (4513): a force-field element that proxide does not read raises an error that names the element and the file. `Info` is allowed.
-- FR-19 (4513): `Script` and `InitializationScript` also raise, with a message that says what the file changes. Shipped files affected: GLYCAM_06j-1 (two copies) and Lipid21 (two copies), whose scripts change 1-4 scaling that proxide now gets wrong silently; five implicit-solvent files that hold only a script; `charmm36_cgenff.xml` (`Patches`); the three AMOEBA GK files; `charmm_polar_2013.xml`; `swm4ndp.xml`.
-- FR-20: an explicit option loads such a file anyway and records the unread elements in the result, so that a user who only needs its other terms is not blocked.
+- FR-12 (4469): the template index of each atom comes from matching residue bonds and elements to the template, as OpenMM does, not from atom names alone. Names still decide which template is used. If the match fails (missing atom, extra inferred bond), the present name lookup is used and the residue is listed in the result; it is not silent.
+- FR-13 (4513): every direct child of `<ForceField>` that proxide does not read raises an error that names the element and the file. `Info` is allowed.
+- FR-14: inside residues, `<VirtualSite>` (4 and 5-site waters) and, in `<NonbondedForce>`, `<UseAttributeFromResidue>` (ff14SB itself) keep loading as today. An audit of all shipped files lists every other ignored nested element and attribute; each is read, refused, or written down as harmless with a reason.
+- FR-15 (4513): `Script` and `InitializationScript` raise with a message that says what the file's script changes. For GLYCAM_06j-1 (two copies) and Lipid21 (two copies) that is the 1-4 scaling. The five implicit-solvent files hold only a script. `swm4ndp.xml` (`DrudeForce`) and `charmm36_cgenff.xml` (`Patches`) have no script and fall under FR-13.
+- FR-16: `allow_unread_elements`, default false, on the force-field loader and on `OutputSpec`, loads such a file anyway. The loaded force field and the parsed structure list the unread elements in `unread_force_field_elements`. `LennardJonesForce` and `Include` stay refused with the option on. A merged load (several files) reports the elements of each file.
+- FR-17: when a file has several problems, the message names all of them, so that check order does not decide what the user sees.
+
+Acceptance:
+
+- AC-3: for shuffled 1UBQ and a triosephosphate isomerase structure added as a fixture, OpenMM reads the same shuffled file, and each improper term agrees by atom name within 1e-3 kJ/mol. `tests/validation/test_improper_parity.py` (lines 240 to 257) pins the present order dependence and is replaced. That test blames OpenMM's cache of type signatures, so template indexing alone may not be enough: measure first.
+- AC-4: a test loads every shipped XML file and compares the outcome with a checked-in table of loads and refusals. Tests to update: `tests/assets/test_forcefields.py` (372 to 386, 424 to 434), `test_load_all_forcefields.py`, `crates/proxide-core/tests/shipped_forcefield_xml.rs`, and the script-only test in `xml_parser.rs` (1082 to 1093).
+- AC-5: ff14SB, ff19SB and the 3, 4 and 5-site water files load as before, with identical parameters.
 
 ## Track 4: release 0.3.2 (backlog 7466)
 
-- FR-21: the version, changelog and README are updated, and the README examples run as printed against the built wheel. The changelog lists the behaviour changes: disulfides, histidines, the new default, refused files, and the export's refusals from sprint 236.
-- FR-22: the wheel passes the smoke test and a check from a clean environment. Publishing waits for the owner.
+- FR-18: the version, changelog and README are updated, and the README examples run as printed against the built wheel. The changelog lists the behaviour changes: disulfides, histidines, the new default, the refusal of `add_hydrogens=True`, refused files, and the export's refusals from sprint 236.
+- FR-19: the wheel passes the smoke test and a check from a clean environment. Publishing waits for the owner.
 
 ## Assumptions
 
-- A1 (verified, read): `proxide_fixer` depends on `proxide_rs`, and `proxide_py` does not depend on `proxide_fixer`. The shared placer therefore lives in `proxide_rs` or lower.
-- A2 (verified, listed): `hydrogens.xml` covers the 20 amino acids and their variants, ACE, NME, NH2, FOR, AIB, ORN, PCA, UNK, the RNA and DNA nucleotides and HOH. It does not cover MSE or ligands.
-- A3 (verified, read): `determine_protonation_states` runs before hydrogens are added in the first model.
-- A4 (verified, read): later models of a multi-model file go through the same protonation and hydrogen steps (`crates/proxide_py/src/py_parsers.rs`, about line 950). They must end with the same atoms as the first model, or parsing fails, so a disulfide or histidine choice that differs between models is a new way to fail. FR-23 covers it.
-- A5 (unverified): the fragment library has no entry for a parent with three heavy neighbours because the caller always passes `stereo = 0`. It explains the missing HA. Check before deciding whether to keep the library.
-- A6 (partly verified, searched): the prolix, aminx and naurmalade checkouts pass `add_hydrogens` explicitly or use other loaders in the lines found; `aminx` forwards the key in `io/parsing/dispatch.py`, whose own default was not read. Two prolix debug scripts and `simulate_explicit_rust.py` ask for `True` and are affected by the bug.
-- A7 (unverified): `ProcessedStructure` and the fixer's `Topology` can share one placer through a small adapter.
+- A1 (verified, read): `determine_protonation_states` runs on every parse, so track 1 changes residue names (CYS to CYX, HIS to HID) for users who never load a force field.
+- A2 (verified, searched): in the sibling checkouts, `aminx` forwards `add_hydrogens` only when its caller gives it, and one of its tests passes `True` on an MSE structure; that test will fail with 0.3.2 and its owner is told before the release. Five prolix scripts pass `True` or are named for it: `simulate_explicit_rust.py`, `diagnose_fire_nan.py`, `debug_proxide_torsions.py`, `debug_proxide_params.py`, and one that uses its own loader.
+- A3 (unverified): no user of `create_protein_dataset` relies on the added hydrogens. FR-8 checks what the features contain.
+- A4 (verified by the review, read): nothing in `src/` loads GLYCAM or Lipid21 by default.
+- A5 (unverified): graph matching costs little on a protein of 10,000 atoms. Measure it in track 3.
 
 ## Order
 
-1. Track 1 PRs, in any order. The disulfide PR merges before track 2 is tested, because AC-1 depends on its variants.
-2. Track 2: check A4 to A7, then tests for AC-1 to AC-7, then the code.
-3. Track 3 after track 1's term-order PR, since both touch the same arrays.
+1. Track 1 PRs, in any order.
+2. Track 2 after track 1's disulfide PR.
+3. Track 3 after track 1's term-order PR, since both touch the same arrays. Its two PRs are independent.
 4. Track 4 last.
+5. The placer spec is revised and reviewed again before any of its code is written.
 
 Haiku implements, Sonnet reviews, Opus audits. Every merge is the owner's decision.
 
 ## Revision log
 
 - 2026-12-27: first draft.
+- 2026-12-27: adversarial review by a Sonnet spec-challenger (dispatch `dsp_2fc7efd5d180b420`), verdict not ready, 21 objections. The owner then moved the placer to 0.3.3. Track 2 is now only the switch-off; the placer has its own spec, which answers objections 1 to 17. Track 3 is rewritten for objections 18 to 21. Requirement and acceptance ids are renumbered.
