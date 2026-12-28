@@ -17,10 +17,9 @@ from pathlib import Path
 
 import jax
 import numpy as np
-import pytest
 
 from proxide import _proxider
-from proxide.io.parsing.backend import OutputSpec, is_rust_parser_available
+from proxide.io.parsing.backend import OutputSpec
 from tests.gap_list_fixtures import UBQ_PDB, _edited_forcefield, _load
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -45,15 +44,8 @@ MISSING_FIELDS = (
   "missing_angle_params",
 )
 
-pytestmark = pytest.mark.skipif(
-  not is_rust_parser_available(),
-  reason="Rust parser extension is not built",
-)
-
 
 def _parse_ff14sb() -> dict:
-  if not FF14SB_XML_PATH.exists():
-    pytest.skip(f"Force field file not found: {FF14SB_XML_PATH}")
   spec = OutputSpec(parameterize_md=True, force_field=str(FF14SB_XML_PATH))
   return _proxider.parse_structure(str(STRUCTURE_PATH), spec)
 
