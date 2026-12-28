@@ -127,3 +127,55 @@ def test_missing_index_tuples_and_pytree_structure_identical_across_protein_pars
     assert jax.tree_util.tree_structure(protein) == ref_structure, f"repeat {repeat}"
     for leaf_ref, leaf in zip(ref_leaves, jax.tree_util.tree_leaves(protein), strict=True):
       assert np.array_equal(np.asarray(leaf), np.asarray(leaf_ref)), f"repeat {repeat}"
+
+
+# Debt 4512, second case: an exact f32 tie in assign_template_hydrogens.
+# HX sits at the midpoint of CA (0,0,0) and CB (1.5,0,0): both squared distances are
+# 0.5625, exactly representable. The lower-index parent (CA, written first) must win,
+# so HX takes the ALA HA template atom (ff14SB charge 0.0823), not HB (0.0603).
+_TIE_ATOMS = [
+  ("N", "GLY", 1, (-3.0, 0.0, 0.0), "N"),
+  ("CA", "GLY", 1, (-3.5, 1.0, 0.0), "C"),
+  ("C", "GLY", 1, (-4.0, 2.0, 0.0), "C"),
+  ("O", "GLY", 1, (-4.0, 3.0, 0.0), "O"),
+  ("N", "ALA", 2, (-1.5, 0.0, 0.0), "N"),
+  ("CA", "ALA", 2, (0.0, 0.0, 0.0), "C"),
+  ("C", "ALA", 2, (0.0, 1.5, 0.0), "C"),
+  ("O", "ALA", 2, (0.0, 2.5, 0.0), "O"),
+  ("CB", "ALA", 2, (1.5, 0.0, 0.0), "C"),
+  ("HX", "ALA", 2, (0.75, 0.0, 0.0), "H"),
+  ("N", "GLY", 3, (3.0, 0.0, 0.0), "N"),
+  ("CA", "GLY", 3, (3.5, 1.0, 0.0), "C"),
+  ("C", "GLY", 3, (4.0, 2.0, 0.0), "C"),
+  ("O", "GLY", 3, (4.0, 3.0, 0.0), "O"),
+]
+_ALA_HA_CHARGE = 0.0823
+_HX_INDEX = 9
+_TIE_REPEATS = 60
+
+
+def _write_tie_pdb(path: Path) -> None:
+  lines = []
+  for serial, (name, res, num, (x, y, z), elem) in enumerate(_TIE_ATOMS, start=1):
+    lines.append(
+      f"ATOM  {serial:5d} {name:<4s} {res:>3s} A{num:4d}    "
+      f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {elem:>2s}"
+    )
+  lines.append("END")
+  path.write_text("\n".join(lines) + "\n")
+
+
+def test_exact_tie_hydrogen_parent_is_lower_index_atom(tmp_path):
+  # The tie must be exact in f32, or the test proves nothing.
+  d_ca = np.float32(0.75) * np.float32(0.75)
+  d_cb = np.float32(0.75) * np.float32(0.75)
+  assert d_ca == d_cb == np.float32(0.5625)
+
+  path = tmp_path / "tie.pdb"
+  _write_tie_pdb(path)
+  spec = OutputSpec(parameterize_md=True, force_field=str(FF14SB_XML_PATH))
+  charges = set()
+  for _ in range(_TIE_REPEATS):
+    parsed = _proxider.parse_structure(str(path), spec)
+    charges.add(round(float(np.asarray(parsed["charges"])[_HX_INDEX]), 6))
+  assert charges == {_ALA_HA_CHARGE}, f"HX charge varies across parses: {sorted(charges)}"
