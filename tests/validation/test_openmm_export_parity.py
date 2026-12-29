@@ -1112,13 +1112,14 @@ def test_missing_atoms_truncation_full_is_unknown_atom37_remaps_with_offset(tmp_
     from proxide.ops.transforms import truncate_protein
 
     full, atom37 = _two_chain_proteins(tmp_path)
-    # A Full structure's missing_template_atoms is residue-indexed and is remapped to the kept
-    # residue rows by the crop (the Full crop keeps each residue's row). Full residue 46 is chain
-    # B's residue 1, so after a 20-atom window it is row 1 of the 2 kept residues, chain B.
-    # main dropped this field on a Full crop; the remap is the branch's intended behaviour.
+    # A Full crop can cut through a residue, so what is missing is unknown and the export refuses it.
     cropped_full = truncate_protein(full, 20, strategy="center_crop")
-    assert cropped_full.missing_template_atoms == ((1, "HA"),)
-    assert int(np.asarray(cropped_full.residue_index)[1]) == 1
+    assert cropped_full.missing_template_atoms is None
+    complete = truncate_protein(
+        dataclasses.replace(full, missing_template_atoms=()), 20, strategy="center_crop"
+    )
+    with pytest.raises(ValueError, match="missing-atom status is unknown.*cropped"):
+        complete.to_openmm_system()
 
     n = atom37.coordinates.shape[0]
     every = dataclasses.replace(atom37, missing_template_atoms=tuple((i, "HA") for i in range(n)))

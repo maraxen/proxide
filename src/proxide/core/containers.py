@@ -460,7 +460,7 @@ class Protein:
     if self.missing_template_atoms is None:
       raise ValueError(
         "Protein.to_openmm_system: missing-atom status is unknown (the Protein was not "
-        "parameterized by proxide, or was read from an older file); re-parse with "
+        "parameterized by proxide, was cropped, or was read from an older file); re-parse with "
         "parameterize_md=True to check for missing atoms"
       )
     if len(self.missing_template_atoms):

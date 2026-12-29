@@ -507,6 +507,10 @@ def _crop_full(protein: Protein, start: int, end: int) -> Protein:
       )
     )
   out["atom_residue_rows"] = new_atom_rows
+  # The window can cut through a residue, whose lost atoms the parser's list does not name. The list
+  # is therefore unknown after a Full crop, and the OpenMM export refuses the fragment.
+  gap_dropped = [] if protein.missing_template_atoms is None else ["missing_template_atoms"]
+  out["missing_template_atoms"] = None
   # Per-atom icodes and hetero flags are not carried through a Full crop: None, with a warning.
   icode_names = _full_icode_fields_to_drop(protein)
   if icode_names:
@@ -515,7 +519,7 @@ def _crop_full(protein: Protein, start: int, end: int) -> Protein:
   out["hetero"] = None
 
   index_fields, index_dropped = _crop_index_fields(protein, start, end)
-  _warn_cropped(index_dropped)
+  _warn_cropped(gap_dropped + index_dropped)
   return protein.replace(**out, **index_fields)
 
 
