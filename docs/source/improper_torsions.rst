@@ -33,19 +33,30 @@ agrees with OpenMM's by atom name, and the energies agree within 1e-3 kJ/mol.
 A residue whose graph match fails keeps the name-based index. It is listed in
 ``Protein.unmatched_template_residues`` with a reason:
 
-- no graph match: an element or bond count differs from the template, or a bond between matched
-  atoms is missing or extra, or some atom has more external bonds than its template atom (for
-  example a bond to a metal or ligand that the template does not have);
-- a search that needs more than 100,000 checks;
-- when some hydrogens are absent, a present hydrogen that does not have exactly one bond, to the
-  heavy atom its template gives it.
+- no graph match: an element count differs from the template, a bond count differs, a bond
+  between matched atoms is missing or extra, or some atom has more external bonds than its
+  template atom (for example a bond to a metal or ligand that the template does not have);
+- heavy atoms: when some hydrogens are absent, the heavy atoms are matched on their own. A
+  heavy-atom count or graph that does not fit is reported with the prefix ``heavy atoms:``;
+- hydrogen bonds: when some hydrogens are absent, a present hydrogen that does not have exactly
+  one bond to a heavy atom, or that is bonded to a heavy atom with a different name from the one
+  its template hydrogen (of the same name) is bonded to. For example, HB2 bonded to CG where the
+  template bonds HB2 to CB is reported. A hydrogen whose name the template does not have is not
+  reported for that reason;
+- a search that needs more than 100,000 checks.
 
 A residue with fewer external bonds than its template (a chain gap or an open chain end) is
 matched with external bonds ignored. Its graph index is kept, and it is listed with the reason
-``external bonds ignored: chain gap or open end``.
+``external bonds ignored: chain gap or open end``. If such a residue also has a second fault, it
+is listed once, with both: the fault, then ``; also external bonds fewer than template (chain gap
+or open end)``.
 
-A template that is itself faulty (a bond names an atom it does not have, or an atom type has no
-element) is an error, not a listed residue.
+An atom whose type has no element, such as the M atom of a four-point water (tip4pew, tip5p,
+OPC), is not an error. The residue is listed with the reason ``template atom without an element:``
+and the template atom name, and its atoms keep their name-based indices, as before.
+
+A template that is itself faulty (a bond or external bond names an atom it does not have, or an
+atom has a type the force field does not define) is an error, not a listed residue.
 
 A file whose hydrogen names do not match the template (for example PDB v2 names) can now get
 hydrogens assigned in terminal and renamed residues, and in repeated chains. Its charges, atom
