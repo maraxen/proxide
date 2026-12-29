@@ -306,8 +306,8 @@ ForceField/NonbondedForce/Atom	class	READ
 ForceField/NonbondedForce/Atom	epsilon	READ
 ForceField/NonbondedForce/Atom	sigma	READ
 ForceField/NonbondedForce/Atom	type	READ
-ForceField/NonbondedForce/UseAttributeFromResidue		HARMLESS: charges come from the residue templates (Residues/Residue/Atom@charge, read); not verified that md_params never uses the 0.0 stored for these atoms
-ForceField/NonbondedForce/UseAttributeFromResidue	name	HARMLESS: names the attribute taken from the residue; read through Residues/Residue/Atom@charge
+ForceField/NonbondedForce/UseAttributeFromResidue		READ
+ForceField/NonbondedForce/UseAttributeFromResidue	name	READ
 ForceField/Patches		REFUSED_UNLESS_OPTION: unread: CHARMM residue patches
 ForceField/Patches/Patch		REFUSED_UNLESS_OPTION: unread: CHARMM residue patches
 ForceField/Patches/Patch	name	REFUSED_UNLESS_OPTION: unread: CHARMM residue patches

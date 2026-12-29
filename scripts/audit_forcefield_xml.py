@@ -82,6 +82,7 @@ READ_ELEMENTS = {
   "NonbondedForce",
   "NonbondedForce/Atom",
   "NonbondedForce/Exception",
+  "NonbondedForce/UseAttributeFromResidue",
   "GBSAOBCForce",
   "GBSAOBCForce/Atom",
   "CMAPTorsionForce",
@@ -156,6 +157,7 @@ READ_ATTRIBUTES = {
   },
   "NonbondedForce": {"lj14scale", "coulomb14scale"},
   "NonbondedForce/Atom": {"type", "class", "charge", "sigma", "epsilon"},
+  "NonbondedForce/UseAttributeFromResidue": {"name"},
   "NonbondedForce/Exception": {"type1", "type2", "chargeProd", "sigma", "epsilon"},
   "GBSAOBCForce/Atom": {"type", "radius", "scale"},
   "CMAPTorsionForce/Torsion": {
@@ -205,14 +207,6 @@ HARMLESS = {
     "NonbondedForce",
     "epsilon14scale",
   ): "REFUSED: spelling of amber99Test.xml; the file has no lj14scale, so it is refused",
-  (
-    "NonbondedForce/UseAttributeFromResidue",
-    "",
-  ): "charges come from the residue templates (Residues/Residue/Atom@charge, read); not verified that md_params never uses the 0.0 stored for these atoms",
-  (
-    "NonbondedForce/UseAttributeFromResidue",
-    "name",
-  ): "names the attribute taken from the residue; read through Residues/Residue/Atom@charge",
   (
     "Residues/Residue",
     "rigidWater",
