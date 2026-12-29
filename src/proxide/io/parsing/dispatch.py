@@ -2,15 +2,43 @@
 
 from __future__ import annotations
 
+import importlib
 import pathlib
 from typing import IO, TYPE_CHECKING, Any
 
 # Register parsers by importing modules lazily or when needed
 # NOTE: biotite.py removed - Rust parser is now the primary parser for pdb/cif
-from proxide.io.parsing.registry import FormatNotSupportedError, get_parser
+from proxide.io.parsing.registry import FormatNotSupportedError, ParserFunc, get_parser
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
+
+
+# The modules that register the parsers, tried in this order when a format is not yet registered.
+# The format names themselves come from the registrations, not from this file.
+PARSER_MODULES = (
+  "proxide.io.parsing.backend",
+  "proxide.io.parsing.pqr",
+  "proxide.io.parsing.mdtraj",
+)
+# The module that registers the MDTraj loader (every mdtraj/dcd/xtc/h5/hdf5 format).
+MDTRAJ_MODULE = "proxide.io.parsing.mdtraj"
+
+
+def lookup_parser(file_format: str) -> ParserFunc | None:
+  """The parser registered for ``file_format``, importing the parser modules as needed.
+
+  An explicit format resolves whatever was imported before it, so the answer does not
+  depend on the order of imports.
+  """
+  parser = get_parser(file_format)
+  if parser is None:
+    for module in PARSER_MODULES:
+      importlib.import_module(module)
+      parser = get_parser(file_format)
+      if parser is not None:
+        break
+  return parser
 
 
 def _infer_format(path: pathlib.Path | None) -> str | None:
@@ -66,21 +94,11 @@ def load_structure(
   if file_format is None and path is None:
     file_format = "pdb"
 
-  if file_format == "mdtraj":
-    from proxide.io.parsing import mdtraj  # noqa: F401
-  elif file_format == "pqr":
-    from proxide.io.parsing import pqr  # noqa: F401
-  elif file_format in ("pdb", "cif", "mmcif") or file_format == "mdc":
-    from proxide.io.parsing import backend as rust  # noqa: F401
-  elif file_format == "foldcomp":
-    # Foldcomp might be in its own module or handled by rust
-    pass
-
   if file_format is None:
     msg = f"Failed to infer file format for: {file_path}"
     raise FormatNotSupportedError(msg)
 
-  parser = get_parser(file_format)
+  parser = lookup_parser(file_format)
   if not parser:
     msg = (
       f"Failed to parse structure from source: {file_path}. Unsupported file format: {file_format}"

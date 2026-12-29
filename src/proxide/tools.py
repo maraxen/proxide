@@ -269,9 +269,14 @@ def convert(
   timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
   """Convert a structure or stream a trajectory between supported formats."""
-  from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens
+  if add_hydrogens:
+    # A bad option, not a file that failed to parse: the existing invalid-argument code.
+    from proxide import _proxider
 
-  refuse_add_hydrogens(add_hydrogens)
+    raise InvalidIOArgumentError(
+      _proxider.ADD_HYDROGENS_REFUSED,
+      details={"operation": "convert", "option": "add_hydrogens"},
+    )
   in_path = _validate_existing_file(input_path, operation="convert")
   out_path = _validate_output_path(output_path, operation="convert")
 

@@ -59,12 +59,15 @@ def _two_chains_hydrogen_after_chain_b(path: Path) -> Path:
   return _write_atoms(path, atoms)
 
 
-def _three_residues(path: Path) -> Path:
+def _three_residues_with_hydrogens(path: Path) -> Path:
+  """Three residues that already carry their hydrogens (N-H and CA-H on each)."""
   atoms = []
   for k, (resseq, resname) in enumerate([(1, "ALA"), (2, "GLY"), (3, "SER")]):
     base = 3.8 * k
     for name, dx in [("N", 0.0), ("CA", 1.5), ("C", 2.5), ("O", 3.0)]:
       atoms.append(("A", resseq, " ", resname, name, base + dx, 0.0, 0.0))
+    atoms.append(("A", resseq, " ", resname, "H", base + 0.0, 1.0, 0.0))
+    atoms.append(("A", resseq, " ", resname, "HA", base + 1.5, 1.0, 0.0))
   return _write_atoms(path, atoms)
 
 
@@ -130,9 +133,11 @@ def test_crop_after_hydrogen_last_keeps_rows_consistent(tmp_path):
   _assert_rows_name_their_residues(cropped)
 
 
-def test_add_hydrogens_then_crop_keeps_rows_consistent(tmp_path):
-  path = _three_residues(tmp_path / "three.pdb")
-  p = _parse(path, add_hydrogens=True)
+def test_hydrogen_file_then_crop_keeps_rows_consistent(tmp_path):
+  # Hydrogen placement is switched off (proxide 0.3.1 and earlier placed them wrongly), so the
+  # file carries its own hydrogens and is parsed without placement.
+  path = _three_residues_with_hydrogens(tmp_path / "three_h.pdb")
+  p = _parse(path)
 
   assert np.asarray(p.atom_residue_rows).shape == (p.coordinates.shape[0],)
   _assert_rows_name_their_residues(p)

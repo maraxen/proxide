@@ -10,6 +10,7 @@ import grain.python as grain
 import numpy as np
 
 from proxide.core.containers import Protein
+from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens
 from proxide.io.parsing.foldcomp import (
   FoldCompDatabase,
 )
@@ -17,7 +18,7 @@ from proxide.io.streaming.array_record import ArrayRecordDataSource
 from proxide.ops import prefetch as prefetch_autotune
 from proxide.ops import transforms as operations
 
-from .processing import frame_iterator_from_inputs
+from .processing import frame_iterator_from_inputs, goes_to_rust_structure_parser
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +174,8 @@ def create_protein_dataset(  # noqa: PLR0913
       ... )
 
   """
-  # Copy: the caller's dict is never changed. add_hydrogens is decided per source
-  # (sprint 244, FR-8): the Rust parser gets False unless the caller passed a value.
+  # Copy: the caller's dict is never changed. add_hydrogens is decided per source: the Rust
+  # structure parser gets False unless the caller passed a value.
   parse_kwargs = dict(parse_kwargs or {})
   default_add_hydrogens = use_electrostatics or use_vdw
 
@@ -205,6 +206,12 @@ def create_protein_dataset(  # noqa: PLR0913
   else:
     if not isinstance(inputs, Sequence) or isinstance(inputs, str | pathlib.Path):
       inputs = (inputs,)
+
+    # Refuse an explicit True before any PDB ID is fetched or any source is parsed.
+    if parse_kwargs.get("add_hydrogens") and any(
+      goes_to_rust_structure_parser(item, parse_kwargs) for item in inputs
+    ):
+      refuse_add_hydrogens(True)
 
     source = ProteinDataSource(
       inputs=inputs,

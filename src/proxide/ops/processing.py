@@ -8,7 +8,11 @@ from collections.abc import Generator, Iterator, Sequence
 from typing import IO, Any, Literal, cast
 
 from proxide.core.containers import Protein
-from proxide.io.parsing.dispatch import _infer_format
+from proxide.io.parsing.dispatch import (
+  MDTRAJ_MODULE,
+  _infer_format,
+  lookup_parser,
+)
 from proxide.io.parsing.dispatch import load_structure as parse_input
 from proxide.io.parsing.foldcomp import FoldCompDatabase, get_protein_structures
 
@@ -179,19 +183,44 @@ def _get_input_chain_pairs(
 
 
 def _default_add_hydrogens(source: object, parse_kwargs: dict[str, Any], flag: bool) -> bool:
-  """add_hydrogens for a source the caller did not set it for (sprint 244, FR-8).
+  """The add_hydrogens value for a source the caller did not set it for.
 
-  Only the trajectory and HDF5 loaders (format ``mdtraj``) keep the electrostatics/vdW flag.
-  The Rust structure parser, PQR and every other format get False, since the Rust placement
-  is switched off and ``load_pqr`` refuses True. The format is chosen as dispatch chooses it.
+  The value depends on the loader that will run for the source: the MDTraj loader, which
+  serves every MDTraj format, gets ``flag``. Every other loader gets False, because the Rust
+  placement is switched off and the loaders that do not place hydrogens do not use the flag.
   """
   file_format = parse_kwargs.get("file_format")
   if file_format is None:
     if isinstance(source, str | pathlib.Path):
       file_format = _infer_format(pathlib.Path(source))
     else:
-      file_format = "pdb"  # file-like objects default to pdb in dispatch
-  return bool(flag) and file_format == "mdtraj"
+      file_format = "pdb"  # file-like objects are read as pdb, as dispatch does
+  if file_format is None:
+    return False
+  parser = lookup_parser(file_format)
+  return bool(flag) and parser is not None and parser.__module__ == MDTRAJ_MODULE
+
+
+def goes_to_rust_structure_parser(source: object, parse_kwargs: dict[str, Any]) -> bool:
+  """Whether a source reaches a Rust structure parser, where add_hydrogens=True is refused.
+
+  A PDB ID or a file-like object is a structure input. A ready Protein is not a parser input,
+  and a format with no registered parser is left to dispatch to report.
+  """
+  if isinstance(source, Protein):
+    return False
+  if not (isinstance(source, str | pathlib.Path) or hasattr(source, "read")):
+    return False
+  file_format = parse_kwargs.get("file_format")
+  if file_format is None:
+    if not isinstance(source, str | pathlib.Path):
+      file_format = "pdb"
+    else:
+      file_format = _infer_format(pathlib.Path(source))
+      if file_format is None:
+        return True  # a PDB ID, fetched and parsed as a structure
+  parser = lookup_parser(file_format)
+  return parser is not None and parser.__module__ != MDTRAJ_MODULE
 
 
 def frame_iterator_from_inputs(
