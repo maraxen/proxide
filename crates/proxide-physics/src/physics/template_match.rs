@@ -15,8 +15,9 @@
 //! - a residue with a retry that ignores external bonds is matched only when it has no more
 //!   external bonds than its template on any atom (a chain gap or an open end); such a match
 //!   is reported with its reason, and its graph index is kept;
-//! - a residue whose hydrogens are absent is matched on its heavy atoms, and each present
-//!   hydrogen must have exactly one bond, to a heavy atom with a free template hydrogen slot;
+//! - a residue with fewer hydrogens than its template is matched on its heavy atoms, and each
+//!   present hydrogen must have exactly one bond, to a heavy atom with a free template hydrogen
+//!   slot, and to the heavy atom its template hydrogen of the same name is bonded to;
 //! - the search is bounded by [`MAX_SEARCH_STEPS`].
 //!
 //! Scope: only the template index is taken from the match. Atom types, charges and every
@@ -39,6 +40,9 @@ pub const MAX_SEARCH_STEPS: usize = 100_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Graph {
     pub elements: Vec<String>,
+    /// Atom names, for the hydrogen checks and the reasons. An empty name means unnamed: such an
+    /// atom takes no part in name comparisons.
+    pub names: Vec<String>,
     pub bonds: Vec<Vec<usize>>,
     pub external: Vec<usize>,
 }
@@ -51,12 +55,15 @@ pub enum TemplateMatchError {
     NoMatch(String),
     /// The search needed more than [`MAX_SEARCH_STEPS`] checks.
     StepLimit,
-    /// A present hydrogen does not have exactly one bond, to a heavy atom with a free template
-    /// hydrogen slot. Only checked on the heavy-atom-only path.
+    /// A present hydrogen does not have exactly one bond, to the heavy atom its template gives it
+    /// by name, with a free template hydrogen slot. Only checked on the heavy-atom-only path.
     HydrogenBonds(String),
     /// The template is faulty: a bond or external bond names an atom it does not have, or an
-    /// atom has a type with no element. This is a force-field error, not a residue mismatch.
+    /// atom has an unknown type. This is a force-field error, not a residue mismatch.
     InvalidTemplate(String),
+    /// A template atom has a type with no element, such as a virtual site (the M atom of a
+    /// four-point water). The residue is reported and keeps its name-based indices. Not an error.
+    NoElement(String),
 }
 
 impl TemplateMatchError {
@@ -67,6 +74,7 @@ impl TemplateMatchError {
             Self::StepLimit => format!("search exceeded {MAX_SEARCH_STEPS} steps"),
             Self::HydrogenBonds(detail) => format!("hydrogen bonds: {detail}"),
             Self::InvalidTemplate(detail) => format!("invalid template: {detail}"),
+            Self::NoElement(detail) => format!("template atom without an element: {detail}"),
         }
     }
 }
@@ -96,6 +104,7 @@ pub struct ResidueMatch {
 /// can bond a water oxygen to a protein atom. Neighbours outside the range count as external.
 pub fn graph_from_adjacency(
     elements: &[String],
+    names: &[String],
     adjacency: &HashMap<usize, Vec<usize>>,
     start: usize,
     n: usize,
@@ -105,8 +114,10 @@ pub fn graph_from_adjacency(
     let mut bonds = vec![Vec::new(); n];
     let mut external = vec![0usize; n];
     let mut out_elements = Vec::with_capacity(n);
+    let mut out_names = Vec::with_capacity(n);
     for (k, global) in range.clone().enumerate() {
         out_elements.push(elements[global].to_ascii_uppercase());
+        out_names.push(names[global].clone());
         let mut neighbours: Vec<usize> = adjacency
             .get(&global)
             .map(|v| v.iter().copied().filter(|&x| !is_solvent[x]).collect())
@@ -123,6 +134,7 @@ pub fn graph_from_adjacency(
     }
     Graph {
         elements: out_elements,
+        names: out_names,
         bonds,
         external,
     }
@@ -137,6 +149,7 @@ pub fn residue_graph(
 ) -> Graph {
     graph_from_adjacency(
         &processed.raw_atoms.elements,
+        &processed.raw_atoms.atom_names,
         &topology.adjacency,
         res.start_atom,
         res.num_atoms,
@@ -163,18 +176,6 @@ pub fn template_graph_from(
             TemplateMatchError::InvalidTemplate(format!("{template_name} has no atom {name}"))
         })
     };
-    let elements = atoms
-        .iter()
-        .map(|(name, element)| {
-            if element.is_empty() {
-                Err(TemplateMatchError::InvalidTemplate(format!(
-                    "{template_name}:{name} has an atom type with no element"
-                )))
-            } else {
-                Ok(element.to_ascii_uppercase())
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let mut graph_bonds = vec![Vec::new(); n];
     for (a, b) in bonds {
         let (ia, ib) = (lookup(a)?, lookup(b)?);
@@ -185,8 +186,18 @@ pub fn template_graph_from(
     for name in external_bonds {
         external[lookup(name)?] += 1;
     }
+    let mut elements = Vec::with_capacity(n);
+    for (name, element) in atoms {
+        if element.is_empty() {
+            return Err(TemplateMatchError::NoElement(format!(
+                "{template_name}:{name}"
+            )));
+        }
+        elements.push(element.to_ascii_uppercase());
+    }
     Ok(Graph {
         elements,
+        names: atoms.iter().map(|(name, _)| name.to_string()).collect(),
         bonds: graph_bonds,
         external,
     })
@@ -241,6 +252,7 @@ fn heavy_subgraph(g: &Graph) -> (Graph, Vec<usize>) {
         .collect();
     let sub = Graph {
         elements: keep.iter().map(|&o| g.elements[o].clone()).collect(),
+        names: keep.iter().map(|&o| g.names[o].clone()).collect(),
         bonds,
         external: keep.iter().map(|&o| g.external[o]).collect(),
     };
@@ -249,6 +261,25 @@ fn heavy_subgraph(g: &Graph) -> (Graph, Vec<usize>) {
 
 fn hydrogen_count(g: &Graph) -> usize {
     g.elements.iter().filter(|e| *e == "H").count()
+}
+
+/// Element multiset of a graph.
+fn element_counts(g: &Graph) -> HashMap<&str, i64> {
+    let mut c: HashMap<&str, i64> = HashMap::new();
+    for e in &g.elements {
+        *c.entry(e.as_str()).or_insert(0) += 1;
+    }
+    c
+}
+
+/// Multiset of (element, bond count) over the atoms of a graph.
+fn bond_pairs(g: &Graph) -> HashMap<(&str, usize), i64> {
+    let mut c: HashMap<(&str, usize), i64> = HashMap::new();
+    for i in 0..g.elements.len() {
+        *c.entry((g.elements[i].as_str(), g.bonds[i].len()))
+            .or_insert(0) += 1;
+    }
+    c
 }
 
 /// Match two graphs. Returns, for each residue atom, the template atom index. `ignore_external`
@@ -265,6 +296,20 @@ fn match_graphs(
             "{} residue atoms, {} template atoms",
             n,
             template.elements.len()
+        )));
+    }
+    if element_counts(residue) != element_counts(template) {
+        return Err(TemplateMatchError::NoMatch(
+            "element counts differ from the template".into(),
+        ));
+    }
+    if bond_pairs(residue) != bond_pairs(template) {
+        let half = |g: &Graph| g.bonds.iter().map(Vec::len).sum::<usize>() / 2;
+        return Err(TemplateMatchError::NoMatch(format!(
+            "an atom has a different number of bonds than its template atom \
+             (residue has {} bonds, template has {})",
+            half(residue),
+            half(template)
         )));
     }
     let ext_r = |i: usize| {
@@ -304,7 +349,7 @@ fn match_graphs(
     }
     if type_count.values().any(|&c| c != 0) {
         return Err(TemplateMatchError::NoMatch(
-            "element, bond or external-bond counts differ from the template".into(),
+            "an atom has a different number of external bonds than its template atom".into(),
         ));
     }
 
@@ -453,24 +498,46 @@ fn external_retry_allowed(residue: &Graph, template: &Graph, indices: &[usize]) 
 /// Match a residue graph to a template graph: the strict match first, then, if that fails, a
 /// match that ignores external bonds (allowed only as `external_retry_allowed` says).
 fn match_full(residue: &Graph, tpl: &Graph) -> Result<(Vec<usize>, bool), TemplateMatchError> {
-    let strict_err = match match_graphs(residue, tpl, false, MAX_SEARCH_STEPS) {
-        Ok(m) => return Ok((m, false)),
-        Err(e) => e,
-    };
+    if let Ok(m) = match_graphs(residue, tpl, false, MAX_SEARCH_STEPS) {
+        return Ok((m, false));
+    }
+    // Ignoring external bonds only relaxes the comparison. If the retry fails too, the fault is
+    // not an external bond, and its reason is the one to report.
     match match_graphs(residue, tpl, true, MAX_SEARCH_STEPS) {
         Ok(m) if external_retry_allowed(residue, tpl, &m) => Ok((m, true)),
         Ok(_) => Err(TemplateMatchError::NoMatch(
             "an atom has more external bonds than its template atom".into(),
         )),
-        // A step limit is the more useful report; otherwise the strict match's reason stands.
-        Err(TemplateMatchError::StepLimit) => Err(TemplateMatchError::StepLimit),
-        Err(_) => Err(strict_err),
+        Err(e) => Err(e),
     }
 }
 
+/// A name for messages. Unnamed atoms (tests) are shown by index.
+fn label(g: &Graph, i: usize) -> String {
+    if g.names[i].is_empty() {
+        format!("atom {i}")
+    } else {
+        g.names[i].clone()
+    }
+}
+
+/// The template parent of the template hydrogen with this name, if the template has one.
+fn template_parent_of_hydrogen(tpl: &Graph, name: &str) -> Option<usize> {
+    if name.is_empty() {
+        return None;
+    }
+    let j = (0..tpl.names.len()).find(|&j| tpl.names[j] == name && tpl.elements[j] == "H")?;
+    tpl.bonds[j].first().copied()
+}
+
 /// Check the hydrogens of a heavy-atom-only match. Each present hydrogen must have exactly one
-/// bond, to a heavy atom, and that atom must have a template hydrogen it can take. `indices` gives
-/// the template index of every heavy residue atom.
+/// bond, to a heavy atom, and that atom must have a template hydrogen it can take.
+///
+/// A hydrogen whose name is a template hydrogen's name must be bonded to the heavy atom that the
+/// template bonds that hydrogen to. The two heavy atoms are compared by name, so interchangeable
+/// atoms (methyls, ring atoms, the ARG NH1/NH2 pair) are not reported when the graph has
+/// matched them the other way round. A hydrogen whose name the template does not have is not a
+/// failure. `indices` gives the template index of every heavy residue atom.
 fn check_hydrogen_bonds(
     residue: &Graph,
     tpl: &Graph,
@@ -489,23 +556,46 @@ fn check_hydrogen_bonds(
         if element != "H" {
             continue;
         }
+        let hname = label(residue, h);
         let bonds = &residue.bonds[h];
         if bonds.len() != 1 || residue.external[h] != 0 {
             return Err(TemplateMatchError::HydrogenBonds(format!(
-                "hydrogen {h} has {} bonds and {} external bonds, expected one bond",
+                "hydrogen {hname} has {} bonds and {} external bonds, expected one bond",
                 bonds.len(),
                 residue.external[h]
             )));
         }
         let parent = bonds[0];
+        let pname = label(residue, parent);
+        if residue.elements[parent] == "H" {
+            return Err(TemplateMatchError::HydrogenBonds(format!(
+                "hydrogen {hname} is bonded to hydrogen {pname}"
+            )));
+        }
         let Some(t) = indices[parent] else {
             return Err(TemplateMatchError::HydrogenBonds(format!(
-                "hydrogen {h} is bonded to hydrogen {parent}"
+                "hydrogen {hname} is bonded to {pname}, which has no template atom"
             )));
         };
+        if let Some(tp) = template_parent_of_hydrogen(tpl, &residue.names[h]) {
+            let parent_name = &residue.names[parent];
+            let parent_named_in_template =
+                !parent_name.is_empty() && tpl.names.iter().any(|n| n == parent_name);
+            let mismatch = if parent_named_in_template {
+                tpl.names[tp] != *parent_name
+            } else {
+                tp != t
+            };
+            if mismatch {
+                return Err(TemplateMatchError::HydrogenBonds(format!(
+                    "hydrogen {hname} is bonded to {pname}, but its template bonds it to {}",
+                    label(tpl, tp)
+                )));
+            }
+        }
         if free[t] == 0 {
             return Err(TemplateMatchError::HydrogenBonds(format!(
-                "hydrogen {h} is bonded to atom {parent}, whose template atom has no free hydrogen"
+                "hydrogen {hname} is bonded to {pname}, whose template atom has no free hydrogen"
             )));
         }
         free[t] -= 1;
@@ -533,52 +623,76 @@ pub fn match_residue(
     match_with_retries(&residue, &tpl)
 }
 
-/// The matching policy of [`match_residue`], on graphs: full match, then the heavy-atom-only
-/// match when the template has hydrogens the residue lacks.
+/// True when the residue has fewer external bonds than its template on some atom, matched by
+/// name: a chain gap or an open end.
+fn chain_gap(residue: &Graph, tpl: &Graph) -> bool {
+    residue.names.iter().enumerate().any(|(i, name)| {
+        !name.is_empty()
+            && tpl
+                .names
+                .iter()
+                .position(|t| t == name)
+                .is_some_and(|j| residue.external[i] < tpl.external[j])
+    })
+}
+
+/// Add the chain gap to a reason that is a match failure, so that both faults are reported.
+fn with_chain_gap(err: TemplateMatchError, gap: bool) -> TemplateMatchError {
+    const NOTE: &str = "external bonds fewer than template (chain gap or open end)";
+    if !gap {
+        return err;
+    }
+    match err {
+        TemplateMatchError::NoMatch(d) => TemplateMatchError::NoMatch(format!("{d}; also {NOTE}")),
+        TemplateMatchError::HydrogenBonds(d) => {
+            TemplateMatchError::HydrogenBonds(format!("{d}; also {NOTE}"))
+        }
+        other => other,
+    }
+}
+
+/// The matching policy of [`match_residue`], on graphs. A residue with fewer hydrogens than its
+/// template is matched on its heavy atoms only, and its own error is the reason. A residue with
+/// as many hydrogens is matched in full.
 pub fn match_with_retries(
     residue: &Graph,
     tpl: &Graph,
 ) -> Result<ResidueMatch, TemplateMatchError> {
-    let mut step_limit = false;
-    let full_err = match match_full(residue, tpl) {
-        Ok((m, external_ignored)) => {
-            return Ok(ResidueMatch {
-                indices: m.into_iter().map(Some).collect(),
-                heavy_only: false,
-                external_ignored,
-            })
-        }
-        Err(TemplateMatchError::StepLimit) => {
-            step_limit = true;
-            TemplateMatchError::StepLimit
-        }
-        Err(e) => e,
-    };
-    if hydrogen_count(residue) < hydrogen_count(tpl) {
-        let (res_heavy, res_keep) = heavy_subgraph(residue);
-        let (tpl_heavy, tpl_keep) = heavy_subgraph(tpl);
-        match match_full(&res_heavy, &tpl_heavy) {
-            Ok((m, external_ignored)) => {
-                let mut indices = vec![None; residue.elements.len()];
-                for (s, &o) in res_keep.iter().enumerate() {
-                    indices[o] = Some(tpl_keep[m[s]]);
-                }
-                check_hydrogen_bonds(residue, tpl, &indices)?;
-                return Ok(ResidueMatch {
-                    indices,
-                    heavy_only: true,
-                    external_ignored,
-                });
-            }
-            Err(TemplateMatchError::StepLimit) => step_limit = true,
-            Err(_) => {}
-        }
-    }
-    if step_limit {
-        Err(TemplateMatchError::StepLimit)
+    let gap = chain_gap(residue, tpl);
+    let result = if hydrogen_count(residue) < hydrogen_count(tpl) {
+        match_heavy_only(residue, tpl)
     } else {
-        Err(full_err)
+        match_full(residue, tpl).map(|(m, external_ignored)| ResidueMatch {
+            indices: m.into_iter().map(Some).collect(),
+            heavy_only: false,
+            external_ignored,
+        })
+    };
+    result.map_err(|e| with_chain_gap(e, gap))
+}
+
+/// The heavy-atom-only match, with the hydrogens that are present checked.
+fn match_heavy_only(residue: &Graph, tpl: &Graph) -> Result<ResidueMatch, TemplateMatchError> {
+    let (res_heavy, res_keep) = heavy_subgraph(residue);
+    let (tpl_heavy, tpl_keep) = heavy_subgraph(tpl);
+    if res_heavy.elements.len() != tpl_heavy.elements.len() {
+        return Err(TemplateMatchError::NoMatch(format!(
+            "heavy atoms: {} residue atoms, {} template atoms",
+            res_heavy.elements.len(),
+            tpl_heavy.elements.len()
+        )));
     }
+    let (m, external_ignored) = match_full(&res_heavy, &tpl_heavy)?;
+    let mut indices = vec![None; residue.elements.len()];
+    for (s, &o) in res_keep.iter().enumerate() {
+        indices[o] = Some(tpl_keep[m[s]]);
+    }
+    check_hydrogen_bonds(residue, tpl, &indices)?;
+    Ok(ResidueMatch {
+        indices,
+        heavy_only: true,
+        external_ignored,
+    })
 }
 
 #[cfg(test)]
@@ -593,6 +707,7 @@ mod tests {
         }
         Graph {
             elements: elements.iter().map(|e| e.to_string()).collect(),
+            names: vec![String::new(); elements.len()],
             bonds,
             external: external.to_vec(),
         }
@@ -753,7 +868,7 @@ mod tests {
         let res = graph(&["C", "C", "H"], &[(0, 1), (0, 2), (1, 2)], &[0, 0, 0]);
         let err = match_with_retries(&res, &tpl).unwrap_err();
         assert!(
-            matches!(err, TemplateMatchError::HydrogenBonds(ref d) if d.contains("hydrogen 2"))
+            matches!(err, TemplateMatchError::HydrogenBonds(ref d) if d.contains("hydrogen atom 2"))
         );
     }
 
@@ -797,7 +912,8 @@ mod tests {
         let el = elements(&["C", "C", "N"]);
         let adj: HashMap<usize, Vec<usize>> =
             HashMap::from([(0, vec![1]), (1, vec![0, 2]), (2, vec![1])]);
-        let g = graph_from_adjacency(&el, &adj, 0, 2, &[false, false, false]);
+        let nm = vec![String::new(); 3];
+        let g = graph_from_adjacency(&el, &nm, &adj, 0, 2, &[false, false, false]);
         assert_eq!(g.bonds, vec![vec![1], vec![0]]);
         assert_eq!(g.external, vec![0, 1]);
     }
@@ -809,7 +925,8 @@ mod tests {
         let el = elements(&["C", "C", "O"]);
         let adj: HashMap<usize, Vec<usize>> =
             HashMap::from([(0, vec![1]), (1, vec![0, 2]), (2, vec![1])]);
-        let g = graph_from_adjacency(&el, &adj, 0, 2, &[false, false, true]);
+        let nm = vec![String::new(); 3];
+        let g = graph_from_adjacency(&el, &nm, &adj, 0, 2, &[false, false, true]);
         assert_eq!(g.bonds, vec![vec![1], vec![0]]);
         assert_eq!(g.external, vec![0, 0]);
     }
@@ -824,8 +941,149 @@ mod tests {
     }
 
     #[test]
-    fn template_atom_without_an_element_is_invalid() {
-        let err = template_graph_from("XXX", &[("C1", "")], &[], &[]).unwrap_err();
-        assert!(matches!(err, TemplateMatchError::InvalidTemplate(ref d) if d.contains("C1")));
+    fn template_atom_without_an_element_is_reported_with_its_name() {
+        // A virtual site, as the M atom of a four-point water: not an error, the residue is listed.
+        let err = template_graph_from("HOH", &[("O", "O"), ("M", "")], &[], &[]).unwrap_err();
+        assert!(matches!(err, TemplateMatchError::NoElement(ref d) if d == "HOH:M"));
+        assert_eq!(err.reason(), "template atom without an element: HOH:M");
+    }
+
+    #[test]
+    fn template_bond_to_an_absent_atom_is_invalid_even_with_a_virtual_site() {
+        let err =
+            template_graph_from("HOH", &[("O", "O"), ("M", "")], &[("O", "HX")], &[]).unwrap_err();
+        assert!(matches!(err, TemplateMatchError::InvalidTemplate(ref d) if d.contains("HX")));
+    }
+
+    /// A graph with atom names. The names decide the hydrogen checks.
+    fn named(
+        elements: &[&str],
+        names: &[&str],
+        edges: &[(usize, usize)],
+        external: &[usize],
+    ) -> Graph {
+        let mut g = graph(elements, edges, external);
+        g.names = names.iter().map(|n| n.to_string()).collect();
+        g
+    }
+
+    #[test]
+    fn hydrogen_bonded_to_a_differently_named_heavy_atom_is_reported() {
+        // Template: CB (0) bonded to CG (1) and HB2 (2); CG bonded to HG (3). The residue has HB2
+        // on CG, where HG would be, and no HG. CG has a free template hydrogen slot, so a count of
+        // slots alone accepts it. The name says that HB2 belongs to CB.
+        let tpl = named(
+            &["C", "C", "H", "H"],
+            &["CB", "CG", "HB2", "HG"],
+            &[(0, 1), (0, 2), (1, 3)],
+            &[0, 0, 0, 0],
+        );
+        let res = named(
+            &["C", "C", "H"],
+            &["CB", "CG", "HB2"],
+            &[(0, 1), (1, 2)],
+            &[0, 0, 0],
+        );
+        match match_with_retries(&res, &tpl) {
+            Err(TemplateMatchError::HydrogenBonds(d)) => {
+                assert!(
+                    d.contains("HB2") && d.contains("CG") && d.contains("CB"),
+                    "{d}"
+                );
+            }
+            other => panic!("expected a hydrogen-bond error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn methyl_carbons_matched_the_other_way_round_are_not_reported() {
+        // Template: CG (0) bonded to CD1 (1) and CD2 (2); CD1 carries HD11 (3), CD2 carries HD21 (4).
+        // The residue lists CD2 before CD1 and has only HD21, on CD2. If the graph puts residue
+        // CD2 on template CD1, the hydrogen still belongs to its own carbon by name.
+        let tpl = named(
+            &["C", "C", "C", "H", "H"],
+            &["CG", "CD1", "CD2", "HD11", "HD21"],
+            &[(0, 1), (0, 2), (1, 3), (2, 4)],
+            &[0, 0, 0, 0, 0],
+        );
+        let res = named(
+            &["C", "C", "C", "H"],
+            &["CG", "CD2", "CD1", "HD21"],
+            &[(0, 1), (0, 2), (1, 3)],
+            &[0, 0, 0, 0],
+        );
+        let m = match_with_retries(&res, &tpl).expect("swapped methyls are not an error");
+        assert!(m.heavy_only);
+        assert_eq!(
+            m.indices[1],
+            Some(1),
+            "the swap must happen for this test to bite"
+        );
+    }
+
+    #[test]
+    fn heavy_only_failure_reports_heavy_atom_counts() {
+        // Template: A0-B1 with HA on A and HB on B. The residue has one heavy atom and no hydrogen.
+        let tpl = named(
+            &["C", "C", "H", "H"],
+            &["A", "B", "HA", "HB"],
+            &[(0, 1), (0, 2), (1, 3)],
+            &[0, 0, 0, 0],
+        );
+        let res = named(&["C"], &["A"], &[], &[0]);
+        let err = match_with_retries(&res, &tpl).unwrap_err();
+        assert_eq!(
+            err.reason(),
+            "no graph match: heavy atoms: 1 residue atoms, 2 template atoms"
+        );
+    }
+
+    #[test]
+    fn heavy_only_failure_reports_the_external_bond_when_that_is_the_fault() {
+        // Template: C0 with H1 and no external bond. The residue's C0 has one external bond and no
+        // hydrogen, so the external bond is the fault, and the hydrogens are not.
+        let tpl = named(&["C", "H"], &["C", "H"], &[(0, 1)], &[0, 0]);
+        let res = named(&["C"], &["C"], &[], &[1]);
+        let err = match_with_retries(&res, &tpl).unwrap_err();
+        assert!(
+            err.reason().contains("more external bonds"),
+            "{}",
+            err.reason()
+        );
+    }
+
+    #[test]
+    fn extra_heavy_bond_reports_a_bond_count() {
+        let tpl = named(
+            &["C", "C", "C"],
+            &["A", "B", "C"],
+            &[(0, 1), (1, 2)],
+            &[0, 0, 0],
+        );
+        let res = named(
+            &["C", "C", "C"],
+            &["A", "B", "C"],
+            &[(0, 1), (1, 2), (0, 2)],
+            &[0, 0, 0],
+        );
+        let err = match_with_retries(&res, &tpl).unwrap_err();
+        assert!(err.reason().contains("number of bonds"), "{}", err.reason());
+    }
+
+    #[test]
+    fn chain_gap_with_a_second_fault_reports_both() {
+        // Template: A (0) has one external bond, and is bonded to B (1). The residue's A has none
+        // (a gap), and the residue has an extra atom N that the template lacks.
+        let tpl = named(&["C", "C"], &["A", "B"], &[(0, 1)], &[1, 0]);
+        let res = named(
+            &["C", "C", "N"],
+            &["A", "B", "X"],
+            &[(0, 1), (1, 2)],
+            &[0, 0, 0],
+        );
+        let err = match_with_retries(&res, &tpl).unwrap_err();
+        let reason = err.reason();
+        assert!(reason.contains("3 residue atoms"), "{reason}");
+        assert!(reason.contains("chain gap or open end"), "{reason}");
     }
 }
