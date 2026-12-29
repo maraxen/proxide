@@ -536,7 +536,7 @@ _TWO_MODEL_TWO_CHAIN_PDB = (
     "ENDMDL\n"
     "END\n"
 )
-# The same file with one hydrogen per residue, so the input already carries its hydrogens.
+# The same file with one extra hydrogen (model 1, chain A, residue 1), so the input has hydrogens.
 _TWO_MODEL_TWO_CHAIN_PDB_WITH_H = (
     _TWO_MODEL_TWO_CHAIN_PDB.replace(
         "ATOM      2  CA  ALA A   1       1.458   0.000   0.000",
@@ -579,6 +579,10 @@ def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_
         pdb_path,
         OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True),
         use_jax=False,
+    )
+    # A placement that adds nothing must fail here, not pass the comparisons below.
+    assert protein.elements is not None and "H" in set(np.asarray(protein.elements).tolist()), (
+        "placement added no hydrogens"
     )
     coords = np.asarray(protein.coordinates)
     assert coords.shape == (2, 2, 37, 3)

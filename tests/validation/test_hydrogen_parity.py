@@ -58,6 +58,10 @@ def test_hydrogen_counts():
         infer_bonds=True # Ensure bonds are inferred internally (though add_hydrogens does it effectively)
     )
     result = parse_with_placement(parse_structure, pdb_path, spec)
+    # A placement that adds nothing must fail here, not pass the comparisons below.
+    assert result.elements is not None and "H" in set(np.asarray(result.elements).tolist()), (
+        "placement added no hydrogens"
+    )
     
     # Handle Full format output (now flat)
     coords = np.array(result.coordinates)
@@ -206,6 +210,10 @@ def test_relaxation_consistency():
     # 1. Add H without relax
     spec_raw = OutputSpec(add_hydrogens=True, relax_hydrogens=False, coord_format=CoordFormat.Full)
     res_raw = parse_with_placement(parse_structure, pdb_path, spec_raw)
+    # A placement that adds nothing must fail here, not pass the comparisons below.
+    assert res_raw.elements is not None and "H" in set(np.asarray(res_raw.elements).tolist()), (
+        "placement added no hydrogens"
+    )
     
     # 2. Add H WITH relax
     spec_relax = OutputSpec(add_hydrogens=True, relax_hydrogens=True, relax_max_iterations=50, coord_format=CoordFormat.Full)
