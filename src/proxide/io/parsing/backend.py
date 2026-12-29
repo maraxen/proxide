@@ -211,6 +211,19 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_res_names = _slice_seq(obj.res_names, atom_chain_mask)
     new_atom_chain_ids = _slice_seq(obj.atom_chain_ids, atom_chain_mask)
     new_atom_res_index = _slice_if_len(obj.atom_res_index, atom_chain_mask, n_atoms)
+    # Residue rows name rows of the residue arrays, which were just filtered by res_mask. Renumber
+    # them to the kept rows; -1 (no residue row) stays -1. Without res_mask the rows are unknown.
+    new_atom_residue_rows = None
+    if obj.atom_residue_rows is not None and res_mask is not None:
+      old_rows = np.asarray(obj.atom_residue_rows)[atom_chain_mask].astype(np.int64)
+      old_to_new_res = np.full(len(res_mask), -1, dtype=np.int64)
+      old_to_new_res[res_mask] = np.arange(int(res_mask.sum()))
+      if len(res_mask) == 0:
+        new_atom_residue_rows = np.full(len(old_rows), -1, dtype=np.int32)
+      else:
+        new_atom_residue_rows = np.where(
+          old_rows >= 0, old_to_new_res[np.maximum(old_rows, 0)], -1
+        ).astype(np.int32)
     new_insertion_codes = _slice_seq(obj.insertion_codes, atom_chain_mask)
     new_hetero = np.asarray(obj.hetero)[atom_chain_mask] if obj.hetero is not None else None
     new_charges = _slice_if_len(obj.charges, atom_chain_mask, n_atoms)
@@ -275,6 +288,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_res_names = None
     new_atom_chain_ids = None
     new_atom_res_index = None
+    new_atom_residue_rows = None
     new_charges = None
     new_radii = None
     new_sigmas = None
@@ -290,6 +304,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
 
   return Protein(
     coordinates=new_coords,
+    atom_residue_rows=new_atom_residue_rows,
     aatype=new_aatype,
     one_hot_sequence=new_seq,
     mask=new_mask,
