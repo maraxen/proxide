@@ -76,7 +76,7 @@ print(f"Dihedrals: {len(result['dihedrals'])}")
 import _proxider
 
 spec = _proxider.OutputSpec()
-spec.add_hydrogens = True  # Add missing hydrogens
+spec.add_hydrogens = False  # True raises: Rust placement is switched off; use OpenMM Modeller.addHydrogens
 spec.relax_hydrogens = True  # Energy-minimize hydrogen positions
 
 result = priox_rs.parse_structure("protein.pdb", spec)
@@ -114,9 +114,9 @@ The Rust extension provides fragment-based hydrogen placement with optional ener
 ```python
 import _proxider
 
-# Option 1: During parsing
+# Option 1: During parsing (add_hydrogens=True raises; see the note above)
 spec = _proxider.OutputSpec()
-spec.add_hydrogens = True
+spec.add_hydrogens = False
 
 result = _proxider.parse_structure("protein.pdb", spec)
 
@@ -134,7 +134,7 @@ Energy relaxation improves hydrogen geometry using a quick energy minimization.
 import _proxider
 
 spec = _proxider.OutputSpec()
-spec.add_hydrogens = True
+spec.add_hydrogens = False  # relaxation needs placed hydrogens; placement is switched off (track 2)
 spec.relax_hydrogens = True  # OpenMM-based relaxation
 
 result = _proxider.parse_structure("protein.pdb", spec)

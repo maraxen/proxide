@@ -96,7 +96,7 @@ from proxide.physics.force_fields import resolve_force_field_path
 
 # Configure parsing options
 spec = OutputSpec(
-    # Use a file that already has its hydrogens: add_hydrogens=True gives wrong structures (see CHANGELOG)
+    # Use a file that already has its hydrogens: add_hydrogens=True raises (the Rust placement is wrong in released versions)
     add_hydrogens=False,
     infer_bonds=True,               # Infer connectivity if missing
     parameterize_md=True,           # Compute MD parameters
