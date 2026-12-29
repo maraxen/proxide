@@ -35,6 +35,12 @@ pub enum ParamError {
     )]
     UnparameterizedAtoms(usize),
 
+    #[error(
+        "{0} atom(s) have no partial charge in the force field (strict mode); see the \
+         `missing_charge_atoms` report for indices"
+    )]
+    MissingCharges(usize),
+
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
         term: &'static str,
@@ -147,7 +153,9 @@ pub struct MDParameters {
     // --- Gap reports ---
     // Each list names a place where an array above holds 0.0 only because
     // there was nothing to put there. None of them changes a numeric output.
-    /// Atoms matched to a template atom that carries no partial charge.
+    /// Atoms matched to a template atom for which no place in the force field gives a charge: no
+    /// `<NonbondedForce>` entry by type or class, and no charge in the template. Their entry in
+    /// `charges` is 0.0 and means nothing; strict mode refuses the structure instead.
     pub missing_charge_atoms: Vec<usize>,
     /// Atoms matched to a template atom with no nonbonded entry for its type
     /// or class.
@@ -701,6 +709,20 @@ pub fn parameterize_structure(
             return Err(ParamError::UnparameterizedAtoms(
                 unparameterized_atoms.len(),
             ));
+        }
+    }
+
+    // An atom with no charge in its <NonbondedForce> entry or its template holds 0.0 in the
+    // charge array, and is listed in missing_charge_atoms. Strict mode refuses that too.
+    if !missing_charge_atoms.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} atom(s) have no partial charge in the force field \
+             (the charge array holds 0.0 for them) -- see MDParameters::missing_charge_atoms",
+            missing_charge_atoms.len(),
+            n_atoms
+        );
+        if options.strict {
+            return Err(ParamError::MissingCharges(missing_charge_atoms.len()));
         }
     }
 
@@ -1385,19 +1407,22 @@ mod tests {
         // Add nonbonded params
         ff.nonbonded_params.push(NonbondedParam {
             atom_type: "N".to_string(),
-            charge: 0.0,
+            by_class: false,
+            charge: None,
             sigma: 0.325,
             epsilon: 0.711,
         });
         ff.nonbonded_params.push(NonbondedParam {
             atom_type: "CX".to_string(),
-            charge: 0.0,
+            by_class: false,
+            charge: None,
             sigma: 0.339,
             epsilon: 0.457,
         });
         ff.nonbonded_params.push(NonbondedParam {
             atom_type: "C".to_string(),
-            charge: 0.0,
+            by_class: false,
+            charge: None,
             sigma: 0.339,
             epsilon: 0.359,
         });

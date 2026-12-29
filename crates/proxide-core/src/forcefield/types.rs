@@ -139,10 +139,14 @@ pub struct ImproperTorsionParam {
 /// Nonbonded (Lennard-Jones) parameters per atom type
 #[derive(Debug, Clone)]
 pub struct NonbondedParam {
-    /// Atom type this applies to
+    /// The type name, or the class name when `by_class` is set (OpenMM's `<Atom type=..>` or
+    /// `<Atom class=..>`)
     pub atom_type: String,
-    /// Charge in elementary charge units
-    pub charge: f32,
+    /// True when the entry names a class: it applies to every type of that class
+    pub by_class: bool,
+    /// Charge in elementary charge units, absent when the entry gives none. The entry then
+    /// does not override the residue template's charge.
+    pub charge: Option<f32>,
     /// LJ sigma parameter in nm
     pub sigma: f32,
     /// LJ epsilon parameter in kJ/mol
@@ -279,6 +283,59 @@ impl ForceField {
             atom_type_map: HashMap::new(),
             residue_map: HashMap::new(),
             unread_elements: None,
+        }
+    }
+
+    /// Give each residue-template atom the charge OpenMM gives it.
+    ///
+    /// OpenMM's `NonbondedGenerator` (openmm/app/forcefield.py, `_AtomTypeParameters.registerAtom`)
+    /// writes every `<NonbondedForce><Atom>` entry into `paramsForType[t]` for each type `t` it
+    /// names, in document order, so the last matching entry wins whether it names a type or a
+    /// class. `getAtomParameters` then takes that entry's charge, and falls back to the residue
+    /// template's charge only when the entry has none. A template atom keeps its own charge when
+    /// no entry gives one, and is `None` when neither place does.
+    pub fn resolve_nonbonded_charges(&mut self) {
+        let ForceField {
+            atom_types,
+            nonbonded_params,
+            residue_templates,
+            ..
+        } = self;
+        let classes: HashMap<&str, &str> = atom_types
+            .iter()
+            .map(|t| (t.name.as_str(), t.class.as_str()))
+            .collect();
+        // (document index, charge) of the last charged entry for each name
+        let mut by_type: HashMap<&str, (usize, f32)> = HashMap::new();
+        let mut by_class: HashMap<&str, (usize, f32)> = HashMap::new();
+        for (index, entry) in nonbonded_params.iter().enumerate() {
+            let Some(charge) = entry.charge else {
+                continue;
+            };
+            let table = if entry.by_class {
+                &mut by_class
+            } else {
+                &mut by_type
+            };
+            table.insert(entry.atom_type.as_str(), (index, charge));
+        }
+        for template in residue_templates.iter_mut() {
+            for atom in template.atoms.iter_mut() {
+                // A type missing from AtomTypes is its own class, as in md_params
+                let class = classes
+                    .get(atom.atom_type.as_str())
+                    .copied()
+                    .unwrap_or(atom.atom_type.as_str());
+                let winner = match (by_type.get(atom.atom_type.as_str()), by_class.get(class)) {
+                    (Some(t), Some(c)) => Some(if t.0 > c.0 { t } else { c }),
+                    (Some(t), None) => Some(t),
+                    (None, Some(c)) => Some(c),
+                    (None, None) => None,
+                };
+                if let Some(&(_, charge)) = winner {
+                    atom.charge = Some(charge);
+                }
+            }
         }
     }
 
