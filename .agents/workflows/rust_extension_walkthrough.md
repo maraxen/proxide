@@ -109,8 +109,8 @@ print(f"Charges: {system.charges.shape}")
 
 ## Hydrogen Addition
 
-The Rust extension's fragment-based hydrogen placement is switched off: `add_hydrogens=True` raises
-in proxide 0.3.1 and earlier. Add hydrogens with OpenMM's `Modeller.addHydrogens` first.
+The Rust extension's fragment-based hydrogen placement is wrong and switched off: `add_hydrogens=True`
+raises. Add hydrogens with OpenMM's `Modeller.addHydrogens` first.
 
 ```python
 import _proxider

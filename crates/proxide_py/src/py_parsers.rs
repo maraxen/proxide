@@ -28,7 +28,7 @@ const COL_EXCEPTION_EPSILON: usize = 2;
 /// The refusal text for `add_hydrogens=True`. Python reads it from
 /// `_proxider.ADD_HYDROGENS_REFUSED`; there is no second copy of the wording.
 pub const ADD_HYDROGENS_REFUSED: &str = "add_hydrogens=True is refused: hydrogen placement is \
-wrong in proxide 0.3.1 and earlier (it adds too few hydrogens, or duplicates them). OpenMM's \
+wrong and switched off (it adds too few hydrogens, or duplicates them). OpenMM's \
 Modeller.addHydrogens places them correctly: add them with that, then pass add_hydrogens=False.";
 
 /// Refuse a spec that asks for the Rust hydrogen placement. Runs before any I/O.

@@ -40,7 +40,7 @@ pub struct HydrogenReport {
 /// 4. Places via NeRF using CHARMM ideal bond lengths/angles
 /// 5. Appends H atom with unique serial
 ///
-/// Its coordinates are approximate and not usable for simulation (debt 4544). The Python
+/// Its coordinates are approximate and not usable for simulation. The Python
 /// extension (`proxide_py`) does not depend on this crate, so Python cannot reach it.
 pub struct HydrogenSanitizer<'a> {
     topology: &'a mut Topology,
