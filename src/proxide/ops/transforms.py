@@ -863,6 +863,21 @@ def _warn_lost_joined_fields(proteins: Sequence[Protein], joined: Protein) -> No
     )
 
 
+def _agreed_unread_force_field_elements(proteins: Sequence[Protein]) -> tuple[str, ...] | None:
+  """The skipped force-field elements of a batch. Kept when every protein agrees; otherwise None,
+  because no single list describes the batch."""
+  values = {p.unread_force_field_elements for p in proteins}
+  if len(values) <= 1:
+    return next(iter(values), None)
+  warnings.warn(
+    "proteins were parsed with different skipped force-field elements; "
+    "unread_force_field_elements is set to None for the batch",
+    UserWarning,
+    stacklevel=3,
+  )
+  return None
+
+
 def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
   """Concatenate proteins for inter-chain mode (pass_mode='inter').
 
@@ -992,9 +1007,18 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     all_chain_ids.extend(names + [""] * (span - len(names)))
   string_fields = sorted(
     {name for p in proteins for name in _string_valued_field_names(p)}
-    - {"residue_names", "insertion_codes", "chain_ids", "format", "source", "numbering"}
+    - {
+      "residue_names",
+      "insertion_codes",
+      "chain_ids",
+      "format",
+      "source",
+      "numbering",
+      "unread_force_field_elements",
+    }
   )
-  meta_fields = ("format", "source", "numbering")
+  # unread_force_field_elements is kept when all inputs agree; else the join names it as lost.
+  meta_fields = ("format", "source", "numbering", "unread_force_field_elements")
   meta: dict[str, Any] = {
     name: getattr(proteins[0], name)
     if all(getattr(p, name) == getattr(proteins[0], name) for p in proteins)
@@ -1484,6 +1508,7 @@ def _stack_padded_proteins(
       missing_nonbonded_atoms=None,
       missing_bond_params=None,
       missing_angle_params=None,
+      unread_force_field_elements=None,
     )
     for p in padded_proteins
   ]
@@ -1546,6 +1571,7 @@ def _stack_padded_proteins(
     chain_ids=chain_ids_per_row,
     residue_names=residue_names_per_row,
     insertion_codes=insertion_codes_per_row,
+    unread_force_field_elements=_agreed_unread_force_field_elements(padded_proteins),
   )
 
 

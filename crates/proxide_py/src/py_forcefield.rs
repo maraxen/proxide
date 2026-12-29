@@ -7,12 +7,19 @@ use pyo3::types::PyDict;
 
 /// Load a force field from an OpenMM-style XML file
 ///
+/// `allow_unread_elements` loads the elements proxide does not read and lists them in
+/// `unread_force_field_elements`. Off by default: such a file is refused.
+///
 /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
 #[pyfunction]
-pub fn load_forcefield(path: String) -> PyResult<PyObject> {
+#[pyo3(signature = (path, allow_unread_elements = false))]
+pub fn load_forcefield(path: String, allow_unread_elements: bool) -> PyResult<PyObject> {
     Python::with_gil(|py| {
+        let options = forcefield::ParseOptions {
+            allow_unread_elements,
+        };
         let ff = py
-            .allow_threads(|| forcefield::parse_forcefield_xml(&path))
+            .allow_threads(|| forcefield::parse_forcefield_xml_with(&path, options))
             .map_err(|e| {
                 pyo3::exceptions::PyValueError::new_err(format!(
                     "Force field parsing failed: {}",
@@ -33,6 +40,12 @@ pub fn load_forcefield(path: String) -> PyResult<PyObject> {
         dict.set_item("num_nonbonded_params", ff.nonbonded_params.len())?;
         dict.set_item("num_gbsa_obc_params", ff.gbsa_obc_params.len())?;
         dict.set_item("has_cmap", ff.cmap_data.is_some())?;
+        dict.set_item(
+            "unread_force_field_elements",
+            ff.unread_elements
+                .as_ref()
+                .map(|names| pyo3::types::PyTuple::new_bound(py, names)),
+        )?;
 
         // Atom types as list of dicts
         let mut atom_types = Vec::with_capacity(ff.atom_types.len());

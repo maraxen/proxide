@@ -693,7 +693,11 @@ pub fn parse_structure(
             if let Some(ref unk) = cached.unk_residues {
                 warn_unk_atom37(py, unk)?;
             }
-            return cached.to_py_dict(py).map(|d| d.into_py(py));
+            // Caching is off for parameterize_md, so a cached structure read no force
+            // field: nothing was skipped, and the key is None as on a fresh parse without one.
+            let dict = cached.to_py_dict(py)?;
+            dict.set_item("unread_force_field_elements", py.None())?;
+            return Ok(dict.into_py(py));
         }
     }
 
@@ -888,6 +892,8 @@ fn process_models(
 
     // Store parameterized structure for later output
     let mut md_params = None;
+    // Elements of the force field that proxide skipped, when the spec allows it
+    let mut unread_force_field_elements: Option<Vec<String>> = None;
 
     // --- MD Parameterization (Moved Up) ---
     // Parameterize *before* formatting/features so we can use the parameters
@@ -895,14 +901,18 @@ fn process_models(
         if let Some(ref ff_path) = spec.force_field {
             log::debug!("Parameterizing structure with {}", ff_path);
 
+            let options = forcefield::ParseOptions {
+                allow_unread_elements: spec.allow_unread_elements,
+            };
             let ff = py
-                .allow_threads(|| forcefield::parse_forcefield_xml(ff_path))
+                .allow_threads(|| forcefield::parse_forcefield_xml_with(ff_path, options))
                 .map_err(|e| {
                     pyo3::exceptions::PyValueError::new_err(format!(
                         "Force field parsing failed: {}",
                         e
                     ))
                 })?;
+            unread_force_field_elements = Some(ff.unread_elements.clone().unwrap_or_default());
 
             let param_options = physics::md_params::ParamOptions {
                 auto_terminal_caps: spec.auto_terminal_caps,
@@ -1561,6 +1571,14 @@ fn process_models(
 
         dict_bound.set_item("vdw_features", array)?;
     }
+
+    // Force-field elements skipped on purpose: None when no force field was read, else a tuple
+    dict_bound.set_item(
+        "unread_force_field_elements",
+        unread_force_field_elements
+            .as_ref()
+            .map(|names| pyo3::types::PyTuple::new_bound(py, names)),
+    )?;
 
     // --- Output MD Parameters ---
     if let Some(params) = md_params {

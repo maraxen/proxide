@@ -252,6 +252,11 @@ pub struct ForceField {
 
     /// Residue name → template index
     pub residue_map: HashMap<String, usize>,
+    /// Direct children of the root that were skipped and allowed by
+    /// [`ParseOptions::allow_unread_elements`], as `root/element` paths. `None` when the
+    /// force field was not read from a file, so the list is unknown. A read file gives a list,
+    /// empty when nothing was skipped.
+    pub unread_elements: Option<Vec<String>>,
 }
 
 impl ForceField {
@@ -273,6 +278,7 @@ impl ForceField {
             cmap_data: None,
             atom_type_map: HashMap::new(),
             residue_map: HashMap::new(),
+            unread_elements: None,
         }
     }
 
