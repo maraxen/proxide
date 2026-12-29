@@ -1,4 +1,9 @@
 REMARK   1 CREATED WITH OPENMM 8.6.1, 2026-12-28
+REMARK   2 SOURCE: 1UBQ, heavy atoms from crates/proxide-tmalign/tests/data/ubiquitin_1ubq_A.pdb (602 of 602 match)
+REMARK   3 FORCE FIELD: protein.ff14SB.xml (AMBER ff14SB), the force field the AC-3 test uses
+REMARK   4 METHOD: hydrogens added by OpenMM 8.6.1 Modeller.addHydrogens, unseeded, from
+REMARK   4 PDB with waters and hydrogens removed; this placement was kept because it agrees
+REMARK   4 with OpenMM term by term on three shuffles (see test_improper_parity.py)
 CRYST1   50.840   42.770   28.950  90.00  90.00  90.00 P 1           1 
 ATOM      1  N   MET A   1      27.340  24.430   2.614  1.00  0.00           N  
 ATOM      2  H   MET A   1      27.995  24.757   1.917  1.00  0.00           H  

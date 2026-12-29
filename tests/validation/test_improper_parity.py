@@ -44,8 +44,19 @@ FORCE_FIELDS = {
 
 
 def _protonated_pdb(structure: Path, ff_xml: Path, out_dir: Path) -> Path:
-    """Strip waters and hydrogens, then rebuild hydrogens with OpenMM's Modeller."""
+    """Strip waters and hydrogens, then rebuild hydrogens with OpenMM's Modeller.
+
+    The seed and the Reference platform make the placement repeatable (as in
+    test_openmm_export_parity._add_hydrogens). Rare placements put a hydrogen within bonding
+    distance of a heavy atom it does not belong to; see PROTONATED below.
+    """
+    import random
+
+    import openmm
     from openmm import app
+
+    random.seed(0)
+    platform = openmm.Platform.getPlatformByName("Reference")
 
     source = app.PDBxFile(str(structure)) if structure.suffix == ".cif" else app.PDBFile(str(structure))
     modeller = app.Modeller(source.topology, source.positions)
@@ -53,7 +64,7 @@ def _protonated_pdb(structure: Path, ff_xml: Path, out_dir: Path) -> Path:
     modeller.delete(
         [a for a in modeller.topology.atoms() if a.element is not None and a.element.symbol == "H"]
     )
-    modeller.addHydrogens(app.ForceField(str(ff_xml)))
+    modeller.addHydrogens(app.ForceField(str(ff_xml)), platform=platform)
     out = out_dir / f"{structure.stem}_{ff_xml.stem}.pdb"
     with open(out, "w") as handle:
         app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
@@ -190,16 +201,13 @@ class TestImproperParity:
         )
 
 
-# --- Atom-order behaviour (B1 ruling, 2026-12-23) -------------------------------------------
+# --- Atom-order behaviour ---------------------------------------------------------------
 #
-# Proxide takes an atom's template index from its name. OpenMM maps atoms to template
-# positions with its own residue matcher. For `amber` ordering the two can disagree when a
-# file lists interchangeable atoms in an order other than the template's, so the written
-# order of some impropers, and hence energies and forces, differ slightly. Files written in
-# template order match. The known difference is documented in the CHANGELOG and the user
-# docs. What holds, and is pinned here, is that proxide's result does not depend on the order
-# in which the input file lists the two hydrogens of one ARG NH1/NH2 group, once atoms are
-# matched by name.
+# Proxide takes each atom's template index from a graph match, as OpenMM does, so the impropers
+# do not depend on the order in which the file lists a residue's atoms. The tests above shuffle
+# whole structures and check that proxide agrees with OpenMM term by term. The test below
+# checks that exchanging the two hydrogens of one ARG NH1/NH2 group does not change proxide's
+# named impropers.
 
 
 def _named_terms(torsions, names):
@@ -324,9 +332,12 @@ PROTONATED = {
 }
 
 
+SHUFFLED = ("1UBQ", "1CRN", "TIM")
+
+
 @requires_optional("openmm", extra="openmm")
 @pytest.mark.parametrize("seed", [1, 2, 3])
-@pytest.mark.parametrize("structure_name", sorted(PROTONATED))
+@pytest.mark.parametrize("structure_name", SHUFFLED)
 def test_shuffled_residue_atoms_match_openmm_by_name(tmp_path: Path, structure_name: str, seed: int):
     """AC-3: OpenMM and proxide agree on every improper when atoms are listed out of order.
 
@@ -335,7 +346,11 @@ def test_shuffled_residue_atoms_match_openmm_by_name(tmp_path: Path, structure_n
     energy of proxide's terms, evaluated by OpenMM, must also match OpenMM's own energy.
     """
     ff_xml = FORCE_FIELDS["ff14SB"]
-    shuffled = _shuffle_residue_atoms(PROTONATED[structure_name], tmp_path, seed)
+    if structure_name in PROTONATED:
+        source = PROTONATED[structure_name]
+    else:
+        source = _protonated_pdb(STRUCTURES[structure_name], ff_xml, tmp_path)
+    shuffled = _shuffle_residue_atoms(source, tmp_path, seed)
 
     reference, positions, ref_names = _openmm_impropers(shuffled, ff_xml, tmp_path)
     proxide, names, n_atoms = _proxide_impropers(shuffled, ff_xml)
@@ -355,11 +370,11 @@ def test_shuffled_residue_atoms_match_openmm_by_name(tmp_path: Path, structure_n
 
 @requires_optional("openmm", extra="openmm")
 def test_arg_hydrogen_file_order_matches_openmm_on_swapped_file(tmp_path: Path):
-    """Swapping HH11 and HH12 of the first ARG changes nothing about the agreement with OpenMM.
+    """Swapping HH11 and HH12 of the first ARG keeps proxide in agreement with OpenMM.
 
-    This replaces a test that pinned the old order dependence (the type-signature cache reused
-    positions from whichever candidate came first). OpenMM's own mapping depends on file order
-    too, so the check is agreement with OpenMM on the swapped file, not invariance.
+    Both files are checked against OpenMM term by term, by atom name. OpenMM's own mapping
+    depends on file order too, so this checks agreement on each file, not invariance of the
+    result under the swap.
     """
     ff_xml = FORCE_FIELDS["ff14SB"]
     pdb = _protonated_pdb(STRUCTURES["1UBQ"], ff_xml, tmp_path)

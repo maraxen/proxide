@@ -23,17 +23,30 @@ is not the topology-only list.
 Atom order with ``amber`` ordering
 ----------------------------------
 
-Proxide takes an atom's residue-template index from its name in the template. OpenMM maps
-atoms to template positions with its own residue matcher. The two agree when a file lists the
-atoms of a residue in template order.
+Proxide takes each atom's residue-template index from a graph match, as OpenMM does. The
+residue's elements, bonds and external bonds are matched to the template's, so interchangeable
+atoms (the two ARG NH1/NH2 hydrogens, PHE and TYR ring atoms, LEU and VAL methyls, methylene
+hydrogens) get the index OpenMM gives them, whatever order the file lists them in. On shuffled
+copies of 1UBQ, 1CRN and triosephosphate isomerase (``protein.ff14SB.xml``), every improper term
+agrees with OpenMM's by atom name, and the energies agree within 1e-3 kJ/mol.
 
-They can disagree when the file lists interchangeable atoms in another order: the two ARG
-NH1/NH2 hydrogens (HH11/HH12, HH21/HH22), PHE and TYR ring atoms, LEU and VAL methyls, and
-methylene hydrogens. Then the written order of some impropers differs from OpenMM's, and so do
-their energies and forces. The difference is small: on yeast triosephosphate isomerase with
-``protein.ff14SB.xml``, exchanging the HH11 and HH12 lines of the first ARG changes the
-OpenMM energy by 0.034 kJ/mol. Files in template order match OpenMM.
+A residue whose graph match fails keeps the name-based index. It is listed in
+``Protein.unmatched_template_residues`` with a reason:
 
-Proxide keeps the name-based index on purpose. Its result is still not independent of atom order:
-the type-signature cache also depends on it, so exchanging that pair of lines changes proxide's
-own named impropers for 1UBQ with ``protein.ff14SB.xml``.
+- no graph match: an element or bond count differs from the template, or a bond between matched
+  atoms is missing or extra, or some atom has more external bonds than its template atom (for
+  example a bond to a metal or ligand that the template does not have);
+- a search that needs more than 100,000 checks;
+- when some hydrogens are absent, a present hydrogen that does not have exactly one bond, to the
+  heavy atom its template gives it.
+
+A residue with fewer external bonds than its template (a chain gap or an open chain end) is
+matched with external bonds ignored. Its graph index is kept, and it is listed with the reason
+``external bonds ignored: chain gap or open end``.
+
+A template that is itself faulty (a bond names an atom it does not have, or an atom type has no
+element) is an error, not a listed residue.
+
+A file whose hydrogen names do not match the template (for example PDB v2 names) can now get
+hydrogens assigned in terminal and renamed residues, and in repeated chains. Its charges, atom
+types and parameters can therefore change compared with earlier releases.

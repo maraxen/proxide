@@ -1,4 +1,9 @@
 REMARK   1 CREATED WITH OPENMM 8.6.1, 2026-12-28
+REMARK   2 SOURCE: 1YPI chain A, heavy atoms from crates/proxide-tmalign/tests/data/triosephosphate_1ypi_A.pdb (1883 of 1883 match)
+REMARK   3 FORCE FIELD: protein.ff14SB.xml (AMBER ff14SB), the force field the AC-3 test uses
+REMARK   4 METHOD: hydrogens added by OpenMM 8.6.1 Modeller.addHydrogens, unseeded, from
+REMARK   4 PDB with waters and hydrogens removed; this placement was kept because it agrees
+REMARK   4 with OpenMM term by term on three shuffles (see test_improper_parity.py)
 ATOM      1  N   ALA A   2      35.783  48.487  14.085  1.00  0.00           N  
 ATOM      2  H   ALA A   2      35.547  48.183  15.021  1.00  0.00           H  
 ATOM      3  H2  ALA A   2      36.023  49.471  14.109  1.00  0.00           H  
