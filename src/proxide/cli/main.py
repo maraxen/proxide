@@ -212,7 +212,7 @@ def convert(
     False,
     "--add-hydrogens",
     "-a",
-    help="Refused: Rust hydrogen placement is wrong in released versions. "
+    help="Refused: the Rust hydrogen placement is wrong in proxide 0.3.1 and earlier. "
     "Use OpenMM's Modeller.addHydrogens, then leave this off.",
   ),
   infer_bonds: bool = typer.Option(True, "--infer-bonds", "-i", help="Infer bond connectivity"),

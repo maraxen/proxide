@@ -33,14 +33,15 @@ pub struct HydrogenReport {
 
 /// HydrogenSanitizer places missing hydrogen atoms using force field templates.
 ///
-/// Its coordinates are approximate and not usable for simulation (debt 4544). The Python
-/// extension (`proxide_py`) does not depend on this crate, so Python cannot reach it.
 /// For each residue, it:
 /// 1. Retrieves the FF residue template
 /// 2. Computes set difference: template H atoms NOT present = H to place
 /// 3. For each missing H: finds parent heavy atom and classifies geometry
 /// 4. Places via NeRF using CHARMM ideal bond lengths/angles
 /// 5. Appends H atom with unique serial
+///
+/// Its coordinates are approximate and not usable for simulation (debt 4544). The Python
+/// extension (`proxide_py`) does not depend on this crate, so Python cannot reach it.
 pub struct HydrogenSanitizer<'a> {
     topology: &'a mut Topology,
     ff: &'a ForceField,

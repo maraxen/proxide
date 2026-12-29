@@ -103,7 +103,7 @@ pub struct OutputSpec {
 
     // Processing
     /// Must be false. The parsers refuse `true`: the Rust hydrogen placement is wrong in
-    /// released versions (track 2). Add hydrogens with OpenMM's `Modeller.addHydrogens`.
+    /// proxide 0.3.1 and earlier. Add hydrogens with OpenMM's `Modeller.addHydrogens`.
     pub add_hydrogens: bool,
     pub hydrogen_source: HydrogenSource,
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.

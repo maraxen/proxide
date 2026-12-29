@@ -11,9 +11,9 @@ Deviation from the fixer prompt's literal wording, reported per task
 instructions: the prompt says "calling proxide's parse_input", but
 `proxide.io.parsing.dispatch.parse_input` routes .cif/.pdb through
 `backend.load_rust` -> `_proxider.parse_structure`, which applies
-`remove_solvent=True` by default, with `add_hydrogens=False` (the Rust placement is off), and reduces the
+`remove_solvent=True` and `add_hydrogens=False` by default, and reduces the
 result to a residue-level atom37 `Protein` -- its atom count is structurally
-NOT comparable to a raw ATOM/HETATM row count (hydrogens are added, HOH
+NOT comparable to a raw ATOM/HETATM row count (HOH
 removed, atoms bucketed into a fixed 37-slot layout). `test_rust_integration.py`
 already establishes the precedent for this exact kind of raw-count assertion
 via `proxide.io.parsing.backend.parse_pdb_raw_rust`/`parse_mmcif_rust` (the

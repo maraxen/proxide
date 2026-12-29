@@ -379,7 +379,7 @@ def load_rust(
   """Load a protein structure using the Rust extension.
 
   ``add_hydrogens=True`` is refused with ``ValueError``: the Rust hydrogen placement is
-  wrong in released versions. Add hydrogens with OpenMM's ``Modeller.addHydrogens`` first.
+  wrong in proxide 0.3.1 and earlier. Add hydrogens with OpenMM's ``Modeller.addHydrogens`` first.
 
   This function serves as the primary entry point for the global `load_structure` dispatch,
   routing file loading to the appropriate Rust parser.
@@ -400,7 +400,7 @@ def load_rust(
         ``str(resolve_force_field_path("protein.ff14SB.xml"))``. A bare file name is not
         looked up in the shipped assets.
       add_hydrogens: Must be False. ``True`` raises ``ValueError`` (the Rust placement is
-        wrong in released versions); default False.
+        wrong in proxide 0.3.1 and earlier); default False.
       infer_bonds: Whether to infer bond connectivity (default: False).
       return_type: target class ("Protein" or "AtomicSystem").
       output_format_target: Target format hint ("mpnn" or "general").
@@ -757,8 +757,8 @@ def parse_structure(
       2.  **Altloc Resolution**: Duplicate atom rows are resolved in Rust according to
           ``altloc`` / ``spec.altloc`` (default ``"occupancy"``) before formatting.
       3.  **Parsing**: Reads structure into Rust logic representation.
-      4.  **Correction**: Adds hydrogens, infers bonds, or parameterizes MD if requested
-          in ``spec``.
+      4.  **Correction**: Infers bonds or parameterizes MD if requested in ``spec``.
+          ``add_hydrogens=True`` raises ``ValueError``: the Rust placement is switched off.
       5.  **Conversion**: Returns a Python ``Protein`` object with JAX arrays.
 
   Args:

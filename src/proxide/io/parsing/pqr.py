@@ -137,12 +137,14 @@ def load_pqr(
       populate_physics: Unused (PQR already has physics params)
       force_field_name: Unused
       return_type: Ignored - PQR always returns AtomicSystem
-      **kwargs: Additional arguments (ignored)
+      **kwargs: Additional arguments. ``add_hydrogens=True`` raises ``ValueError``; other
+          arguments are ignored.
 
   Yields:
       AtomicSystem objects with charges and radii
 
   Raises:
+      ValueError: If ``add_hydrogens=True`` (the Rust placement is switched off).
       ParsingError: If parsing fails
 
   """

@@ -99,7 +99,7 @@ def _contradiction_warnings(record) -> list[str]:
 def test_c_terminal_disulfide_survives_full_to_atom14_round_trip(tmp_path, terminal):
   # Each residue carries a C-terminal carboxyl named `terminal`. Full names the pair CYX;
   # the reparse must still recognise CYX, not turn it into UNK. Hydrogen placement is
-  # switched off (sprint 244, track 2), so the input is parsed without it.
+  # switched off, so the input is parsed without it.
   src = _cys_pair_pdb(tmp_path / "in.pdb", terminal=terminal)
   protein = parse_structure(str(src), OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=False))
   out = write_pdb(protein, tmp_path / "out.pdb")

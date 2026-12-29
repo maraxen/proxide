@@ -78,7 +78,7 @@ class TestProxideIssues(unittest.TestCase):
 
     def test_full_coordinates(self):
         # Check full_coordinates
-        # add_hydrogens=True is refused (sprint 244, track 2); full_coordinates must still be set.
+        # add_hydrogens=True is refused; full_coordinates must still be set without placement.
         gen = dispatch.parse_input(self.tmp_pdb.name, add_hydrogens=False)
         obj = next(gen)
         self.assertIsNotNone(obj.full_coordinates, "full_coordinates should be populated")

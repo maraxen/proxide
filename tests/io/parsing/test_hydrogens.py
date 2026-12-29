@@ -22,10 +22,10 @@ def test_add_hydrogens_pipeline():
         f.write("ATOM      5  CB  ALA A   1       1.989  -0.760   1.220  1.00  0.00           C\n")
         f.write("END\n")
     
-    # Hydrogens ON is refused (sprint 244, track 2): the Rust placement is wrong in released
-    # versions. The refusal is the behaviour under test here.
+    # Hydrogens ON is refused: the Rust placement is wrong in proxide 0.3.1 and earlier.
+    # The refusal is the behaviour under test here.
     spec_on = OutputSpec(add_hydrogens=True, infer_bonds=True)
-    with pytest.raises(ValueError, match="placement is wrong in released versions"):
+    with pytest.raises(ValueError, match="placement is wrong in proxide 0.3.1 and earlier"):
         parse_structure(str(pdb_path), spec_on)
 
     # Test with hydrogens OFF

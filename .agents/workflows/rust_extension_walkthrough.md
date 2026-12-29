@@ -77,7 +77,7 @@ import _proxider
 
 spec = _proxider.OutputSpec()
 spec.add_hydrogens = False  # True raises: Rust placement is switched off; use OpenMM Modeller.addHydrogens
-spec.relax_hydrogens = True  # Energy-minimize hydrogen positions
+spec.relax_hydrogens = True  # no effect while the Rust placement is switched off
 
 result = priox_rs.parse_structure("protein.pdb", spec)
 ```
@@ -109,7 +109,8 @@ print(f"Charges: {system.charges.shape}")
 
 ## Hydrogen Addition
 
-The Rust extension provides fragment-based hydrogen placement with optional energy relaxation.
+The Rust extension's fragment-based hydrogen placement is switched off: `add_hydrogens=True` raises
+in proxide 0.3.1 and earlier. Add hydrogens with OpenMM's `Modeller.addHydrogens` first.
 
 ```python
 import _proxider
@@ -128,14 +129,14 @@ result = _proxider.parse_structure("protein.pdb", spec)
 
 ### With Energy Relaxation
 
-Energy relaxation improves hydrogen geometry using a quick energy minimization.
+Energy relaxation of placed hydrogens has no effect while the placement is switched off.
 
 ```python
 import _proxider
 
 spec = _proxider.OutputSpec()
-spec.add_hydrogens = False  # relaxation needs placed hydrogens; placement is switched off (track 2)
-spec.relax_hydrogens = True  # OpenMM-based relaxation
+spec.add_hydrogens = False  # True raises: the Rust placement is switched off; see the note above
+spec.relax_hydrogens = True  # no effect while the placement is off
 
 result = _proxider.parse_structure("protein.pdb", spec)
 ```
@@ -274,8 +275,8 @@ coefficients = _proxider.compute_bicubic_params(grid_1d)
 | `chains` | `list[str]` | `None` | Chains to include (None = all) |
 | `remove_hetatm` | `bool` | `False` | Remove HETATM records |
 | `remove_solvent` | `bool` | `True` | Remove water/solvent |
-| `add_hydrogens` | `bool` | `False` | Add missing hydrogens |
-| `relax_hydrogens` | `bool` | `False` | Energy-minimize H positions |
+| `add_hydrogens` | `bool` | `False` | Must stay `False`: `True` raises (placement is switched off) |
+| `relax_hydrogens` | `bool` | `False` | Energy-minimize H positions (no effect while placement is off) |
 | `infer_bonds` | `bool` | `False` | Infer bonds from distances |
 | `parameterize_md` | `bool` | `False` | Assign FF parameters |
 | `force_field` | `str` | `None` | Path to force field XML |

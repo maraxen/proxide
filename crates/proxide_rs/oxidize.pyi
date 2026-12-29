@@ -4,7 +4,7 @@ class OutputSpec:
   force_field: str | None
   parameterize_md: bool
   infer_bonds: bool
-  add_hydrogens: bool  # must be False: True raises (Rust placement is wrong in released versions)
+  add_hydrogens: bool  # must be False: True raises (Rust placement is wrong in proxide 0.3.1 and earlier)
   compute_electrostatics: bool
   include_hetatm: bool
   remove_hetatm: bool

@@ -25,12 +25,10 @@ const COL_TORSION_K: usize = 2;
 const COL_EXCEPTION_SIGMA: usize = 1;
 const COL_EXCEPTION_EPSILON: usize = 2;
 
-/// Scale a specific column of a flat row-major f32 array (in-place).
-/// The one refusal text for `add_hydrogens=True` (track 2). Python re-exports it from
+/// The refusal text for `add_hydrogens=True`. Python reads it from
 /// `_proxider.ADD_HYDROGENS_REFUSED`; there is no second copy of the wording.
-pub const ADD_HYDROGENS_REFUSED: &str =
-    "add_hydrogens=True is refused: hydrogen placement is wrong in released versions \
-(it adds too few hydrogens, duplicates them, or puts them on the wrong atoms). OpenMM's \
+pub const ADD_HYDROGENS_REFUSED: &str = "add_hydrogens=True is refused: hydrogen placement is \
+wrong in proxide 0.3.1 and earlier (it adds too few hydrogens, or duplicates them). OpenMM's \
 Modeller.addHydrogens places them correctly: add them with that, then pass add_hydrogens=False.";
 
 /// Refuse a spec that asks for the Rust hydrogen placement. Runs before any I/O.
@@ -43,6 +41,7 @@ fn refuse_add_hydrogens(spec: &crate::spec::OutputSpec) -> PyResult<()> {
     Ok(())
 }
 
+/// Scale a specific column of a flat row-major f32 array (in-place).
 fn scale_col(flat: &mut [f32], ncols: usize, col: usize, factor: f32) {
     if factor == 1.0 {
         return;
