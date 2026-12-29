@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 use super::improper::{assign_impropers, ImproperAtom};
+use super::template_match;
 use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::{
     ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, NonbondedException,
@@ -166,6 +167,10 @@ pub struct MDParameters {
     /// template covers: the force field has none, terminal templates are off,
     /// or the residue is both ends of its chain and gets only one variant.
     pub missing_terminal_templates: Vec<usize>,
+    /// `(residue index, residue name)` for every residue that has a template but whose atoms
+    /// do not match it as a graph (see `template_match`). Its atoms keep the name-based
+    /// template index, and the residue is not parameterized by graph.
+    pub unmatched_template_residues: Vec<(usize, String)>,
 }
 
 /// Every name [`MDParameters::unparameterized_terms`] may contain.
@@ -310,6 +315,12 @@ pub fn parameterize_structure(
     let mut missing_nonbonded_atoms: Vec<usize> = Vec::new();
     let mut missing_template_atoms: Vec<(usize, String)> = Vec::new();
     let mut missing_terminal_templates: Vec<usize> = Vec::new();
+    let mut unmatched_template_residues: Vec<(usize, String)> = Vec::new();
+    // Solvent is left out of residue graphs; see `template_match::residue_graph`.
+    let mut is_solvent = vec![false; n_atoms];
+    for &idx in &processed.solvent_atoms {
+        is_solvent[idx] = true;
+    }
 
     // Process each residue
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
@@ -374,6 +385,29 @@ pub fn parameterize_structure(
                     }
                 }
             }
+        };
+
+        // OpenMM's graph match gives each atom its template index. A residue that does not
+        // match is listed, and its atoms keep the name-based index.
+        let graph_index: Option<Vec<Option<usize>>> = match template_match::match_residue(
+            processed,
+            topology,
+            res_info,
+            template,
+            ff,
+            &is_solvent,
+        ) {
+            Ok(m) => Some(m.indices),
+            Err(_) => {
+                unmatched_template_residues.push((res_idx, res_info.res_name.clone()));
+                None
+            }
+        };
+        let graph_or_name_index = |atom_idx: usize, name_index: Option<usize>| {
+            graph_index
+                .as_ref()
+                .and_then(|m| m[atom_idx - res_info.start_atom])
+                .or(name_index)
         };
 
         let template_atoms: HashMap<&str, _> = template
@@ -442,10 +476,13 @@ pub fn parameterize_structure(
                     template_atom.atom_type.clone()
                 };
                 atom_classes[atom_idx] = atom_class.clone();
-                atom_template_index[atom_idx] = template
-                    .atoms
-                    .iter()
-                    .position(|a| a.name == template_atom.name);
+                atom_template_index[atom_idx] = graph_or_name_index(
+                    atom_idx,
+                    template
+                        .atoms
+                        .iter()
+                        .position(|a| a.name == template_atom.name),
+                );
 
                 if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
                     sigmas[atom_idx] = nb.sigma;
@@ -513,10 +550,13 @@ pub fn parameterize_structure(
                         template_atom.atom_type.clone()
                     };
                     atom_classes[h_idx] = atom_class.clone();
-                    atom_template_index[h_idx] = template
-                        .atoms
-                        .iter()
-                        .position(|a| a.name == template_atom.name);
+                    atom_template_index[h_idx] = graph_or_name_index(
+                        h_idx,
+                        template
+                            .atoms
+                            .iter()
+                            .position(|a| a.name == template_atom.name),
+                    );
 
                     if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
                         sigmas[h_idx] = nb.sigma;
@@ -818,10 +858,6 @@ pub fn parameterize_structure(
     // candidate outer atom with no residue template. Drop solvent atoms from the adjacency
     // the improper code sees: as centres, and as neighbours. Ligand and ion atoms are not
     // solvent and stay, so an untemplated one still reports `MissingResidueOrTemplate`.
-    let mut is_solvent = vec![false; n_atoms];
-    for &idx in &processed.solvent_atoms {
-        is_solvent[idx] = true;
-    }
     let improper_adjacency: HashMap<usize, Vec<usize>> = topology
         .adjacency
         .iter()
@@ -1049,6 +1085,7 @@ pub fn parameterize_structure(
         unmatched_proper_dihedrals,
         missing_template_atoms,
         missing_terminal_templates,
+        unmatched_template_residues,
     })
 }
 
@@ -1178,6 +1215,7 @@ pub fn parameterize_molecule(
         unmatched_proper_dihedrals: Vec::new(),
         missing_template_atoms: Vec::new(),
         missing_terminal_templates: Vec::new(),
+        unmatched_template_residues: Vec::new(),
     })
 }
 

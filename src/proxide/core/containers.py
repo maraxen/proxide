@@ -292,6 +292,13 @@ class Protein:
   missing_template_atoms: tuple[tuple[int, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
+  # (residue index, residue name) for every residue that has a template but does not match it
+  # as a bond graph (OpenMM's residue match). Its atoms keep the name-based template index, which
+  # is a weaker ordering, so the residue is listed rather than dropped silently. None means
+  # unknown; () means every residue with a template matched.
+  unmatched_template_residues: tuple[tuple[int, str], ...] | None = struct.field(
+    default=None, pytree_node=False
+  )
   # Gap lists from the parameterizer (Rust `MDParameters`), with equal contents. None means
   # unknown (no parameterization here, or an older file). The two atom lists cover only the
   # atoms matched to a template atom: an atom with no template match is in
@@ -766,6 +773,9 @@ class Protein:
         if rust_dict.get("unplaced_residues") is not None
         else None,
         missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
+        unmatched_template_residues=_missing_template_pairs(
+          rust_dict.get("unmatched_template_residues")
+        ),
         missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
         missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
         missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
@@ -845,6 +855,9 @@ class Protein:
       if rust_dict.get("unparameterized_atoms") is not None
       else None,
       missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
+      unmatched_template_residues=_missing_template_pairs(
+        rust_dict.get("unmatched_template_residues")
+      ),
       missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
       missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
       missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),

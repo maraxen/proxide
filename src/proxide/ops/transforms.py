@@ -294,6 +294,13 @@ def truncate_protein(
       for idx, name in protein.missing_template_atoms
       if start <= idx < end
     ),
+    unmatched_template_residues=None
+    if protein.unmatched_template_residues is None or _is_per_atom_layout(protein)
+    else tuple(
+      (idx - start, name)
+      for idx, name in protein.unmatched_template_residues
+      if start <= idx < end
+    ),
     missing_charge_atoms=_crop_atom_gap_list(protein, protein.missing_charge_atoms, start, end),
     missing_nonbonded_atoms=_crop_atom_gap_list(
       protein, protein.missing_nonbonded_atoms, start, end
@@ -444,6 +451,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       "unk_residues",
       "unplaced_residues",
       "missing_template_atoms",
+      "unmatched_template_residues",
       *GAP_ATOM_LISTS,
       *GAP_BOND_ANGLE_LISTS,
     }
@@ -480,7 +488,13 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
         set(_string_valued_field_names(p))
         | set(string_fields)
         | set(meta)
-        | {"hetero", "unk_residues", "unplaced_residues", "missing_template_atoms"}
+        | {
+          "hetero",
+          "unk_residues",
+          "unplaced_residues",
+          "missing_template_atoms",
+          "unmatched_template_residues",
+        }
         | set(GAP_ATOM_LISTS)
         | set(GAP_BOND_ANGLE_LISTS),
       )
@@ -512,6 +526,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     unk_residues=_concat_res_pairs("unk_residues"),
     unplaced_residues=_concat_res_pairs("unplaced_residues"),
     missing_template_atoms=_concat_res_pairs("missing_template_atoms"),
+    unmatched_template_residues=_concat_res_pairs("unmatched_template_residues"),
     missing_charge_atoms=_concat_atom_gap_list(proteins, "missing_charge_atoms"),
     missing_nonbonded_atoms=_concat_atom_gap_list(proteins, "missing_nonbonded_atoms"),
     # Bond and angle indices are not offset here: unknown, not wrong.
@@ -892,6 +907,7 @@ def _stack_padded_proteins(
       unk_residues=None,
       unplaced_residues=None,
       missing_template_atoms=None,
+      unmatched_template_residues=None,
       missing_charge_atoms=None,
       missing_nonbonded_atoms=None,
       missing_bond_params=None,

@@ -334,6 +334,9 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     missing_template_atoms=_remap_residue_pairs(
       getattr(obj, "missing_template_atoms", None), res_mask
     ),
+    unmatched_template_residues=_remap_residue_pairs(
+      getattr(obj, "unmatched_template_residues", None), res_mask
+    ),
     missing_charge_atoms=new_missing_charge_atoms,
     missing_nonbonded_atoms=new_missing_nonbonded_atoms,
     # The bond and angle lists index `bonds` and `angles`, which this filter does not keep.

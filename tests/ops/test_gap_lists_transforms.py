@@ -184,3 +184,21 @@ def _per_atom_stub():
     coordinates = np.zeros((40, 3))
 
   return _Stub()
+
+
+def test_unmatched_template_residues_concatenate_offsets_by_residue_count(chains):
+  """Chain B's unmatched residues are shifted by the residues of chain A, which comes first."""
+  first = chains["a"].replace(unmatched_template_residues=((3, "ARG"),))
+  second = chains["b"].replace(unmatched_template_residues=((5, "ASP"),))
+
+  joined = concatenate_proteins_for_inter_mode([first, second])
+
+  assert joined.unmatched_template_residues == ((3, "ARG"), (len(first.aatype) + 5, "ASP"))
+
+
+def test_unmatched_template_residues_of_a_per_atom_crop_is_unknown(chains):
+  """Crop works in atom units on the Full layout, so the residue-indexed pairs become unknown."""
+  protein = chains["a"].replace(unmatched_template_residues=((3, "ARG"),))
+  cropped = truncate_protein(protein, chains["n_atoms"] // 2, strategy="center_crop")
+
+  assert cropped.unmatched_template_residues is None
