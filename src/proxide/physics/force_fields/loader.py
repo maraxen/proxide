@@ -429,9 +429,10 @@ def load_force_field(
   """Load force field from disk or assets. See ``resolve_force_field_path``.
 
   Content proxide does not read (``<Patches>``, ``<Script>``, ``<DrudeForce>`` and similar)
-  is refused, and the refusal names every problem in the file. ``allow_unread_elements=True``
-  loads it anyway and lists the skipped elements in ``unread_force_field_elements``; their
-  parameters are not used. ``<LennardJonesForce>`` and ``<Include>`` stay refused.
+  is refused, and the refusal lists the problems found. ``allow_unread_elements=True`` skips
+  such elements and lists them in ``unread_force_field_elements``; their parameters are not
+  used. It lifts no other refusal: ``<LennardJonesForce>``, ``<Include>``, a missing 1-4 scale
+  or a missing Lennard-Jones entry still raises.
 
   Args:
     name_or_path: A file path, a name under the assets folder, or a bare name.

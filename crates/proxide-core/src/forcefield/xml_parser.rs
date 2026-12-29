@@ -152,7 +152,7 @@ impl std::fmt::Display for Problem {
     }
 }
 
-/// Text of [`ParseError::UnsupportedContent`]: every problem of the file, then how to opt in
+/// Text of [`ParseError::UnsupportedContent`]: the problems found in the file, then how to opt in
 fn unsupported_message(file: &str, problems: &[Problem]) -> String {
     let listed: Vec<String> = problems.iter().map(|p| p.to_string()).collect();
     let mut text = format!("{file} cannot be loaded: {}.", listed.join("; "));
@@ -436,7 +436,7 @@ const HARMLESS_CHILDREN: &[(&str, &str)] = &[
 
 /// Children that say a parameter comes from the residue template. Harmless only when `name` is
 /// `charge`: proxide takes the charge from the residue templates and reads no other attribute
-/// that way (the GBSA radii and scales come from its own mbondi2 and OBC2 assignment).
+/// that way (GBSA radii and scales come from the `Atom` entries of the `GBSAOBCForce`).
 const CHARGE_FROM_RESIDUE: &[(&str, &str)] = &[
     ("NonbondedForce", "UseAttributeFromResidue"),
     ("GBSAOBCForce", "UseAttributeFromResidue"),
