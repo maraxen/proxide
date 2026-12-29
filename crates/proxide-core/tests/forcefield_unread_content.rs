@@ -390,3 +390,91 @@ fn geometry_reader_error_never_advises_the_option() {
     assert!(text.contains("geometry_ff"), "{text}");
     assert!(!text.contains("allow_unread_elements"), "{text}");
 }
+
+#[test]
+fn equals_sign_inside_a_quoted_value_is_not_an_attribute() {
+    // Valid XML: an '=' inside a value, in either quote style, must not be read as a name.
+    let xml = doc("<Info note=\"set a = 1 then a = 2\" other='b = c'/>");
+    load(&xml, true).expect("valid attributes must load");
+    let xml = doc("<CustomNonbondedForce energy=\"a*b; a = 1; b = a\" bondCutoff=\"3\"/>");
+    let err = load(&xml, false).expect_err("unread content is refused without the option");
+    let text = message(&err);
+    assert!(!text.contains("given twice"), "{text}");
+    assert!(text.contains("CustomNonbondedForce"), "{text}");
+}
+
+#[test]
+fn real_duplicate_attribute_is_named_after_a_value_with_an_equals_sign() {
+    let xml = doc(
+        "<HarmonicBondForce><Bond class1=\"C\" note=\"x = y\" class2=\"C\" k=\"1\" k=\"2\" length=\"1\"/></HarmonicBondForce>",
+    );
+    let err = load(&xml, false).expect_err("a duplicate attribute must be refused");
+    let text = message(&err);
+    assert!(text.contains("given twice"), "{text}");
+    assert!(text.contains(" k:") || text.contains(" k "), "{text}");
+}
+
+#[test]
+fn real_unquoted_attribute_after_a_value_with_an_equals_sign_is_named() {
+    let xml = doc(
+        "<HarmonicBondForce><Bond class1=\"C\" note=\"x = y\" class2=C k=\"1\" length=\"1\"/></HarmonicBondForce>",
+    );
+    let err = load(&xml, false).expect_err("an unquoted value must be refused");
+    let text = message(&err);
+    assert!(text.contains("class2"), "{text}");
+    assert!(!text.contains("note"), "{text}");
+}
+
+#[test]
+fn two_bad_attributes_on_one_bond_are_both_named() {
+    let xml = doc(
+        "<HarmonicBondForce><Bond class1=\"C\" class2=\"C\" k=\"abc\" length=\"nan\"/></HarmonicBondForce>",
+    );
+    let err = load(&xml, false).expect_err("bad numbers must be refused");
+    let text = message(&err);
+    assert!(text.contains(" k") && text.contains("length"), "{text}");
+}
+
+#[test]
+fn two_bad_attributes_on_one_nonbonded_atom_are_both_named() {
+    let xml = "<ForceField><AtomTypes><Type name=\"C\" class=\"C\" element=\"C\" mass=\"12.01\"/></AtomTypes>\n <NonbondedForce coulomb14scale=\"0.833333\" lj14scale=\"0.5\">\n  <Atom type=\"C\" charge=\"0.0\" sigma=\"q\" epsilon=\"r\"/>\n </NonbondedForce></ForceField>\n";
+    let err = load(xml, false).expect_err("bad numbers must be refused");
+    let text = message(&err);
+    assert!(text.contains("sigma"), "{text}");
+    assert!(text.contains("epsilon"), "{text}");
+}
+
+#[test]
+fn gbsa_charge_from_residue_loads_as_on_main() {
+    // proxide takes the GBSA charge from the residue templates, which is what this says
+    let xml = doc("<GBSAOBCForce solventDielectric=\"78.5\" soluteDielectric=\"1\"><UseAttributeFromResidue name=\"charge\"/></GBSAOBCForce>");
+    load(&xml, false).expect("UseAttributeFromResidue name=charge is read as the residue charge");
+}
+
+#[test]
+fn gbsa_attribute_other_than_charge_is_refused() {
+    let xml = doc("<GBSAOBCForce solventDielectric=\"78.5\" soluteDielectric=\"1\"><UseAttributeFromResidue name=\"radius\"/></GBSAOBCForce>");
+    let err =
+        load(&xml, false).expect_err("a radius taken from the residue is not what proxide does");
+    let text = message(&err);
+    assert!(
+        text.contains("GBSAOBCForce/UseAttributeFromResidue"),
+        "{text}"
+    );
+    assert!(text.contains("allow_unread_elements"), "{text}");
+}
+
+#[test]
+fn nonbonded_attribute_other_than_charge_is_refused() {
+    let xml = doc("").replace(
+        "</NonbondedForce>",
+        "<UseAttributeFromResidue name=\"sigma\"/></NonbondedForce>",
+    );
+    let err =
+        load(&xml, false).expect_err("a sigma taken from the residue is not what proxide does");
+    let text = message(&err);
+    assert!(
+        text.contains("NonbondedForce/UseAttributeFromResidue"),
+        "{text}"
+    );
+}

@@ -415,6 +415,14 @@ impl Findings {
     fn push(&mut self, at: usize, problem: Problem) {
         self.found.push((at, problem));
     }
+
+    /// Record every problem among the attribute reads of one element, so that a refusal
+    /// names all of its bad attributes and not only the first.
+    fn push_all(&mut self, at: usize, reads: impl IntoIterator<Item = Option<Problem>>) {
+        for problem in reads.into_iter().flatten() {
+            self.push(at, problem);
+        }
+    }
 }
 
 /// Children of a section that proxide does not read but that carry nothing its parameters need.
@@ -424,7 +432,14 @@ const HARMLESS_CHILDREN: &[(&str, &str)] = &[
     ("Residues/Residue", "AllowPatch"),
     ("Residues/Residue", "H"),
     ("Residues/Residue", "Variant"),
+];
+
+/// Children that say a parameter comes from the residue template. Harmless only when `name` is
+/// `charge`: proxide takes the charge from the residue templates and reads no other attribute
+/// that way (the GBSA radii and scales come from its own mbondi2 and OBC2 assignment).
+const CHARGE_FROM_RESIDUE: &[(&str, &str)] = &[
     ("NonbondedForce", "UseAttributeFromResidue"),
+    ("GBSAOBCForce", "UseAttributeFromResidue"),
 ];
 
 /// The name of an element as text
@@ -691,61 +706,90 @@ fn prescan(document: &[u8], findings: &mut Findings, file: &str) -> Result<(), P
     Ok(())
 }
 
+/// One attribute of a start tag, as written: its name and whether its value was quoted
+struct RawAttribute {
+    name: String,
+    quoted: bool,
+}
+
+/// The attributes of a start tag, in order, read from its raw text. A quoted value may contain
+/// either quote character and any `=`, so values are skipped as whole quoted strings.
+fn raw_attributes(e: &BytesStart) -> Vec<RawAttribute> {
+    let raw = e.as_ref();
+    let n = raw.len();
+    let mut i = 0;
+    let mut out = Vec::new();
+    // The element name comes first
+    while i < n && !raw[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    loop {
+        while i < n && raw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        let start = i;
+        while i < n && !raw[i].is_ascii_whitespace() && raw[i] != b'=' {
+            i += 1;
+        }
+        if i == start {
+            // A stray '=' with no name before it: step over it
+            i += 1;
+            continue;
+        }
+        let name = String::from_utf8_lossy(&raw[start..i]).into_owned();
+        while i < n && raw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n || raw[i] != b'=' {
+            out.push(RawAttribute {
+                name,
+                quoted: false,
+            });
+            continue;
+        }
+        i += 1;
+        while i < n && raw[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < n && (raw[i] == b'"' || raw[i] == b'\'') {
+            let quote = raw[i];
+            i += 1;
+            while i < n && raw[i] != quote {
+                i += 1;
+            }
+            i = (i + 1).min(n);
+            out.push(RawAttribute { name, quoted: true });
+        } else {
+            while i < n && !raw[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push(RawAttribute {
+                name,
+                quoted: false,
+            });
+        }
+    }
+    out
+}
+
 /// The first attribute of `e` that cannot be read, or a name given twice, with the problem.
 /// `None` when all of them can be read.
 fn attribute_error(e: &BytesStart) -> Option<(String, String)> {
-    let names = attribute_names(e);
-    for (i, name) in names.iter().enumerate() {
-        if names[..i].contains(name) {
-            return Some((name.clone(), "given twice".to_string()));
+    let attrs = raw_attributes(e);
+    for (i, attr) in attrs.iter().enumerate() {
+        if attrs[..i].iter().any(|earlier| earlier.name == attr.name) {
+            return Some((attr.name.clone(), "given twice".to_string()));
         }
+    }
+    if let Some(attr) = attrs.iter().find(|attr| !attr.quoted) {
+        return Some((attr.name.clone(), "the value is not quoted".to_string()));
     }
     for attr in e.attributes() {
         if let Err(err) = attr {
-            let name = unquoted_attribute_name(e).unwrap_or_default();
-            return Some((name, err.to_string()));
-        }
-    }
-    None
-}
-
-/// The attribute names of a start tag, in order, read from its raw text
-fn attribute_names(e: &BytesStart) -> Vec<String> {
-    let raw = e.as_ref();
-    let mut names = Vec::new();
-    for (i, byte) in raw.iter().enumerate() {
-        if *byte == b'=' {
-            if let Some(name) = name_before(raw, i) {
-                names.push(name);
-            }
-        }
-    }
-    names
-}
-
-/// The identifier that ends just before position `i` of `raw`, skipping blanks
-fn name_before(raw: &[u8], i: usize) -> Option<String> {
-    let end = raw[..i].iter().rposition(|b| !b.is_ascii_whitespace())? + 1;
-    let start = raw[..end]
-        .iter()
-        .rposition(|b| b.is_ascii_whitespace())
-        .map_or(0, |p| p + 1);
-    (start < end).then(|| String::from_utf8_lossy(&raw[start..end]).into_owned())
-}
-
-/// The name of the attribute whose value is not quoted, found in the raw start tag
-fn unquoted_attribute_name(e: &BytesStart) -> Option<String> {
-    let raw = e.as_ref();
-    for (i, byte) in raw.iter().enumerate() {
-        if *byte != b'=' {
-            continue;
-        }
-        let quoted = raw[i + 1..]
-            .iter()
-            .find(|b| !b.is_ascii_whitespace())
-            .is_some_and(|b| *b == b'"' || *b == b'\'');
-        if !quoted {
-            return name_before(raw, i);
+            return Some((String::new(), err.to_string()));
         }
     }
     None
@@ -784,9 +828,12 @@ fn unknown_child<R: std::io::BufRead>(
 ) -> Result<(), ParseError> {
     let name = name_of(e);
     let refused_by_prescan = name == "Include" || name == "LennardJonesForce";
-    let harmless = HARMLESS_CHILDREN
-        .iter()
-        .any(|(section, child)| *section == path && *child == name);
+    let listed = |list: &[(&str, &str)]| {
+        list.iter()
+            .any(|(section, child)| *section == path && *child == name)
+    };
+    let harmless = listed(HARMLESS_CHILDREN)
+        || (listed(CHARGE_FROM_RESIDUE) && get_attr_opt(e, b"name").as_deref() == Some("charge"));
     if !refused_by_prescan && !harmless {
         findings.push(
             at,
@@ -947,10 +994,29 @@ fn parse_atom_types<R: std::io::BufRead>(
     loop {
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Type" => match atom_type(e) {
-                Ok(atom_type) => ff.atom_types.push(atom_type),
-                Err(problem) => findings.push(at, problem),
-            },
+            Ok(Event::Start(ref e)) if e.name().as_ref() == b"Type" => {
+                let name = get_attr(e, b"name");
+                let class = get_attr_either(e, b"class", b"type");
+                let element = get_attr_opt(e, b"element");
+                let mass = get_attr_f32(e, b"mass");
+                let charge = get_attr_f32_opt(e, b"charge");
+                match (name, class, element, mass, charge) {
+                    (Ok(name), class, element, Ok(mass), Ok(charge)) => {
+                        // class falls back to name, and element to empty, as before
+                        let class = class.unwrap_or_else(|_| name.clone());
+                        ff.atom_types.push(AtomType {
+                            name,
+                            class,
+                            element: element.unwrap_or_default(),
+                            mass,
+                            charge,
+                        });
+                    }
+                    (name, _, _, mass, charge) => {
+                        findings.push_all(at, [name.err(), mass.err(), charge.err()])
+                    }
+                }
+            }
             Ok(Event::Start(ref e)) => {
                 unknown_child(reader, findings, at, "AtomTypes", e)?;
             }
@@ -962,17 +1028,6 @@ fn parse_atom_types<R: std::io::BufRead>(
         buf.clear();
     }
     Ok(())
-}
-
-fn atom_type(e: &BytesStart) -> Result<AtomType, Problem> {
-    Ok(AtomType {
-        name: get_attr(e, b"name")?,
-        class: get_attr_either(e, b"class", b"type")
-            .unwrap_or_else(|_| get_attr(e, b"name").unwrap_or_default()),
-        element: get_attr_opt(e, b"element").unwrap_or_default(),
-        mass: get_attr_f32(e, b"mass")?,
-        charge: get_attr_f32_opt(e, b"charge")?,
-    })
 }
 
 /// Parse the children of <Residues>
@@ -1147,17 +1202,22 @@ fn parse_harmonic_bonds<R: std::io::BufRead>(
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Bond" => {
-                let bond = (|| -> Result<HarmonicBondParam, Problem> {
-                    Ok(HarmonicBondParam {
-                        class1: get_attr_either(e, b"class1", b"type1")?,
-                        class2: get_attr_either(e, b"class2", b"type2")?,
-                        k: get_attr_f32(e, b"k")?,
-                        length: get_attr_f32(e, b"length")?,
-                    })
-                })();
-                match bond {
-                    Ok(bond) => ff.harmonic_bonds.push(bond),
-                    Err(problem) => findings.push(at, problem),
+                let class1 = get_attr_either(e, b"class1", b"type1");
+                let class2 = get_attr_either(e, b"class2", b"type2");
+                let k = get_attr_f32(e, b"k");
+                let length = get_attr_f32(e, b"length");
+                match (class1, class2, k, length) {
+                    (Ok(class1), Ok(class2), Ok(k), Ok(length)) => {
+                        ff.harmonic_bonds.push(HarmonicBondParam {
+                            class1,
+                            class2,
+                            k,
+                            length,
+                        });
+                    }
+                    (class1, class2, k, length) => {
+                        findings.push_all(at, [class1.err(), class2.err(), k.err(), length.err()])
+                    }
                 }
             }
             Ok(Event::Start(ref e)) => {
@@ -1184,18 +1244,31 @@ fn parse_harmonic_angles<R: std::io::BufRead>(
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Angle" => {
-                let angle = (|| -> Result<HarmonicAngleParam, Problem> {
-                    Ok(HarmonicAngleParam {
-                        class1: get_attr_either(e, b"class1", b"type1")?,
-                        class2: get_attr_either(e, b"class2", b"type2")?,
-                        class3: get_attr_either(e, b"class3", b"type3")?,
-                        k: get_attr_f32(e, b"k")?,
-                        angle: get_attr_f32(e, b"angle")?,
-                    })
-                })();
-                match angle {
-                    Ok(angle) => ff.harmonic_angles.push(angle),
-                    Err(problem) => findings.push(at, problem),
+                let class1 = get_attr_either(e, b"class1", b"type1");
+                let class2 = get_attr_either(e, b"class2", b"type2");
+                let class3 = get_attr_either(e, b"class3", b"type3");
+                let k = get_attr_f32(e, b"k");
+                let angle = get_attr_f32(e, b"angle");
+                match (class1, class2, class3, k, angle) {
+                    (Ok(class1), Ok(class2), Ok(class3), Ok(k), Ok(angle)) => {
+                        ff.harmonic_angles.push(HarmonicAngleParam {
+                            class1,
+                            class2,
+                            class3,
+                            k,
+                            angle,
+                        });
+                    }
+                    (class1, class2, class3, k, angle) => findings.push_all(
+                        at,
+                        [
+                            class1.err(),
+                            class2.err(),
+                            class3.err(),
+                            k.err(),
+                            angle.err(),
+                        ],
+                    ),
                 }
             }
             Ok(Event::Start(ref e)) => {
@@ -1440,38 +1513,55 @@ fn parse_nonbonded<R: std::io::BufRead>(
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Atom" => {
-                let atom = (|| -> Result<NonbondedParam, Problem> {
-                    // Try "type" first, fall back to "class"
-                    let atom_type = get_attr_opt(e, b"type")
-                        .or_else(|| get_attr_opt(e, b"class"))
-                        .ok_or_else(|| bad(e, "type or class", "missing required attribute"))?;
-                    // Charge is optional (may be defined per-residue)
-                    let charge = get_attr_f32_opt(e, b"charge")?.unwrap_or(0.0);
-                    Ok(NonbondedParam {
-                        atom_type,
-                        charge,
-                        sigma: get_attr_f32(e, b"sigma")?,
-                        epsilon: get_attr_f32(e, b"epsilon")?,
-                    })
-                })();
-                match atom {
-                    Ok(atom) => ff.nonbonded_params.push(atom),
-                    Err(problem) => findings.push(at, problem),
+                // Try "type" first, fall back to "class"
+                let atom_type = get_attr_opt(e, b"type")
+                    .or_else(|| get_attr_opt(e, b"class"))
+                    .ok_or_else(|| bad(e, "type or class", "missing required attribute"));
+                // Charge is optional (may be defined per-residue)
+                let charge = get_attr_f32_opt(e, b"charge");
+                let sigma = get_attr_f32(e, b"sigma");
+                let epsilon = get_attr_f32(e, b"epsilon");
+                match (atom_type, charge, sigma, epsilon) {
+                    (Ok(atom_type), Ok(charge), Ok(sigma), Ok(epsilon)) => {
+                        ff.nonbonded_params.push(NonbondedParam {
+                            atom_type,
+                            charge: charge.unwrap_or(0.0),
+                            sigma,
+                            epsilon,
+                        });
+                    }
+                    (atom_type, charge, sigma, epsilon) => findings.push_all(
+                        at,
+                        [atom_type.err(), charge.err(), sigma.err(), epsilon.err()],
+                    ),
                 }
             }
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Exception" => {
-                let exception = (|| -> Result<NonbondedException, Problem> {
-                    Ok(NonbondedException {
-                        type1: get_attr(e, b"type1")?,
-                        type2: get_attr(e, b"type2")?,
-                        charge_prod: get_attr_f32(e, b"chargeProd")?,
-                        sigma: get_attr_f32(e, b"sigma")?,
-                        epsilon: get_attr_f32(e, b"epsilon")?,
-                    })
-                })();
-                match exception {
-                    Ok(exception) => ff.exceptions.push(exception),
-                    Err(problem) => findings.push(at, problem),
+                let type1 = get_attr(e, b"type1");
+                let type2 = get_attr(e, b"type2");
+                let charge_prod = get_attr_f32(e, b"chargeProd");
+                let sigma = get_attr_f32(e, b"sigma");
+                let epsilon = get_attr_f32(e, b"epsilon");
+                match (type1, type2, charge_prod, sigma, epsilon) {
+                    (Ok(type1), Ok(type2), Ok(charge_prod), Ok(sigma), Ok(epsilon)) => {
+                        ff.exceptions.push(NonbondedException {
+                            type1,
+                            type2,
+                            charge_prod,
+                            sigma,
+                            epsilon,
+                        });
+                    }
+                    (type1, type2, charge_prod, sigma, epsilon) => findings.push_all(
+                        at,
+                        [
+                            type1.err(),
+                            type2.err(),
+                            charge_prod.err(),
+                            sigma.err(),
+                            epsilon.err(),
+                        ],
+                    ),
                 }
             }
             Ok(Event::Start(ref e)) => {
@@ -1499,16 +1589,20 @@ fn parse_gbsa_obc<R: std::io::BufRead>(
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Atom" => {
-                let atom = (|| -> Result<GBSAOBCParam, Problem> {
-                    Ok(GBSAOBCParam {
-                        atom_type: get_attr(e, b"type")?,
-                        radius: get_attr_f32(e, b"radius")?,
-                        scale: get_attr_f32(e, b"scale")?,
-                    })
-                })();
-                match atom {
-                    Ok(atom) => ff.gbsa_obc_params.push(atom),
-                    Err(problem) => findings.push(at, problem),
+                let atom_type = get_attr(e, b"type");
+                let radius = get_attr_f32(e, b"radius");
+                let scale = get_attr_f32(e, b"scale");
+                match (atom_type, radius, scale) {
+                    (Ok(atom_type), Ok(radius), Ok(scale)) => {
+                        ff.gbsa_obc_params.push(GBSAOBCParam {
+                            atom_type,
+                            radius,
+                            scale,
+                        });
+                    }
+                    (atom_type, radius, scale) => {
+                        findings.push_all(at, [atom_type.err(), radius.err(), scale.err()]);
+                    }
                 }
             }
             Ok(Event::Start(ref e)) => {
