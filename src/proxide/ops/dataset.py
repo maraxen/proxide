@@ -18,7 +18,7 @@ from proxide.io.streaming.array_record import ArrayRecordDataSource
 from proxide.ops import prefetch as prefetch_autotune
 from proxide.ops import transforms as operations
 
-from .processing import frame_iterator_from_inputs, goes_to_rust_structure_parser
+from .processing import frame_iterator_from_inputs, reaches_refusing_loader
 
 logger = logging.getLogger(__name__)
 
@@ -209,7 +209,7 @@ def create_protein_dataset(  # noqa: PLR0913
 
     # Refuse an explicit True before any PDB ID is fetched or any source is parsed.
     if parse_kwargs.get("add_hydrogens") and any(
-      goes_to_rust_structure_parser(item, parse_kwargs) for item in inputs
+      reaches_refusing_loader(item, parse_kwargs) for item in inputs
     ):
       refuse_add_hydrogens(True)
 

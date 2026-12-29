@@ -24,7 +24,7 @@ from proxide.core.atomic_system import (
   MolecularTopology,
 )
 from proxide.core.containers import Protein
-from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens
+from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens, refuses_add_hydrogens
 from proxide.io.parsing.registry import ParsingError, register_parser
 
 FLAT_COORD_NDIM = 2
@@ -361,6 +361,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
 
 
 @register_parser(["pdb", "cif", "mmcif", "rust"])
+@refuses_add_hydrogens
 def load_rust(
   file_path: str | Path | IO[str],
   chain_id: str | list[str] | None = None,
@@ -380,7 +381,7 @@ def load_rust(
   """Load a protein structure using the Rust extension.
 
   ``add_hydrogens=True`` is refused with ``ValueError``: the Rust hydrogen placement is
-  wrong in proxide 0.3.1 and earlier. Add hydrogens with OpenMM's ``Modeller.addHydrogens`` first.
+  wrong and switched off. Add hydrogens with OpenMM's ``Modeller.addHydrogens`` first.
 
   This function serves as the primary entry point for the global `load_structure` dispatch,
   routing file loading to the appropriate Rust parser.
@@ -401,7 +402,7 @@ def load_rust(
         ``str(resolve_force_field_path("protein.ff14SB.xml"))``. A bare file name is not
         looked up in the shipped assets.
       add_hydrogens: Must be False. ``True`` raises ``ValueError`` (the Rust placement is
-        wrong in proxide 0.3.1 and earlier); default False.
+        wrong and switched off); default False.
       infer_bonds: Whether to infer bond connectivity (default: False).
       return_type: target class ("Protein" or "AtomicSystem").
       output_format_target: Target format hint ("mpnn" or "general").

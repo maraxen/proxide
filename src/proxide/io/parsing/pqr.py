@@ -16,7 +16,7 @@ from jaxtyping import ArrayLike
 
 from proxide import _proxider
 from proxide.core.atomic_system import AtomicSystem
-from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens
+from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens, refuses_add_hydrogens
 from proxide.io.parsing.registry import ParsingError, register_parser
 
 logger = logging.getLogger(__name__)
@@ -115,6 +115,7 @@ def _convert_rust_pqr_to_system(
 
 
 @register_parser(["pqr"])
+@refuses_add_hydrogens
 def load_pqr(
   file_path: str | pathlib.Path | IO[str],
   chain_id: str | Sequence[str] | None = None,

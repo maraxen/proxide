@@ -31,7 +31,9 @@ from proxide.io.parsing.registry import ParsingError, get_parser, list_supported
 from proxide.io.streaming.mdcath import parse_mdcath_to_processed_structure
 from proxide.ops import dataset as dataset_module
 from proxide.ops import processing as processing_module
-from proxide.ops.processing import _default_add_hydrogens
+from proxide.io.parsing._add_hydrogens import loader_refuses_add_hydrogens
+from proxide.io.parsing.registry import _PARSER_REGISTRY, FormatNotSupportedError
+from proxide.ops.processing import add_hydrogens_for_source, reaches_refusing_loader
 from typer.testing import CliRunner
 
 DATA = Path(__file__).resolve().parents[2] / "data"
@@ -45,7 +47,7 @@ MISSING_XTC = "/nonexistent/track2/missing.xtc"
 
 # The phrases the refusal must carry; the exact wording lives in one Rust constant.
 FR6_PHRASES = (
-  "placement is wrong in proxide 0.3.1 and earlier",
+  "placement is wrong and switched off",
   "Modeller.addHydrogens",
   "add_hydrogens=False",
 )
@@ -55,7 +57,7 @@ def _assert_refusal(exc: BaseException) -> None:
   text = " ".join(str(exc).split())
   for phrase in FR6_PHRASES:
     assert phrase in text, f"missing {phrase!r} in refusal: {text!r}"
-  assert "released versions" not in text
+  assert "0.3.1" not in text
 
 
 def _consume(result: object) -> object:
@@ -235,9 +237,8 @@ def recorded_loaders(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, ob
       records.append((file_format, str(file_path), kwargs.get("add_hydrogens", "<absent>")))
       return iter([real_protein])
 
-    # The stand-in keeps the module of the loader it replaces, because routing decides by it.
-    real = real_get_parser(file_format)
-    recorder.__module__ = real.__module__ if real is not None else __name__
+    # The stand-in keeps the refusal marker of the loader it replaces: routing reads the marker.
+    recorder._refuses_add_hydrogens = loader_refuses_add_hydrogens(real_get_parser(file_format))
     return recorder
 
   # Ensure the real registry is loaded before patching the lookup.
@@ -318,47 +319,211 @@ def test_dataset_explicit_true_on_pdb_raises_the_fr6_message() -> None:
   _assert_refusal(info.value)
 
 
-# --- routing by the loader that will run ---------------------------------------------------
+# --- the value a source gets when the caller set nothing -----------------------------------
 
 
+def _real_protein() -> object:
+    protein = _consume(load_rust(PDB_NO_H))
+    return protein[0] if isinstance(protein, list) else protein
 
-@pytest.mark.parametrize("fmt", ["mdtraj", "dcd", "xtc", "h5", "hdf5"])
-def test_explicit_format_of_the_mdtraj_loader_gets_the_flag(fmt: str) -> None:
-  assert _default_add_hydrogens(str(H5), {"file_format": fmt}, True) is True
+
+def test_refusing_loaders_are_marked_and_the_others_are_not() -> None:
+    assert loader_refuses_add_hydrogens(get_parser("pdb")) is True
+    assert loader_refuses_add_hydrogens(get_parser("cif")) is True
+    assert loader_refuses_add_hydrogens(get_parser("pqr")) is True
+    assert loader_refuses_add_hydrogens(get_parser("h5")) is False
+    assert loader_refuses_add_hydrogens(get_parser("mdc")) is False
 
 
-def test_every_registered_format_gets_the_flag_only_if_its_loader_is_mdtraj() -> None:
-  assert list_supported_formats(), "no parser registered"
-  for fmt in list_supported_formats():
-    expected = get_parser(fmt) is _mdtraj_module.load_mdtraj
-    assert _default_add_hydrogens(str(H5), {"file_format": fmt}, True) is expected, fmt
+@pytest.mark.parametrize("fmt", list_supported_formats())
+def test_default_for_each_registered_format_follows_its_loader(fmt: str) -> None:
+    refuses = loader_refuses_add_hydrogens(dispatch.resolve_parser(fmt))
+    assert add_hydrogens_for_source(str(H5), {"file_format": fmt}, True) is (not refuses)
+    assert add_hydrogens_for_source(str(H5), {"file_format": fmt}, False) is False
 
 
 def test_stream_with_explicit_mdtraj_format_gets_the_flag() -> None:
-  assert _default_add_hydrogens(io.StringIO(""), {"file_format": "h5"}, True) is True
+    assert add_hydrogens_for_source(io.StringIO(""), {"file_format": "h5"}, True) is True
 
 
 def test_stream_without_format_is_pdb_and_gets_false() -> None:
-  assert _default_add_hydrogens(io.StringIO(""), {}, True) is False
+    assert add_hydrogens_for_source(io.StringIO(""), {}, True) is False
 
 
-def test_pdb_id_gets_false_without_fetching() -> None:
-  assert _default_add_hydrogens("1UBQ", {}, True) is False
+@pytest.mark.parametrize(
+    ("item", "file_format", "expected"),
+    [
+        ("1UBQ", None, True),  # PDB ID: fetched and parsed as a structure
+        ("1UBQ", "h5", False),  # an explicit format names the loader that runs
+        (str(PDB_NO_H), None, True),
+        (str(H5), None, False),
+        (str(DATA), None, False),  # a directory: its files are not known yet
+        ("1a0rA00", None, False),  # MD-CATH ID
+        ("no-such-thing", None, False),
+        (str(H5), "custom", False),
+        (io.StringIO(""), None, True),
+    ],
+)
+def test_reaches_refusing_loader_is_certain_only_when_the_loader_is_known(
+    item: object, file_format: str | None, expected: bool
+) -> None:
+    parse_kwargs = {} if file_format is None else {"file_format": file_format}
+    assert reaches_refusing_loader(item, parse_kwargs) is expected
 
 
-def test_explicit_mdtraj_format_routes_in_a_fresh_process() -> None:
-  # A new interpreter has imported no parser module yet; the explicit format must still resolve.
-  code = (
-    "from proxide.ops.processing import _default_add_hydrogens as f;"
-    f"print(f({str(H5)!r}, {{'file_format': 'h5'}}, True))"
-  )
-  out = subprocess.run(
-    [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=600
-  )
-  assert out.stdout.strip().splitlines()[-1] == "True"
+# --- dispatch keeps origin/main's resolution -----------------------------------------------
 
 
-# --- refusal before any fetch or parse ------------------------------------------------------
+def test_unknown_explicit_format_raises_format_not_supported() -> None:
+    with pytest.raises(FormatNotSupportedError):
+        parse_input(str(PDB_NO_H), file_format="no-such-format")
+
+
+def test_fcz_suffix_raises_format_not_supported(tmp_path: Path) -> None:
+    path = tmp_path / "structure.fcz"
+    path.write_bytes(b"")
+    with pytest.raises(FormatNotSupportedError):
+        parse_input(path)
+
+
+def test_foldcomp_and_unknown_formats_raise_when_mdtraj_is_missing() -> None:
+    code = (
+        "import sys\n"
+        "sys.modules['mdtraj'] = None\n"
+        "from proxide.io.parsing.dispatch import load_structure\n"
+        "from proxide.io.parsing.registry import FormatNotSupportedError\n"
+        "for fmt in ('foldcomp', 'no-such-format'):\n"
+        "    try:\n"
+        "        load_structure('/nonexistent/x', file_format=fmt)\n"
+        "    except FormatNotSupportedError:\n"
+        "        continue\n"
+        "    raise SystemExit(f'no FormatNotSupportedError for {fmt}')\n"
+        "print('OK')\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, timeout=600
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().endswith("OK")
+
+
+def test_explicit_h5_resolves_when_the_mdtraj_parser_is_registered() -> None:
+    # This test process imports the MDTraj module, so the registration exists.
+    assert dispatch.resolve_parser("h5") is load_mdtraj
+
+
+# --- the dataset passes each source the value it should get --------------------------------
+
+
+@pytest.fixture
+def pdb_fetch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RCSB fetch replaced by the local two-atom test structure."""
+    import proxide.io.fetching as fetching
+
+    monkeypatch.setattr(fetching, "fetch_rcsb", lambda *_a, **_k: str(PDB_NO_H))
+
+
+def test_fetched_pdb_id_gets_false_when_nothing_is_set(
+    recorded_loaders: list, pdb_fetch: None
+) -> None:
+    dataset_module.create_protein_dataset(["1UBQ"], batch_size=1, use_electrostatics=True)
+    assert _by_source(recorded_loaders) == {str(PDB_NO_H): False}
+
+
+def test_directory_with_one_h5_gets_explicit_true(
+    recorded_loaders: list, tmp_path: Path
+) -> None:
+    (tmp_path / "traj.h5").write_bytes(H5.read_bytes())
+    dataset_module.create_protein_dataset(
+        [str(tmp_path)], batch_size=1, parse_kwargs={"add_hydrogens": True}
+    )
+    assert list(_by_source(recorded_loaders).values()) == [True]
+
+
+def test_directory_with_one_h5_gets_the_flag_when_nothing_is_set(
+    recorded_loaders: list, tmp_path: Path
+) -> None:
+    (tmp_path / "traj.h5").write_bytes(H5.read_bytes())
+    dataset_module.create_protein_dataset([str(tmp_path)], batch_size=1, use_electrostatics=True)
+    assert list(_by_source(recorded_loaders).values()) == [True]
+
+
+def test_directory_with_a_pdb_raises_when_explicit_true_reaches_load_rust(tmp_path: Path) -> None:
+    (tmp_path / "a.pdb").write_bytes(PDB_NO_H.read_bytes())
+    with pytest.raises(ValueError) as info:
+        dataset_module.create_protein_dataset(
+            [str(tmp_path)], batch_size=1, parse_kwargs={"add_hydrogens": True}
+        )
+    _assert_refusal(info.value)
+
+
+def test_md_cath_id_passes_explicit_true_and_nothing_set(
+    recorded_loaders: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import proxide.io.fetching as fetching
+
+    monkeypatch.setattr(fetching, "fetch_md_cath", lambda *_a, **_k: str(H5))
+    dataset_module.create_protein_dataset(
+        ["1a0rA00"], batch_size=1, parse_kwargs={"add_hydrogens": True}
+    )
+    dataset_module.create_protein_dataset(["1a0rA00"], batch_size=1, use_vdw=True)
+    assert [value for _fmt, _src, value in recorded_loaders] == [True, True]
+
+
+@pytest.fixture
+def registered_custom(monkeypatch: pytest.MonkeyPatch) -> list:
+    """A user-registered loader with no refusal marker, under the format name 'custom'."""
+    records: list = []
+    real_protein = _real_protein()
+
+    def custom_loader(file_path, chain_id=None, return_type="Protein", **kwargs):  # noqa: ANN001, ANN202, ARG001
+        records.append(("custom", str(file_path), kwargs.get("add_hydrogens", "<absent>")))
+        return iter([real_protein])
+
+    monkeypatch.setitem(_PARSER_REGISTRY, "custom", custom_loader)
+    return records
+
+
+def test_custom_format_passes_explicit_true(registered_custom: list) -> None:
+    dataset_module.create_protein_dataset(
+        [str(H5)], batch_size=1, parse_kwargs={"file_format": "custom", "add_hydrogens": True}
+    )
+    assert registered_custom == [("custom", str(H5), True)]
+
+
+def test_custom_format_gets_the_flag_when_nothing_is_set(registered_custom: list) -> None:
+    dataset_module.create_protein_dataset(
+        [str(H5)], batch_size=1, parse_kwargs={"file_format": "custom"}, use_electrostatics=True
+    )
+    assert registered_custom == [("custom", str(H5), True)]
+
+
+@pytest.fixture
+def registered_wrapper(monkeypatch: pytest.MonkeyPatch) -> list:
+    """A load_mdtraj-like wrapper without functools.wraps, under the format name 'wrapped'."""
+    records: list = []
+    real_protein = _real_protein()
+
+    def wrapper(file_path, chain_id=None, return_type="Protein", **kwargs):  # noqa: ANN001, ANN202, ARG001
+        records.append(("wrapped", str(file_path), kwargs.get("add_hydrogens", "<absent>")))
+        return iter([real_protein])
+
+    monkeypatch.setitem(_PARSER_REGISTRY, "wrapped", wrapper)
+    return records
+
+
+def test_wrapper_passes_explicit_true(registered_wrapper: list) -> None:
+    dataset_module.create_protein_dataset(
+        [str(H5)], batch_size=1, parse_kwargs={"file_format": "wrapped", "add_hydrogens": True}
+    )
+    assert registered_wrapper == [("wrapped", str(H5), True)]
+
+
+def test_wrapper_gets_the_flag_when_nothing_is_set(registered_wrapper: list) -> None:
+    dataset_module.create_protein_dataset(
+        [str(H5)], batch_size=1, parse_kwargs={"file_format": "wrapped"}, use_vdw=True
+    )
+    assert registered_wrapper == [("wrapped", str(H5), True)]
 
 
 def test_explicit_true_is_refused_before_a_pdb_id_is_resolved(

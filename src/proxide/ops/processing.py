@@ -8,11 +8,8 @@ from collections.abc import Generator, Iterator, Sequence
 from typing import IO, Any, Literal, cast
 
 from proxide.core.containers import Protein
-from proxide.io.parsing.dispatch import (
-  MDTRAJ_MODULE,
-  _infer_format,
-  lookup_parser,
-)
+from proxide.io.parsing._add_hydrogens import loader_refuses_add_hydrogens
+from proxide.io.parsing.dispatch import _infer_format, resolve_parser
 from proxide.io.parsing.dispatch import load_structure as parse_input
 from proxide.io.parsing.foldcomp import FoldCompDatabase, get_protein_structures
 
@@ -182,45 +179,55 @@ def _get_input_chain_pairs(
   raise TypeError(msg)
 
 
-def _default_add_hydrogens(source: object, parse_kwargs: dict[str, Any], flag: bool) -> bool:
+def _loader_format(source: object, parse_kwargs: dict[str, Any]) -> str | None:
+  """The format name a parsed source is read as, as dispatch decides it."""
+  file_format = parse_kwargs.get("file_format")
+  if file_format is not None:
+    return file_format
+  if isinstance(source, str | pathlib.Path):
+    return _infer_format(pathlib.Path(source))
+  return "pdb"  # a stream with no format is read as pdb
+
+
+def add_hydrogens_for_source(source: object, parse_kwargs: dict[str, Any], flag: bool) -> bool:
   """The add_hydrogens value for a source the caller did not set it for.
 
-  The value depends on the loader that will run for the source: the MDTraj loader, which
-  serves every MDTraj format, gets ``flag``. Every other loader gets False, because the Rust
-  placement is switched off and the loaders that do not place hydrogens do not use the flag.
+  A loader that refuses add_hydrogens=True gets False. Every other loader gets ``flag``,
+  the value the dataset has always passed.
   """
-  file_format = parse_kwargs.get("file_format")
-  if file_format is None:
-    if isinstance(source, str | pathlib.Path):
-      file_format = _infer_format(pathlib.Path(source))
-    else:
-      file_format = "pdb"  # file-like objects are read as pdb, as dispatch does
-  if file_format is None:
+  file_format = _loader_format(source, parse_kwargs)
+  parser = resolve_parser(file_format) if file_format is not None else None
+  if loader_refuses_add_hydrogens(parser):
     return False
-  parser = lookup_parser(file_format)
-  return bool(flag) and parser is not None and parser.__module__ == MDTRAJ_MODULE
+  return bool(flag)
 
 
-def goes_to_rust_structure_parser(source: object, parse_kwargs: dict[str, Any]) -> bool:
-  """Whether a source reaches a Rust structure parser, where add_hydrogens=True is refused.
+def reaches_refusing_loader(item: object, parse_kwargs: dict[str, Any]) -> bool:
+  """Whether an input is certain to reach a loader that refuses add_hydrogens=True.
 
-  A PDB ID or a file-like object is a structure input. A ready Protein is not a parser input,
-  and a format with no registered parser is left to dispatch to report.
+  Certain cases: a PDB ID (fetched and parsed as a structure), an existing file, or a stream,
+  whose format resolves to a refusing loader. A directory, an MD-CATH ID or any other string
+  is not certain: it passes, and a refusing loader that a file of it later reaches raises.
   """
-  if isinstance(source, Protein):
-    return False
-  if not (isinstance(source, str | pathlib.Path) or hasattr(source, "read")):
+  if isinstance(item, Protein):
     return False
   file_format = parse_kwargs.get("file_format")
+  if isinstance(item, str) and not pathlib.Path(item).exists():
+    if not _PDB_PATTERN.match(item) or pathlib.Path(item).suffix:
+      return False
+    file_format = file_format or "pdb"  # fetched from RCSB as a structure
+  elif isinstance(item, str | pathlib.Path):
+    path = pathlib.Path(item)
+    if not path.is_file():
+      return False  # a directory, or a path that is not there
+    file_format = file_format or _infer_format(path)
+  elif hasattr(item, "read"):
+    file_format = file_format or "pdb"
+  else:
+    return False
   if file_format is None:
-    if not isinstance(source, str | pathlib.Path):
-      file_format = "pdb"
-    else:
-      file_format = _infer_format(pathlib.Path(source))
-      if file_format is None:
-        return True  # a PDB ID, fetched and parsed as a structure
-  parser = lookup_parser(file_format)
-  return parser is not None and parser.__module__ != MDTRAJ_MODULE
+    return False
+  return loader_refuses_add_hydrogens(resolve_parser(file_format))
 
 
 def frame_iterator_from_inputs(
@@ -257,7 +264,7 @@ def frame_iterator_from_inputs(
       else:
         kwargs = dict(parse_kwargs)
         if "add_hydrogens" not in kwargs and default_add_hydrogens is not None:
-          kwargs["add_hydrogens"] = _default_add_hydrogens(source, kwargs, default_add_hydrogens)
+          kwargs["add_hydrogens"] = add_hydrogens_for_source(source, kwargs, default_add_hydrogens)
         yield from parse_input(
           source,
           chain_id=specific_chain_id,
