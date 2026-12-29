@@ -15,6 +15,7 @@ Requires OpenMM (``uv sync --extra openmm``).
 
 from __future__ import annotations
 
+import random
 import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
@@ -236,25 +237,139 @@ def _swap_first_arg_hydrogens(pdb: Path, out_dir: Path) -> Path:
     return out
 
 
-@requires_optional("openmm", extra="openmm")
-def test_arg_hydrogen_file_order_changes_proxide_impropers_through_the_cache(tmp_path: Path):
-    """Pins a known dependence on file order. It is not a property that holds.
+def _atom_ids(pdb: Path) -> list[tuple[str, int, str, str]]:
+    """(chain, residue number, insertion code, atom name) per atom, in file order.
 
-    Swapping only HH11 and HH12 of the first ARG (ff14SB, 1UBQ) changes proxide's own named
-    impropers, not just the atom indices. The type-signature cache reuses the positions of
-    the first candidate with a given type signature, and that candidate depends on atom
-    order. Compared by atom name, the multisets differ. This test fails if the dependence
-    goes away, which is then a change to pin and document deliberately.
+    Atom index i of the PDB is index i of both OpenMM's and proxide's atom lists, so this
+    names every atom of a term. Residue number and chain keep identically named atoms of
+    different residues apart.
+    """
+    ids = []
+    for line in pdb.read_text().splitlines():
+        if line.startswith(("ATOM", "HETATM")):
+            ids.append((line[21], int(line[22:26]), line[26], line[12:16].strip()))
+    return ids
+
+
+def _shuffle_residue_atoms(pdb: Path, out_dir: Path, seed: int) -> Path:
+    """Copy of ``pdb`` with the atom lines of each residue put in a random order.
+
+    Residues stay in place and keep their atoms. Only the order of the atoms inside one
+    residue changes, which is the order that a template-order-blind reader can get wrong.
+    """
+    rng = random.Random(seed)
+    lines = pdb.read_text().splitlines(keepends=True)
+    out: list[str] = []
+    block: list[str] = []
+    key = None
+
+    def flush() -> None:
+        rng.shuffle(block)
+        out.extend(block)
+        block.clear()
+
+    for line in lines:
+        if line.startswith(("ATOM", "HETATM")):
+            this_key = (line[21], line[22:26], line[26], line[17:20])
+            if key is not None and this_key != key:
+                flush()
+            key = this_key
+            block.append(line)
+        else:
+            if block:
+                flush()
+            key = None
+            out.append(line)
+    if block:
+        flush()
+    shuffled = out_dir / f"{pdb.stem}_shuffled_{seed}.pdb"
+    shuffled.write_text("".join(out))
+    return shuffled
+
+
+def _named_impropers(torsions, ids):
+    """Sorted ``(atom identities, periodicity, phase, k)`` rows, keyed by atom identity."""
+    rows = []
+    for quad, per, phase, k in torsions:
+        rows.append((tuple(ids[i] for i in quad), per, round(phase, 3), k))
+    return sorted(rows, key=lambda r: (r[0], r[1], r[2], r[3]))
+
+
+def _assert_impropers_agree_by_name(reference, proxide, ids, label: str) -> None:
+    """Every improper, keyed by atom names, matches OpenMM within 1e-3 kJ/mol."""
+    ref_rows = _named_impropers(reference, ids)
+    prx_rows = _named_impropers(proxide, ids)
+    ref_keys = [r[:3] for r in ref_rows]
+    prx_keys = [r[:3] for r in prx_rows]
+    only_ref = Counter(ref_keys) - Counter(prx_keys)
+    only_prx = Counter(prx_keys) - Counter(ref_keys)
+    assert not only_ref and not only_prx, (
+        f"{label}: {sum(only_ref.values())} OpenMM impropers missing from proxide, "
+        f"{sum(only_prx.values())} extra in proxide; first missing: {list(only_ref)[:2]}, "
+        f"first extra: {list(only_prx)[:2]}"
+    )
+    worst = max((abs(r[3] - p[3]) for r, p in zip(ref_rows, prx_rows)), default=0.0)
+    assert worst < 1e-3, f"{label}: largest improper k difference {worst:.2e} kJ/mol"
+
+
+# Hydrogen-complete inputs, protonated once with OpenMM's Modeller and committed, so that the
+# shuffled tests are deterministic. Modeller places hydrogens with Python's `random`, and the
+# result varies between runs. Some placements put an extra bond on Asn 216 of TIM (an H within
+# bonding distance of N), which proxide's geometric bond inference then reports, and the
+# impropers differ from OpenMM's template-bonded graph. Two of eight TIM placements did this.
+# The committed TIM file is one that does not; 1UBQ placed cleanly in five of five trials.
+PROTONATED = {
+    "1UBQ": REPO / "tests" / "data" / "1UBQ_protonated.pdb",
+    "TIM": REPO / "tests" / "data" / "triosephosphate_1ypi_A_protonated.pdb",
+}
+
+
+@requires_optional("openmm", extra="openmm")
+@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("structure_name", sorted(PROTONATED))
+def test_shuffled_residue_atoms_match_openmm_by_name(tmp_path: Path, structure_name: str, seed: int):
+    """AC-3: OpenMM and proxide agree on every improper when atoms are listed out of order.
+
+    Both programs read the same shuffled file. Each improper is keyed by the names of its four
+    atoms, with chain and residue number, so the match does not depend on atom indices. The
+    energy of proxide's terms, evaluated by OpenMM, must also match OpenMM's own energy.
+    """
+    ff_xml = FORCE_FIELDS["ff14SB"]
+    shuffled = _shuffle_residue_atoms(PROTONATED[structure_name], tmp_path, seed)
+
+    reference, positions, ref_names = _openmm_impropers(shuffled, ff_xml, tmp_path)
+    proxide, names, n_atoms = _proxide_impropers(shuffled, ff_xml)
+    ids = _atom_ids(shuffled)
+
+    assert names == ref_names, "atom names differ between proxide and OpenMM"
+    assert len(ids) == n_atoms == len(ref_names)
+    assert reference, "OpenMM produced no impropers: the reference is not informative"
+    _assert_impropers_agree_by_name(reference, proxide, ids, f"{structure_name} seed {seed}")
+
+    e_ref = _energy_kj(n_atoms, positions, reference)
+    e_prx = _energy_kj(n_atoms, positions, proxide)
+    assert abs(e_ref - e_prx) < ENERGY_TOL_KJ, (
+        f"improper energy differs: OpenMM {e_ref:.6f}, proxide {e_prx:.6f} kJ/mol"
+    )
+
+
+@requires_optional("openmm", extra="openmm")
+def test_arg_hydrogen_file_order_matches_openmm_on_swapped_file(tmp_path: Path):
+    """Swapping HH11 and HH12 of the first ARG changes nothing about the agreement with OpenMM.
+
+    This replaces a test that pinned the old order dependence (the type-signature cache reused
+    positions from whichever candidate came first). OpenMM's own mapping depends on file order
+    too, so the check is agreement with OpenMM on the swapped file, not invariance.
     """
     ff_xml = FORCE_FIELDS["ff14SB"]
     pdb = _protonated_pdb(STRUCTURES["1UBQ"], ff_xml, tmp_path)
     swapped = _swap_first_arg_hydrogens(pdb, tmp_path)
 
-    terms_a, names_a, _ = _proxide_impropers(pdb, ff_xml)
-    terms_b, names_b, _ = _proxide_impropers(swapped, ff_xml)
-    assert terms_a, "no impropers: the comparison is not informative"
-    assert sorted(names_a) == sorted(names_b)
-    assert _named_terms(terms_a, names_a) != _named_terms(terms_b, names_b)
+    reference, _, ref_names = _openmm_impropers(swapped, ff_xml, tmp_path)
+    proxide, names, _ = _proxide_impropers(swapped, ff_xml)
+    assert names == ref_names
+    assert reference, "OpenMM produced no impropers: the comparison is not informative"
+    _assert_impropers_agree_by_name(reference, proxide, _atom_ids(swapped), "1UBQ swapped ARG")
 
 
 @requires_optional("openmm", extra="openmm")
