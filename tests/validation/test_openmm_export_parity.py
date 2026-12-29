@@ -33,6 +33,22 @@ TERM_CLASSES = (
 )
 
 
+def _add_hydrogens(modeller, forcefield) -> None:
+    """Place hydrogens the same way on every run.
+
+    addHydrogens starts from random positions and minimizes them on the fastest platform. A rare
+    placement leaves a hydrogen so close to a second atom that proxide infers a false bond. The
+    seed and the Reference platform make the result repeatable.
+    """
+    import random
+
+    import openmm
+
+    random.seed(0)
+    platform = openmm.Platform.getPlatformByName("Reference")
+    modeller.addHydrogens(forcefield, platform=platform)
+
+
 def _energies_by_class(system, positions) -> dict[str, float]:
     """Potential energy per force class (kJ/mol), each force in its own group."""
     import openmm as mm
@@ -76,7 +92,7 @@ def ubiquitin(request, tmp_path_factory):
     forcefield = app.ForceField(ff_path)
     pdb = app.PDBFile(str(UBIQUITIN_PDB))
     modeller = app.Modeller(pdb.topology, pdb.positions)
-    modeller.addHydrogens(forcefield)
+    _add_hydrogens(modeller, forcefield)
     out = tmp_path_factory.mktemp("openmm_parity") / f"ubq_{ff_name}.pdb"
     with open(out, "w") as handle:
         app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
@@ -197,7 +213,7 @@ def _protonated_copy(src: Path, ff_path: str, out_dir: Path, *, rename=None) -> 
     heavy.write_text("".join(lines) + "END\n")
     pdb = app.PDBFile(str(heavy))
     modeller = app.Modeller(pdb.topology, pdb.positions)
-    modeller.addHydrogens(app.ForceField(ff_path))
+    _add_hydrogens(modeller, app.ForceField(ff_path))
     out = out_dir / f"protonated_{Path(src).name}"
     with open(out, "w") as handle:
         app.PDBFile.writeFile(modeller.topology, modeller.positions, handle, keepIds=True)
