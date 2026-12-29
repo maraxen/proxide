@@ -54,6 +54,13 @@ def _missing_template_pairs(value: Any) -> tuple[tuple[int, str], ...] | None:
   return tuple((int(i), str(n)) for i, n in value)
 
 
+def _unmatched_template_triples(value: Any) -> tuple[tuple[int, str, str], ...] | None:
+  """Parser output to Protein.unmatched_template_residues: (index, name, reason) per residue."""
+  if value is None:
+    return None
+  return tuple((int(i), str(n), str(reason)) for i, n, reason in value)
+
+
 def _int_tuple_or_none(value: Any) -> tuple[int, ...] | None:
   """Parser output to a gap list of indices: an absent key stays None (unknown), not ()."""
   if value is None:
@@ -292,11 +299,12 @@ class Protein:
   missing_template_atoms: tuple[tuple[int, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
-  # (residue index, residue name) for every residue that has a template but does not match it
-  # as a bond graph (OpenMM's residue match). Its atoms keep the name-based template index, which
-  # is a weaker ordering, so the residue is listed rather than dropped silently. None means
-  # unknown; () means every residue with a template matched.
-  unmatched_template_residues: tuple[tuple[int, str], ...] | None = struct.field(
+  # (residue index, residue name, reason) for every residue whose template index is not a full
+  # bond-graph match (OpenMM's residue match). Where the match failed, its atoms keep the
+  # name-based index, a weaker ordering. Where it succeeded with external bonds ignored (a chain
+  # gap or open end), the graph index is kept and the reason says so. None means unknown; () means
+  # every residue with a template matched fully.
+  unmatched_template_residues: tuple[tuple[int, str, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
   # Gap lists from the parameterizer (Rust `MDParameters`), with equal contents. None means
@@ -780,7 +788,7 @@ class Protein:
         if rust_dict.get("unplaced_residues") is not None
         else None,
         missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
-        unmatched_template_residues=_missing_template_pairs(
+        unmatched_template_residues=_unmatched_template_triples(
           rust_dict.get("unmatched_template_residues")
         ),
         missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
@@ -862,7 +870,7 @@ class Protein:
       if rust_dict.get("unparameterized_atoms") is not None
       else None,
       missing_template_atoms=_missing_template_pairs(rust_dict.get("missing_template_atoms")),
-      unmatched_template_residues=_missing_template_pairs(
+      unmatched_template_residues=_unmatched_template_triples(
         rust_dict.get("unmatched_template_residues")
       ),
       missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),

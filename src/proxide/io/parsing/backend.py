@@ -105,14 +105,17 @@ def _remap_atom_indices(
 
 
 def _remap_residue_pairs(
-  pairs: tuple[tuple[int, str], ...] | None,
-  res_mask: np.ndarray | None,
-) -> tuple[tuple[int, str], ...] | None:
-  """Filter and re-index ``(res_idx, res_name)`` diagnostic pairs under ``res_mask``."""
+  pairs: tuple[tuple, ...] | None, res_mask: np.ndarray | None
+) -> tuple[tuple, ...] | None:
+  """Filter and re-index residue diagnostic tuples under ``res_mask``.
+
+  The first element of each tuple is the residue index; the rest (a residue name, and for
+  ``unmatched_template_residues`` a reason) are carried unchanged.
+  """
   if pairs is None or res_mask is None:
     return pairs
   old_to_new = {int(old): new for new, old in enumerate(np.flatnonzero(res_mask))}
-  return tuple((old_to_new[idx], name) for idx, name in pairs if idx in old_to_new)
+  return tuple((old_to_new[pair[0]], *pair[1:]) for pair in pairs if pair[0] in old_to_new)
 
 
 def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protein:  # noqa: C901, PLR0912, PLR0915

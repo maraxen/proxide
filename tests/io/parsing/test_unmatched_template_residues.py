@@ -58,7 +58,7 @@ def test_residue_missing_a_heavy_atom_is_listed_and_still_parameterized(tmp_path
   protein = _load(pdb, FF14SB)
 
   arg_index = _residue_index(pdb, "A", 42)
-  assert protein.unmatched_template_residues == ((arg_index, "ARG"),)
+  assert [(i, n) for i, n, _ in protein.unmatched_template_residues] == [(arg_index, "ARG")]
   assert (arg_index, "CZ") in list(protein.missing_template_atoms)
   # The residue keeps the name-based index, so its other atoms still have charges.
   assert protein.charges is not None and np.all(np.isfinite(np.asarray(protein.charges)))
@@ -67,14 +67,14 @@ def test_residue_missing_a_heavy_atom_is_listed_and_still_parameterized(tmp_path
 def test_join_offsets_unmatched_residue_indices_by_residue_count():
   """Concatenating two proteins keeps each unmatched residue, shifted by the residues before it."""
   protein = _load(UBQ_PDB, FF14SB)
-  first = protein.replace(unmatched_template_residues=((3, "ARG"),))
-  second = protein.replace(unmatched_template_residues=((5, "ASP"),))
+  first = protein.replace(unmatched_template_residues=((3, "ARG", "no graph match: test"),))
+  second = protein.replace(unmatched_template_residues=((5, "ASP", "no graph match: test"),))
 
   joined = concatenate_proteins_for_inter_mode([first, second])
 
   assert joined.unmatched_template_residues == (
-    (3, "ARG"),
-    (len(protein.aatype) + 5, "ASP"),
+    (3, "ARG", "no graph match: test"),
+    (len(protein.aatype) + 5, "ASP", "no graph match: test"),
   )
 
 
@@ -82,7 +82,7 @@ def test_crop_of_a_per_atom_layout_makes_the_unmatched_list_unknown():
   """Crop works in atom units on the Full layout, so residue-indexed pairs cannot be shifted."""
   from proxide.ops.transforms import truncate_protein
 
-  protein = _load(UBQ_PDB, FF14SB).replace(unmatched_template_residues=((3, "ARG"),))
+  protein = _load(UBQ_PDB, FF14SB).replace(unmatched_template_residues=((3, "ARG", "no graph match: test"),))
   cropped = truncate_protein(protein, len(protein.aatype) // 2, strategy="center_crop")
 
   assert cropped.unmatched_template_residues is None
