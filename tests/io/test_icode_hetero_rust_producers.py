@@ -122,6 +122,7 @@ def test_cache_hit_returns_the_same_codes_and_hetero_as_cold_parse(
         )
 
 
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_add_hydrogens_on_icode_ligand_keeps_52_52a_52b_contiguous() -> None:
     """Must-fire (#3592): added hydrogens on 52/52A/52B stay contiguous per residue."""
     spec_full = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=True)
@@ -154,6 +155,7 @@ def test_add_hydrogens_on_icode_ligand_keeps_52_52a_52b_contiguous() -> None:
     assert list(d37["insertion_codes"]) == EXPECTED_RESIDUE_CODES
 
 
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_add_hydrogens_on_non_icode_structure_unchanged() -> None:
     """Must-not-fire (#3592): non-icode structure remains contiguous and ordered."""
     five_awl = FIXTURE.parent / "5awl.pdb"

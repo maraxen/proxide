@@ -30,6 +30,7 @@ ATOM      9  O   GLY A   2       6.200   3.800   0.000  1.00  0.00           O
     return str(p)
 
 
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_terminal_hydrogens_counts(peptide_pdb):
     """Verify N-terminal and C-terminal hydrogen counts match hydride."""
     # 1. Run Hydride (Reference)

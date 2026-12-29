@@ -22,13 +22,12 @@ def test_add_hydrogens_pipeline():
         f.write("ATOM      5  CB  ALA A   1       1.989  -0.760   1.220  1.00  0.00           C\n")
         f.write("END\n")
     
-    # Test with hydrogens ON
+    # Hydrogens ON is refused (sprint 244, track 2): the Rust placement is wrong in released
+    # versions. The refusal is the behaviour under test here.
     spec_on = OutputSpec(add_hydrogens=True, infer_bonds=True)
-    result_on = parse_structure(str(pdb_path), spec_on)
-    
-    # Check that we got results
-    assert result_on.coordinates is not None, f"Missing coordinates"
-    
+    with pytest.raises(ValueError, match="placement is wrong in released versions"):
+        parse_structure(str(pdb_path), spec_on)
+
     # Test with hydrogens OFF
     spec_off = OutputSpec(add_hydrogens=False)
     result_off = parse_structure(str(pdb_path), spec_off)
@@ -36,7 +35,6 @@ def test_add_hydrogens_pipeline():
     assert result_off.coordinates is not None
     
     print(f"Test passed!")
-    print(f"  With add_hydrogens=True: coordinates shape = {result_on.coordinates.shape}")
     print(f"  With add_hydrogens=False: coordinates shape = {result_off.coordinates.shape}")
     
     # Clean up

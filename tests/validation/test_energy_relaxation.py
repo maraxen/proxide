@@ -130,6 +130,7 @@ def relax_structure(protein, tolerance_kjmol=100.0):
     "5awl.pdb",
     "1uao.pdb"
 ])
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_hydrogen_addition_and_relaxation(pdb_file, tmp_path):
     """Test hydrogen addition and relaxation for various proteins."""
     pdb_path = TEST_DATA_DIR / pdb_file

@@ -505,6 +505,7 @@ def test_chain_filter_full_pure_ligand_pdb(tmp_path: Path) -> None:
   assert filtered.atom_chain_ids == ["B", "B"]
 
 
+@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_path: Path) -> None:
   """#3592: models 2+ in Atom37 + add_hydrogens must rebuild_topology and preserve per-chain CA."""
   pdb_path = tmp_path / "two_model_two_chain.pdb"
