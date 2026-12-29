@@ -77,7 +77,11 @@ fn closing_tag_atom_is_read_not_skipped() {
     let ff = load(&xml, false).expect("the template is read");
     let residue = ff.get_residue("XXX").expect("residue XXX");
     assert_eq!(residue.atoms.len(), 1);
-    assert_eq!(residue.atoms[0].charge, Some(0.5));
+    assert_eq!(residue.atoms[0].name, "C1");
+    // The template says 0.5, but BASE_START's <NonbondedForce><Atom type="C" charge="0.0"/>
+    // gives type C its charge, and that entry overrides the template as in OpenMM's
+    // NonbondedGenerator (no UseAttributeFromResidue), so the atom's charge is 0.0.
+    assert_eq!(residue.atoms[0].charge, Some(0.0));
 }
 
 #[test]
