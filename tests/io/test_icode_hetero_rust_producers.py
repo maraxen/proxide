@@ -20,6 +20,7 @@ import pytest
 
 import proxide._proxider as proxider
 from proxide import CoordFormat, OutputSpec
+from tests._hydrogen_placement import parse_with_placement
 
 FIXTURE = Path(__file__).resolve().parents[1] / "data" / "icode_ligand.pdb"
 
@@ -122,11 +123,24 @@ def test_cache_hit_returns_the_same_codes_and_hetero_as_cold_parse(
         )
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
+def _assert_contiguous(d) -> None:
+    seen: set[tuple[str, int, str]] = set()
+    prev: tuple[str, int, str] | None = None
+    for ch, rid, ic in zip(d["chain_ids"], d["atom_residue_ids"], d["insertion_codes"], strict=True):
+        key = (ch, int(rid), ic)
+        if key != prev:
+            assert key not in seen, f"residue {key} split across non-contiguous blocks"
+            seen.add(key)
+            prev = key
+
+
 def test_add_hydrogens_on_icode_ligand_keeps_52_52a_52b_contiguous() -> None:
-    """Must-fire (#3592): added hydrogens on 52/52A/52B stay contiguous per residue."""
+    """Must-fire (#3592): added hydrogens on 52/52A/52B stay contiguous per residue.
+
+    The placement runs only when the Rust placer returns; until then this body xfails.
+    """
     spec_full = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=True)
-    d = proxider.parse_structure(str(FIXTURE), spec_full, "auth")
+    d = parse_with_placement(proxider.parse_structure, str(FIXTURE), spec_full, "auth")
 
     chains = d["chain_ids"]
     res_ids = d["atom_residue_ids"]
@@ -151,16 +165,29 @@ def test_add_hydrogens_on_icode_ligand_keeps_52_52a_52b_contiguous() -> None:
         assert "H" in elems, f"expected added hydrogens in residue A:52{code}"
 
     spec_a37 = OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True)
-    d37 = proxider.parse_structure(str(FIXTURE), spec_a37, "auth")
+    d37 = parse_with_placement(proxider.parse_structure, str(FIXTURE), spec_a37, "auth")
     assert list(d37["insertion_codes"]) == EXPECTED_RESIDUE_CODES
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
-def test_add_hydrogens_on_non_icode_structure_unchanged() -> None:
-    """Must-not-fire (#3592): non-icode structure remains contiguous and ordered."""
+def test_icode_ligand_residues_contiguous_without_placement() -> None:
+    """Must-fire (#3592), no placement: 52/52A/52B stay contiguous in the parsed atoms."""
+    spec = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=False)
+    d = proxider.parse_structure(str(FIXTURE), spec, "auth")
+    _assert_contiguous(d)
+    spec37 = OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=False)
+    d37 = proxider.parse_structure(str(FIXTURE), spec37, "auth")
+    assert list(d37["insertion_codes"]) == EXPECTED_RESIDUE_CODES
+
+
+@pytest.mark.parametrize("add_hydrogens", [False, True])
+def test_add_hydrogens_on_non_icode_structure_unchanged(add_hydrogens: bool) -> None:
+    """Must-not-fire (#3592): non-icode structure remains contiguous and ordered.
+
+    The True case xfails until the Rust placer returns; the False case runs now.
+    """
     five_awl = FIXTURE.parent / "5awl.pdb"
-    spec = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=True)
-    d = proxider.parse_structure(str(five_awl), spec, "auth")
+    spec = OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=add_hydrogens)
+    d = parse_with_placement(proxider.parse_structure, str(five_awl), spec, "auth")
 
     icodes = d["insertion_codes"]
     assert all(c == " " for c in icodes)

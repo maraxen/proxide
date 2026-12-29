@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from proxide import CoordFormat, OutputSpec, parse_structure
+from tests._hydrogen_placement import parse_with_placement
 from tests._optional import require_optional
 
 struc = require_optional("biotite.structure", extra="trajectories")
@@ -30,7 +31,6 @@ ATOM      9  O   GLY A   2       6.200   3.800   0.000  1.00  0.00           O
     return str(p)
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_terminal_hydrogens_counts(peptide_pdb):
     """Verify N-terminal and C-terminal hydrogen counts match hydride."""
     # 1. Run Hydride (Reference)
@@ -58,7 +58,7 @@ def test_terminal_hydrogens_counts(peptide_pdb):
         coord_format=CoordFormat.Full,
         remove_solvent=True,
     )
-    result = parse_structure(peptide_pdb, spec)
+    result = parse_with_placement(parse_structure, peptide_pdb, spec)
 
     atom_res_ids = np.asarray(result.atom_residue_ids)
     atom_mask = np.asarray(result.atom_mask)

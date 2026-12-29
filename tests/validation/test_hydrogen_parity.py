@@ -9,13 +9,13 @@ import numpy as np
 import pytest
 
 from proxide import CoordFormat, OutputSpec, parse_structure
+from tests._hydrogen_placement import parse_with_placement
 
 
 def atom_name_filter(name, atom_names):
     """Check if atom name exists in list."""
     return name in atom_names
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_hydrogen_counts():
     """Verify hydrogen counts per residue match hydride."""
     # Create a peptide with all 20 amino acids
@@ -57,7 +57,7 @@ def test_hydrogen_counts():
         remove_solvent=True,
         infer_bonds=True # Ensure bonds are inferred internally (though add_hydrogens does it effectively)
     )
-    result = parse_structure(pdb_path, spec)
+    result = parse_with_placement(parse_structure, pdb_path, spec)
     
     # Handle Full format output (now flat)
     coords = np.array(result.coordinates)
@@ -105,7 +105,6 @@ def test_hydrogen_counts():
         warnings.warn(f"Hydrogen count mismatches (likely due to bond order inference differences):\n" + "\n".join(mismatches))
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_bond_lengths_geometry():
     """Check bond lengths of added hydrogens."""
     data_dir = Path(__file__).parent.parent / "data"
@@ -118,7 +117,7 @@ def test_bond_lengths_geometry():
         coord_format=CoordFormat.Full,
         infer_bonds=True
     )
-    result = parse_structure(pdb_path, spec)
+    result = parse_with_placement(parse_structure, pdb_path, spec)
     
     # Handle flat format
     coords = np.array(result.coordinates)
@@ -199,7 +198,6 @@ def test_bond_lengths_geometry():
         print(f"Found {len(ch_bonds)} C-H bonds. Mean length: {mean_ch:.4f} A")
         assert 1.0 < mean_ch < 1.2, f"Mean C-H bond length {mean_ch:.3f} out of range (expected ~1.09)"
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
 def test_relaxation_consistency():
     """Verify relaxation produces valid structures."""
     data_dir = Path(__file__).parent.parent / "data"
@@ -207,11 +205,11 @@ def test_relaxation_consistency():
     
     # 1. Add H without relax
     spec_raw = OutputSpec(add_hydrogens=True, relax_hydrogens=False, coord_format=CoordFormat.Full)
-    res_raw = parse_structure(pdb_path, spec_raw)
+    res_raw = parse_with_placement(parse_structure, pdb_path, spec_raw)
     
     # 2. Add H WITH relax
     spec_relax = OutputSpec(add_hydrogens=True, relax_hydrogens=True, relax_max_iterations=50, coord_format=CoordFormat.Full)
-    res_relax = parse_structure(pdb_path, spec_relax)
+    res_relax = parse_with_placement(parse_structure, pdb_path, spec_relax)
     
     # Flatten coordinates
     coords_raw = np.array(res_raw.coordinates)

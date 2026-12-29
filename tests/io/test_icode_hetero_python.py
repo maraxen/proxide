@@ -27,6 +27,7 @@ from proxide.core.containers import Protein
 from proxide.io.fixtures import load_npz_icode_fields
 from proxide.io.parsing.backend import load_rust, parse_amber_trajectory
 from proxide.io.parsing.registry import ParsingError
+from tests._hydrogen_placement import parse_with_placement
 from proxide.io.writing import _reject_if_batched, write_npz, write_pdb
 from proxide.ops.transforms import (
   _pad_protein,
@@ -505,11 +506,8 @@ def test_chain_filter_full_pure_ligand_pdb(tmp_path: Path) -> None:
   assert filtered.atom_chain_ids == ["B", "B"]
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError, reason="track 2: Rust hydrogen placement is switched off (add_hydrogens=True raises); the placer returns in 0.3.3")
-def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_path: Path) -> None:
-  """#3592: models 2+ in Atom37 + add_hydrogens must rebuild_topology and preserve per-chain CA."""
-  pdb_path = tmp_path / "two_model_two_chain.pdb"
-  pdb_path.write_text(
+# Two models, two chains, one residue each. Models 2+ are the same residues shifted in z.
+_TWO_MODEL_TWO_CHAIN_PDB = (
     "MODEL        1\n"
     "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N\n"
     "ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00 20.00           C\n"
@@ -537,15 +535,54 @@ def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_
     "ATOM     10  CB  ALA B   1      11.978  -0.760   1.330  1.00 20.00           C\n"
     "ENDMDL\n"
     "END\n"
-  )
-  protein = parse_structure(
-    pdb_path,
-    OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True),
-    use_jax=False,
-  )
-  coords = np.asarray(protein.coordinates)
-  assert coords.shape == (2, 2, 37, 3)
-  # CA index is 1 in Atom37: model 1 (index 1) res 0 (chain A) must remain at x=1.458, not 11.458.
-  np.testing.assert_allclose(coords[0, 0, 1], [1.458, 0.0, 0.0], atol=1e-4)
-  np.testing.assert_allclose(coords[1, 0, 1], [1.458, 0.0, 0.1], atol=1e-4)
-  np.testing.assert_allclose(coords[1, 1, 1], [11.458, 0.0, 0.1], atol=1e-4)
+)
+# The same file with one hydrogen per residue, so the input already carries its hydrogens.
+_TWO_MODEL_TWO_CHAIN_PDB_WITH_H = (
+    _TWO_MODEL_TWO_CHAIN_PDB.replace(
+        "ATOM      2  CA  ALA A   1       1.458   0.000   0.000",
+        "ATOM     11  H   ALA A   1       0.500   0.000   0.000  1.00 20.00           H\n"
+        "ATOM      2  CA  ALA A   1       1.458   0.000   0.000",
+    )
+)
+
+
+def _write_two_model_pdb(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "two_model_two_chain.pdb"
+    path.write_text(text)
+    return path
+
+
+def test_multimodel_multichain_atom37_keeps_model1_coords_with_hydrogens(tmp_path: Path) -> None:
+    """#3592: models 2+ in Atom37 keep per-chain CA when the input already has hydrogens."""
+    pdb_path = _write_two_model_pdb(tmp_path, _TWO_MODEL_TWO_CHAIN_PDB_WITH_H)
+    protein = parse_structure(
+        pdb_path,
+        OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=False),
+        use_jax=False,
+    )
+    coords = np.asarray(protein.coordinates)
+    assert coords.shape == (2, 2, 37, 3)
+    # CA index is 1 in Atom37: model 1 (index 1) res 0 (chain A) must remain at x=1.458, not 11.458.
+    np.testing.assert_allclose(coords[0, 0, 1], [1.458, 0.0, 0.0], atol=1e-4)
+    np.testing.assert_allclose(coords[1, 0, 1], [1.458, 0.0, 0.1], atol=1e-4)
+    np.testing.assert_allclose(coords[1, 1, 1], [11.458, 0.0, 0.1], atol=1e-4)
+
+
+def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_path: Path) -> None:
+    """#3592: models 2+ in Atom37 + add_hydrogens must rebuild_topology and preserve per-chain CA.
+
+    The per-model rebuild runs only when the Rust placement runs; until it returns, this body xfails.
+    """
+    pdb_path = _write_two_model_pdb(tmp_path, _TWO_MODEL_TWO_CHAIN_PDB)
+    protein = parse_with_placement(
+        parse_structure,
+        pdb_path,
+        OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True),
+        use_jax=False,
+    )
+    coords = np.asarray(protein.coordinates)
+    assert coords.shape == (2, 2, 37, 3)
+    np.testing.assert_allclose(coords[0, 0, 1], [1.458, 0.0, 0.0], atol=1e-4)
+    np.testing.assert_allclose(coords[1, 0, 1], [1.458, 0.0, 0.1], atol=1e-4)
+    np.testing.assert_allclose(coords[1, 1, 1], [11.458, 0.0, 0.1], atol=1e-4)
+
