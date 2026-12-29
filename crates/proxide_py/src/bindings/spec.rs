@@ -194,7 +194,8 @@ impl PyOutputSpec {
         unit_system = PyUnitSystem::Amber,
         water_model = "TIP3P".to_string(),
         strict_parameterization = false,
-        modified_residue_typing = "parent_residue".to_string()
+        modified_residue_typing = "parent_residue".to_string(),
+        allow_unread_elements = false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -230,6 +231,7 @@ impl PyOutputSpec {
         water_model: String,
         strict_parameterization: bool,
         modified_residue_typing: String,
+        allow_unread_elements: bool,
     ) -> PyResult<Self> {
         let modified_residue_typing =
             proxide_rs::processing::ModifiedResidueTyping::from_name(&modified_residue_typing)
@@ -259,6 +261,7 @@ impl PyOutputSpec {
                 compute_vdw,
                 parameterize_md,
                 force_field,
+                allow_unread_elements,
                 auto_terminal_caps,
                 missing_residue_mode: missing_residue_mode.into(),
                 ph,
@@ -386,6 +389,15 @@ impl PyOutputSpec {
     #[setter]
     fn set_ph(&mut self, val: Option<f32>) {
         self.inner.ph = val;
+    }
+
+    #[getter]
+    fn get_allow_unread_elements(&self) -> bool {
+        self.inner.allow_unread_elements
+    }
+    #[setter]
+    fn set_allow_unread_elements(&mut self, val: bool) {
+        self.inner.allow_unread_elements = val;
     }
 
     #[getter]

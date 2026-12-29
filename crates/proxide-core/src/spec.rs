@@ -127,6 +127,10 @@ pub struct OutputSpec {
     pub parameterize_md: bool,
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
     pub force_field: Option<String>,
+    /// Load force-field content proxide does not read, and list it in the structure's
+    /// `unread_force_field_elements`. Off by default: such a file is refused.
+    /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
+    pub allow_unread_elements: bool,
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
     pub auto_terminal_caps: bool,
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
@@ -206,6 +210,7 @@ impl Default for OutputSpec {
             compute_vdw: false,
             parameterize_md: false,
             force_field: None,
+            allow_unread_elements: false,
             auto_terminal_caps: true,
             missing_residue_mode: MissingResidueMode::Fail,
             water_model: "TIP3P".to_string(),

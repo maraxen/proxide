@@ -109,6 +109,7 @@ INDEX_FIELD_CLASS: dict[str, str] = {
   "exception_14_params": "row:pairs_14",
   "coulomb14scale": "meta",
   "lj14scale": "meta",
+  "unread_force_field_elements": "meta",
   "unk_residues": "residue_pairs",
   "unplaced_residues": "residue_pairs",
   "missing_template_atoms": "residue_pairs",
