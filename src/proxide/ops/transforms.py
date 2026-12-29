@@ -778,7 +778,7 @@ def _join_index_fields(proteins: list[Protein]) -> tuple[list[Protein], list[str
     np.shape(p.cmap_energy_grids)[1:] for p in proteins if p.cmap_energy_grids is not None
   }
   if _group_state(proteins, cmap_fields) == "known" and atoms_known and len(grid_shapes) == 1:
-    grid_offsets = _prefix_sums([int(np.shape(p.cmap_energy_grids)[0]) for p in proteins])
+    grid_offsets = _prefix_sums([int(np.asarray(p.cmap_energy_grids).shape[0]) for p in proteins])
     set_all(
       "cmap_torsions",
       _align_empty_rows(

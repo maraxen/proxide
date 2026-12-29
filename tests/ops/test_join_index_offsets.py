@@ -775,7 +775,8 @@ def test_full_without_atom_residue_rows_raises_and_says_to_parse_again():
 
 
 def test_atom37_crop_keeps_electrostatic_environment_like_main(atom37_inputs):
-  # Numbers from main's transforms.py on the same input: crop to 23 residues, then
+  # Numbers from the transforms.py of main at fca9658 (which names disulfides) on the same
+  # input: crop to 23 residues, then
   # pad_and_collate_proteins(use_electrostatics=True). The electrostatic outputs and the
   # charges, sigmas, epsilons and full_coordinates must agree with main.
   full = _load("1CRN.cif", CoordFormat.Full)
@@ -786,9 +787,9 @@ def test_atom37_crop_keeps_electrostatic_environment_like_main(atom37_inputs):
   from proxide.ops.transforms import pad_and_collate_proteins
 
   batch = pad_and_collate_proteins([cropped], use_electrostatics=True)
-  assert float(np.sum(np.asarray(batch.physics_features))) == pytest.approx(5026.9306640625, rel=1e-5)
+  assert float(np.sum(np.asarray(batch.physics_features))) == pytest.approx(4870.35205078125, rel=1e-5)
   assert float(np.sum(np.asarray(batch.full_coordinates))) == pytest.approx(8509.5869140625, rel=1e-5)
-  assert float(np.sum(np.asarray(batch.charges))) == pytest.approx(-39.10289764404297, rel=1e-5)
+  assert float(np.sum(np.asarray(batch.charges))) == pytest.approx(-37.48590087890625, rel=1e-5)
 
 
 def test_atom37_crop_without_charges_windows_the_per_slot_coordinates():
