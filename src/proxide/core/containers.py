@@ -123,6 +123,12 @@ def none_or_numpy(array: np.ndarray | None) -> np.ndarray | None:
   return np.asarray(array)
 
 
+def _unread_force_field_elements(rust_dict: dict) -> tuple[str, ...] | None:
+  """The force-field elements the parser skipped, from a parse dict: None when none was read."""
+  names = rust_dict.get("unread_force_field_elements")
+  return None if names is None else tuple(names)
+
+
 def validate_insertion_codes(
   codes: Any, expected_len: int, what: str = "insertion_codes"
 ) -> list[str]:
@@ -203,6 +209,11 @@ class Protein:
   full_atom_mask: Any | None = None
   source: str | None = None
   numbering: str | None = None
+  # Force-field elements proxide skipped on purpose (allow_unread_elements): None when no force
+  # field was read, () when nothing was skipped. Metadata, not a pytree leaf.
+  unread_force_field_elements: tuple[str, ...] | None = struct.field(
+    default=None, pytree_node=False
+  )
 
   # Derived features
   physics_features: Any | None = None
@@ -717,6 +728,7 @@ class Protein:
         format="Atom37",
         source=source,
         numbering=numbering,
+        unread_force_field_elements=_unread_force_field_elements(rust_dict),
         # No vocabulary means the chain ids are unknown: None, not ["A", ...]
         # (debt #2354; writers then emit the PDB blank chain / raise for mmCIF).
         chain_ids=rust_dict.get("unique_chain_ids") or None,
@@ -886,6 +898,7 @@ class Protein:
       format="Full",
       source=source,
       numbering=numbering,
+      unread_force_field_elements=_unread_force_field_elements(rust_dict),
       chain_ids=rust_dict.get("unique_chain_ids") or None,
       masses=_slice_if_padded(rust_dict.get("masses")),
       constrained_bonds=convert(rust_dict.get("constrained_bonds"))

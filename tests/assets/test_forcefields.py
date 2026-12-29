@@ -179,7 +179,7 @@ class _ResolvedPath(Exception):
 
 
 def _stub_rust_loader(monkeypatch: pytest.MonkeyPatch) -> None:
-    def record(path: Path) -> None:
+    def record(path: Path, *, allow_unread_elements: bool = False) -> None:
         raise _ResolvedPath(Path(path))
 
     monkeypatch.setattr(backend, "load_forcefield_rust", record)
@@ -379,9 +379,12 @@ def test_no_invented_lennard_jones_ff14sb_control_matches_xml() -> None:
     ],
 )
 def test_no_invented_lennard_jones_add_ons_raise(name: str) -> None:
-    """Add-on files with atoms that have no entry by type or class raise and name the atoms."""
+    """Add-on files with atoms that have no entry by type or class raise and name the atoms.
+
+    They hold content proxide does not read, so they load only with allow_unread_elements.
+    """
     with pytest.raises(ValueError, match="no Lennard-Jones entry by type or by class") as info:
-        load_force_field(name)
+        load_force_field(name, allow_unread_elements=True)
     assert "(type " in str(info.value)
     assert "class " in str(info.value)
 
@@ -407,25 +410,31 @@ def test_no_invented_lennard_jones_getters_raise() -> None:
         ("charmm/charmm36", "Include"),
     ],
 )
-def test_unread_section_is_refused_before_conversion(
-    name: str, tag: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A file with an unread section raises naming the file and the element.
+def test_unread_section_is_refused_by_the_parser(name: str, tag: str) -> None:
+    """A file with a section proxide does not read raises, naming the file and the element.
 
-    The Rust parser stub returns nothing, so without the loader's own check the
-    call would fail later, in conversion, with a different error.
+    The refusal comes from the Rust parser, so it holds for every caller of the loader.
     """
-    monkeypatch.setattr(backend, "load_forcefield_rust", lambda path: None)
-    with pytest.raises(ValueError, match=f"<{tag}> is not read") as info:
+    with pytest.raises(ValueError, match=tag) as info:
         load_force_field(name)
     assert f"{name}.xml" in str(info.value)
+
+
+@pytest.mark.parametrize("name", ["amber/lipid21_merged"])
+def test_unread_content_is_refused_by_default_and_listed_with_the_option(name: str) -> None:
+    """Unread content refuses by default; with the option it loads and is listed."""
+    with pytest.raises(ValueError, match="allow_unread_elements"):
+        load_force_field(name)
+    ff = load_force_field(name, allow_unread_elements=True)
+    assert ff.unread_force_field_elements
+    assert all(element.startswith("ForceField/") for element in ff.unread_force_field_elements)
 
 
 @pytest.mark.parametrize("name", ["amber/GLYCAM_06j-1", "amber/phosaa10"])
 def test_unmatched_atom_message_is_bounded_and_states_omission(name: str) -> None:
     """The error gives counts, the first ten atoms, and how many atoms it leaves out."""
     with pytest.raises(ValueError, match="no Lennard-Jones entry by type or by class") as info:
-        load_force_field(name)
+        load_force_field(name, allow_unread_elements=True)
     message = str(info.value)
     assert len(message) < 2000
     total = int(re.search(r"for (\d+) atoms", message).group(1))

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +52,8 @@ class FullForceField:
     pytree_node=False,
   )
   source_files: list[str] = field(default_factory=list, pytree_node=False)
+  # Elements the file has that proxide skipped (allow_unread_elements); None when unknown
+  unread_force_field_elements: tuple[str, ...] | None = field(default=None, pytree_node=False)
 
   # --- Backward Compatibility Properties ---
 
@@ -344,6 +345,7 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
     global_params=global_params,
     residue_templates=res_templates_meta,
     source_files=[source_file],
+    unread_force_field_elements=ff_data.unread_force_field_elements,
   )
 
 
@@ -416,34 +418,35 @@ def resolve_force_field_path(name: str | os.PathLike[str]) -> Path:
 # them. The v0.3.0 parser does not refuse <LennardJonesForce>, and then the
 # NonbondedForce placeholders (sigma 1.0, epsilon 0.0) would load as values, so
 # this check runs in Python too. It is carried into 0.3.1, which is built from v0.3.0.
-_UNREAD_SECTIONS = ("LennardJonesForce", "Include")
 _UNMATCHED_LJ_SHOWN = 10
-
-
-def _refuse_unread_sections(path: Path) -> None:
-  root = ET.parse(path).getroot()
-  for tag in _UNREAD_SECTIONS:
-    if root.find(f".//{tag}") is not None:
-      raise ValueError(f"{path}: <{tag}> is not read, so parameters would be lost")
 
 
 def load_force_field(
   name_or_path: str | os.PathLike[str],
+  *,
+  allow_unread_elements: bool = False,
 ) -> FullForceField:
   """Load force field from disk or assets. See ``resolve_force_field_path``.
 
+  Content proxide does not read (``<Patches>``, ``<Script>``, ``<DrudeForce>`` and similar)
+  is refused, and the refusal lists the problems found. ``allow_unread_elements=True`` skips
+  such elements and lists them in ``unread_force_field_elements``; their parameters are not
+  used. It lifts no other refusal: ``<LennardJonesForce>``, ``<Include>``, a missing 1-4 scale
+  or a missing Lennard-Jones entry still raises.
+
   Args:
     name_or_path: A file path, a name under the assets folder, or a bare name.
+    allow_unread_elements: Load the content proxide does not read (see above).
 
   Returns:
     The parsed force field.
 
   Raises:
-    ValueError: If the name does not resolve to exactly one file.
+    ValueError: If the name does not resolve to exactly one file, or the file holds a
+      problem that is not allowed.
   """
   path = resolve_force_field_path(name_or_path)
-  ff_data = rw.load_forcefield_rust(path)
-  _refuse_unread_sections(path)
+  ff_data = rw.load_forcefield_rust(path, allow_unread_elements=allow_unread_elements)
   return _convert_rust_ff_to_full(ff_data, str(path))
 
 
