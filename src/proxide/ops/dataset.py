@@ -49,6 +49,7 @@ class ProteinDataSource(grain.RandomAccessDataSource):
     inputs: Sequence[str | pathlib.Path | IO[str]],
     parse_kwargs: dict[str, Any] | None = None,
     foldcomp_database: FoldCompDatabase | None = None,
+    default_add_hydrogens: bool | None = None,
   ) -> None:
     """Initialize the data source by preparing the frame iterator.
 
@@ -68,6 +69,7 @@ class ProteinDataSource(grain.RandomAccessDataSource):
       self.inputs,
       self.parse_kwargs,
       self.foldcomp_database,
+      default_add_hydrogens=default_add_hydrogens,
     ):
       is_valid, reason = _is_frame_valid(frame)
       if is_valid:
@@ -171,10 +173,10 @@ def create_protein_dataset(  # noqa: PLR0913
       ... )
 
   """
-  parse_kwargs = parse_kwargs or {}
-  # Only add hydrogens/relax if we need physics features
-  if "add_hydrogens" not in parse_kwargs:
-    parse_kwargs["add_hydrogens"] = use_electrostatics or use_vdw
+  # Copy: the caller's dict is never changed. add_hydrogens is decided per source
+  # (sprint 244, FR-8): the Rust parser gets False unless the caller passed a value.
+  parse_kwargs = dict(parse_kwargs or {})
+  default_add_hydrogens = use_electrostatics or use_vdw
 
   # Auto-configure for MPNN output format
   if output_format == "mpnn":
@@ -208,6 +210,7 @@ def create_protein_dataset(  # noqa: PLR0913
       inputs=inputs,
       parse_kwargs=parse_kwargs,
       foldcomp_database=foldcomp_database,
+      default_add_hydrogens=default_add_hydrogens,
     )
     ds = grain.MapDataset.source(source)
 

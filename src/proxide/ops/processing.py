@@ -8,6 +8,7 @@ from collections.abc import Generator, Iterator, Sequence
 from typing import IO, Any, Literal, cast
 
 from proxide.core.containers import Protein
+from proxide.io.parsing.dispatch import _infer_format
 from proxide.io.parsing.dispatch import load_structure as parse_input
 from proxide.io.parsing.foldcomp import FoldCompDatabase, get_protein_structures
 
@@ -177,11 +178,28 @@ def _get_input_chain_pairs(
   raise TypeError(msg)
 
 
+def _default_add_hydrogens(source: object, parse_kwargs: dict[str, Any], flag: bool) -> bool:
+  """add_hydrogens for a source the caller did not set it for (sprint 244, FR-8).
+
+  Only the trajectory and HDF5 loaders (format ``mdtraj``) keep the electrostatics/vdW flag.
+  The Rust structure parser, PQR and every other format get False, since the Rust placement
+  is switched off and ``load_pqr`` refuses True. The format is chosen as dispatch chooses it.
+  """
+  file_format = parse_kwargs.get("file_format")
+  if file_format is None:
+    if isinstance(source, str | pathlib.Path):
+      file_format = _infer_format(pathlib.Path(source))
+    else:
+      file_format = "pdb"  # file-like objects default to pdb in dispatch
+  return bool(flag) and file_format == "mdtraj"
+
+
 def frame_iterator_from_inputs(
   inputs: Sequence[str | pathlib.Path | IO[str]],
   parse_kwargs: dict[str, Any] | None = None,
   foldcomp_database: FoldCompDatabase | None = None,
   rcsb_format: Literal["mmcif", "pdb"] = "mmcif",
+  default_add_hydrogens: bool | None = None,
 ) -> Iterator[Protein]:
   """Create a generator that yields Protein frames from mixed inputs.
 
@@ -191,7 +209,8 @@ def frame_iterator_from_inputs(
   - Sequence: 1:1 mapping with inputs (lengths must match).
   - Dict: Maps input string representation to chain_id.
   """
-  parse_kwargs = parse_kwargs or {}
+  # Copy, so the caller's dict is never changed.
+  parse_kwargs = dict(parse_kwargs or {})
   chain_id_arg = parse_kwargs.pop("chain_id", None)
 
   input_chain_pairs = _get_input_chain_pairs(inputs, chain_id_arg)
@@ -207,8 +226,11 @@ def frame_iterator_from_inputs(
       if isinstance(source, Protein):
         yield source
       else:
+        kwargs = dict(parse_kwargs)
+        if "add_hydrogens" not in kwargs and default_add_hydrogens is not None:
+          kwargs["add_hydrogens"] = _default_add_hydrogens(source, kwargs, default_add_hydrogens)
         yield from parse_input(
           source,
           chain_id=specific_chain_id,
-          **parse_kwargs,
+          **kwargs,
         )

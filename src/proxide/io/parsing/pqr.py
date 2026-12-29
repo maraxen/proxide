@@ -16,6 +16,7 @@ from jaxtyping import ArrayLike
 
 from proxide import _proxider
 from proxide.core.atomic_system import AtomicSystem
+from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens
 from proxide.io.parsing.registry import ParsingError, register_parser
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ def load_pqr(
       ParsingError: If parsing fails
 
   """
+  refuse_add_hydrogens(kwargs.get("add_hydrogens", False))
   # Handle file-like objects
   if hasattr(file_path, "read"):
     msg = "PQR Rust parser requires file path, not file-like object"
