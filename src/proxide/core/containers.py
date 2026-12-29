@@ -316,6 +316,10 @@ class Protein:
   scale_matrix_vdw: Any | None = None
   scale_matrix_elec: Any | None = None
   atom_res_index: Any | None = None
+  # Per atom: row of the atom in the residue arrays (aatype, residue_index, ...), -1 for an atom
+  # in no residue row (waters, ligands). None when unknown: a Full structure that was not parsed
+  # with this field (e.g. built by hand) cannot be cropped by truncate_protein.
+  atom_residue_rows: Any | None = None
 
   @property
   def n_models(self) -> int:
@@ -467,7 +471,7 @@ class Protein:
     if self.missing_template_atoms is None:
       raise ValueError(
         "Protein.to_openmm_system: missing-atom status is unknown (the Protein was not "
-        "parameterized by proxide, or was read from an older file); re-parse with "
+        "parameterized by proxide, was cropped, or was read from an older file); re-parse with "
         "parameterize_md=True to check for missing atoms"
       )
     if len(self.missing_template_atoms):
@@ -769,6 +773,9 @@ class Protein:
         atom_res_index=convert(rust_dict.get("atom_residue_ids"), dtype=np.int32)
         if rust_dict.get("atom_residue_ids") is not None
         else None,
+        atom_residue_rows=convert(rust_dict.get("atom_residue_rows"), dtype=np.int32)
+        if rust_dict.get("atom_residue_rows") is not None
+        else None,
         coulomb14scale=rust_dict.get("coulomb14scale"),
         lj14scale=rust_dict.get("lj14scale"),
         unk_residues=tuple((int(i), str(n)) for i, n in rust_dict["unk_residues"])
@@ -931,6 +938,9 @@ class Protein:
       else None,
       atom_res_index=convert(rust_dict.get("atom_residue_ids"), dtype=np.int32)
       if rust_dict.get("atom_residue_ids") is not None
+      else None,
+      atom_residue_rows=convert(rust_dict.get("atom_residue_rows"), dtype=np.int32)
+      if rust_dict.get("atom_residue_rows") is not None
       else None,
       coulomb14scale=rust_dict.get("coulomb14scale"),
       lj14scale=rust_dict.get("lj14scale"),
