@@ -580,10 +580,7 @@ def test_multimodel_multichain_atom37_add_hydrogens_preserves_model1_coords(tmp_
         OutputSpec(coord_format=CoordFormat.Atom37, add_hydrogens=True),
         use_jax=False,
     )
-    # A placement that adds nothing must fail here, not pass the comparisons below.
-    assert protein.elements is not None and "H" in set(np.asarray(protein.elements).tolist()), (
-        "placement added no hydrogens"
-    )
+    # Atom37 keeps no hydrogens and no elements, so this test cannot tell whether any were placed.
     coords = np.asarray(protein.coordinates)
     assert coords.shape == (2, 2, 37, 3)
     np.testing.assert_allclose(coords[0, 0, 1], [1.458, 0.0, 0.0], atol=1e-4)

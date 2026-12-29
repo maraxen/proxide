@@ -134,8 +134,7 @@ def test_crop_after_hydrogen_last_keeps_rows_consistent(tmp_path):
 
 
 def test_hydrogen_file_then_crop_keeps_rows_consistent(tmp_path):
-  # Hydrogen placement is switched off (the Rust placement is switched off), so the
-  # file carries its own hydrogens and is parsed without placement.
+  # The Rust hydrogen placement is switched off, so the file carries its own hydrogens.
   path = _three_residues_with_hydrogens(tmp_path / "three_h.pdb")
   p = _parse(path)
 
