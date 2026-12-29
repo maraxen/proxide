@@ -37,6 +37,10 @@ pub struct FormattedFull {
     pub chain_index: Vec<i32>,
     /// Atom-level residue IDs: (N_atoms)
     pub atom_residue_ids: Vec<i32>,
+    /// Row of each atom in the residue arrays above (`aatype`, `residue_index`, ...): (N_atoms).
+    /// -1 for an atom that is in no residue row (waters, ligands, ions). Taken from the parser's
+    /// residue ranges, not from matching residue numbers, so it is exact for any numbering order.
+    pub atom_residue_rows: Vec<i32>,
     /// Per-atom element symbols as the parser resolved them: (N_atoms).
     /// Passed through so Python never re-derives elements from atom names
     /// (debt #2353).
@@ -124,6 +128,12 @@ impl FullFormatter {
 
         // Atom residue IDs (per atom)
         let atom_residue_ids = processed.raw_atoms.res_ids.clone();
+        // None (no residue row: a water, ligand or ion) becomes -1 at this boundary only.
+        let atom_residue_rows: Vec<i32> = processed
+            .atom_residue_rows()
+            .into_iter()
+            .map(|row| row.map_or(-1, |r| r as i32))
+            .collect();
 
         Ok(FormattedFull {
             coordinates,
@@ -132,6 +142,7 @@ impl FullFormatter {
             aatype,
             residue_index,
             atom_residue_ids,
+            atom_residue_rows,
             elements: processed.raw_atoms.elements.clone(),
             res_names: processed.raw_atoms.res_names.clone(),
             atom_chain_ids: processed.raw_atoms.chain_ids.clone(),

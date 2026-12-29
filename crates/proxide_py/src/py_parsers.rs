@@ -1223,6 +1223,7 @@ fn process_models(
                     unk_residues: None,
                     full_per_atom: Some(formatters::FullPerAtom {
                         atom_residue_ids: formatted.atom_residue_ids.clone(),
+                        atom_residue_rows: formatted.atom_residue_rows.clone(),
                         elements: formatted.elements.clone(),
                         res_names: formatted.res_names.clone(),
                         atom_chain_ids: formatted.atom_chain_ids.clone(),

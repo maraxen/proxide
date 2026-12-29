@@ -360,7 +360,7 @@ class TestInterModeConcatScalarAndFormats:
     p3 = protein.replace(
       charges=np.array(2.0, dtype=np.float32),
       gbsa_scales=99,
-      coulomb14scale=1.0,
+      coulomb14scale=0.8333,
       numbering="label",
       atom_types=[],
     )
@@ -368,7 +368,10 @@ class TestInterModeConcatScalarAndFormats:
     assert mixed.coordinates.shape == (1, 20, 37, 3)
     assert mixed.charges is None
     assert mixed.gbsa_scales is None
-    assert mixed.coulomb14scale is None
+    # Agreeing 1-4 scales are kept; disagreeing ones raise (debt 4511), they are not None.
+    assert mixed.coulomb14scale == pytest.approx(0.8333)
+    with pytest.raises(ValueError, match="coulomb14scale"):
+      transforms.concatenate_proteins_for_inter_mode([p1, p3.replace(coulomb14scale=1.0)])
     assert mixed.numbering is None
     assert mixed.atom_types is None
 

@@ -394,6 +394,33 @@ impl ProcessedStructure {
         (res.start_atom..res.start_atom + res.num_atoms).collect()
     }
 
+    /// Row of each atom in `residue_info`, or `None` for an atom whose (chain, residue number,
+    /// insertion code) has no row: waters, ligands and ions, which are not residues.
+    ///
+    /// Each residue row is looked up by its own key, so this is exact whatever the file order:
+    /// the atoms of one residue need not be contiguous, and rows need not follow the sorted order
+    /// of the residue arrays. Keys are unique per row by construction (rows come from a map keyed
+    /// by [`ResidueId`]).
+    pub fn atom_residue_rows(&self) -> Vec<Option<usize>> {
+        let raw = &self.raw_atoms;
+        let mut row_of: HashMap<(&str, i32, char), usize> =
+            HashMap::with_capacity(self.residue_info.len());
+        for (row, res) in self.residue_info.iter().enumerate() {
+            row_of.insert((res.chain_id.as_str(), res.res_id, res.insertion_code), row);
+        }
+        (0..raw.num_atoms)
+            .map(|i| {
+                row_of
+                    .get(&(
+                        raw.chain_ids[i].as_str(),
+                        raw.res_ids[i],
+                        raw.insertion_codes[i],
+                    ))
+                    .copied()
+            })
+            .collect()
+    }
+
     /// Extract AlphaFold-style backbone coordinates (N, CA, C, CB, O)
     /// Returns (N_res, 5, 3) array. Missing atoms are NaN.
     pub fn extract_backbone_coords(&self, target: OutputFormatTarget) -> Vec<[[f32; 3]; 5]> {
@@ -1585,5 +1612,125 @@ mod tests {
         assert_eq!(filtered.raw_atoms.num_atoms, 3);
         assert_eq!(filtered.raw_atoms.ter_before, vec![false, true, true]);
         assert_eq!(filtered.ter_positions, vec![1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod atom_residue_rows_tests {
+    use super::*;
+    use crate::structure::AtomRecord;
+
+    fn atom(
+        serial: i32,
+        name: &str,
+        res: &str,
+        chain: &str,
+        seq: i32,
+        icode: char,
+        hetatm: bool,
+    ) -> AtomRecord {
+        AtomRecord {
+            serial,
+            atom_name: name.to_string(),
+            alt_loc: ' ',
+            res_name: res.to_string(),
+            chain_id: chain.to_string(),
+            res_seq: seq,
+            i_code: icode,
+            x: serial as f32,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: name.chars().next().unwrap().to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: hetatm,
+        }
+    }
+
+    fn build(atoms: Vec<AtomRecord>) -> ProcessedStructure {
+        let mut raw = RawAtomData::with_capacity(atoms.len());
+        for a in atoms {
+            raw.add_atom(a);
+        }
+        ProcessedStructure::from_raw(raw).unwrap()
+    }
+
+    /// Every atom with a row sits in that row's residue, and every row is named by its atoms.
+    fn assert_rows_match_keys(p: &ProcessedStructure, rows: &[Option<usize>]) {
+        for (i, row) in rows.iter().enumerate() {
+            if let Some(r) = row {
+                let res = &p.residue_info[*r];
+                assert_eq!(res.chain_id, p.raw_atoms.chain_ids[i], "atom {i}: chain");
+                assert_eq!(res.res_id, p.raw_atoms.res_ids[i], "atom {i}: number");
+                assert_eq!(
+                    res.insertion_code, p.raw_atoms.insertion_codes[i],
+                    "atom {i}: icode"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn contiguous_residues_map_to_their_rows() {
+        let p = build(vec![
+            atom(1, "N", "ALA", "A", 1, ' ', false),
+            atom(2, "CA", "ALA", "A", 1, ' ', false),
+            atom(3, "N", "GLY", "A", 2, ' ', false),
+        ]);
+        let rows = p.atom_residue_rows();
+        assert_eq!(rows, vec![Some(0), Some(0), Some(1)]);
+        assert_rows_match_keys(&p, &rows);
+    }
+
+    #[test]
+    fn scattered_atoms_of_one_residue_share_its_row() {
+        // ALA 1 has atoms 0 and 2 in the file; GLY 2 sits between them.
+        let p = build(vec![
+            atom(1, "N", "ALA", "A", 1, ' ', false),
+            atom(2, "N", "GLY", "A", 2, ' ', false),
+            atom(3, "C", "ALA", "A", 1, ' ', false),
+        ]);
+        let rows = p.atom_residue_rows();
+        assert_eq!(rows, vec![Some(0), Some(1), Some(0)]);
+        assert_rows_match_keys(&p, &rows);
+    }
+
+    #[test]
+    fn descending_insertion_codes_map_by_code_not_file_order() {
+        // 6B is read before 6A. Rows are sorted by insertion code, so 6A is row 0.
+        let p = build(vec![
+            atom(1, "N", "SER", "A", 6, 'B', false),
+            atom(2, "N", "ILE", "A", 6, 'A', false),
+            atom(3, "C", "SER", "A", 6, 'B', false),
+        ]);
+        let rows = p.atom_residue_rows();
+        assert_eq!(rows, vec![Some(1), Some(0), Some(1)]);
+        assert_rows_match_keys(&p, &rows);
+    }
+
+    #[test]
+    fn chain_b_before_chain_a_maps_each_atom_to_its_chain() {
+        let p = build(vec![
+            atom(1, "N", "ALA", "B", 1, ' ', false),
+            atom(2, "N", "SER", "A", 1, ' ', false),
+            atom(3, "C", "ALA", "B", 1, ' ', false),
+        ]);
+        let rows = p.atom_residue_rows();
+        assert_eq!(rows[0], rows[2]);
+        assert_ne!(rows[0], rows[1]);
+        assert_rows_match_keys(&p, &rows);
+    }
+
+    #[test]
+    fn a_water_is_in_no_row() {
+        let p = build(vec![
+            atom(1, "N", "ALA", "A", 1, ' ', false),
+            atom(2, "O", "HOH", "A", 100, ' ', true),
+        ]);
+        let rows = p.atom_residue_rows();
+        assert_eq!(rows, vec![Some(0), None]);
+        assert_rows_match_keys(&p, &rows);
     }
 }
