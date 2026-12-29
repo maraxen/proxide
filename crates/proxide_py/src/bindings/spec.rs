@@ -392,6 +392,15 @@ impl PyOutputSpec {
     }
 
     #[getter]
+    fn get_allow_unread_elements(&self) -> bool {
+        self.inner.allow_unread_elements
+    }
+    #[setter]
+    fn set_allow_unread_elements(&mut self, val: bool) {
+        self.inner.allow_unread_elements = val;
+    }
+
+    #[getter]
     fn get_infer_bonds(&self) -> bool {
         self.inner.infer_bonds
     }

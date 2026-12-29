@@ -929,6 +929,7 @@ def _stack_padded_proteins(
       missing_nonbonded_atoms=None,
       missing_bond_params=None,
       missing_angle_params=None,
+      unread_force_field_elements=None,
     )
     for p in padded_proteins
   ]

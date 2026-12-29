@@ -6,13 +6,19 @@ A force field with content proxide does not read is refused by default. With
 nothing was skipped.
 """
 
+import warnings
 from pathlib import Path
 
 import pytest
 
 from proxide import _proxider, parse_structure
+from proxide.core.containers import Protein
 from proxide.io.parsing.backend import OutputSpec
-from proxide.ops.transforms import concatenate_proteins_for_inter_mode
+from proxide.ops.transforms import (
+  _stack_padded_proteins,
+  concatenate_proteins_for_inter_mode,
+  pad_and_collate_proteins,
+)
 
 ASSETS = Path(__file__).parent.parent / "src" / "proxide" / "assets"
 FF14SB = ASSETS / "protein.ff14SB.xml"
@@ -138,3 +144,64 @@ def test_joined_proteins_disagreeing_give_none_with_a_warning(
     with pytest.warns(UserWarning, match="unread_force_field_elements cannot be concatenated"):
         joined = concatenate_proteins_for_inter_mode([one, two])
     assert joined.unread_force_field_elements is None
+
+
+def _parsed(pdb: Path, force_field: Path | None, *, allow: bool = True) -> Protein:
+    if force_field is None:
+        return parse_structure(str(pdb), OutputSpec())
+    return parse_structure(
+        str(pdb),
+        OutputSpec(parameterize_md=True, force_field=str(force_field), allow_unread_elements=allow),
+    )
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        pytest.param(lambda ps: _stack_padded_proteins(ps), id="stack"),
+        pytest.param(lambda ps: pad_and_collate_proteins(ps), id="pad_and_collate"),
+    ],
+)
+class TestBatchingSkippedElements:
+    def test_script_beside_nothing_gives_none_with_a_warning(
+        self, stack, pdb: Path, ff14sb_with_script: Path
+    ) -> None:
+        one = _parsed(pdb, ff14sb_with_script)
+        two = _parsed(pdb, FF14SB)
+        assert one.unread_force_field_elements == ("ForceField/Script",)
+        assert two.unread_force_field_elements == ()
+        with pytest.warns(UserWarning, match="different skipped force-field elements"):
+            batch = stack([one, two])
+        assert batch.unread_force_field_elements is None
+
+    def test_none_beside_nothing_gives_none_with_a_warning(
+        self, stack, pdb: Path, ff14sb_with_script: Path
+    ) -> None:
+        # None means no force field was read; a row with no force field also has no atom_types,
+        # which stacking cannot batch beside a parameterized row. Only the skipped-list field
+        # differs here, so this isolates the None-beside-() case.
+        one = _parsed(pdb, FF14SB).replace(unread_force_field_elements=None)
+        two = _parsed(pdb, FF14SB)
+        assert one.unread_force_field_elements is None
+        assert two.unread_force_field_elements == ()
+        with pytest.warns(UserWarning, match="different skipped force-field elements"):
+            batch = stack([one, two])
+        assert batch.unread_force_field_elements is None
+
+    def test_equal_lists_are_kept_without_a_warning(
+        self, stack, pdb: Path, ff14sb_with_script: Path
+    ) -> None:
+        one = _parsed(pdb, ff14sb_with_script)
+        two = _parsed(pdb, ff14sb_with_script)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            batch = stack([one, two])
+        assert batch.unread_force_field_elements == ("ForceField/Script",)
+
+
+def test_output_spec_reads_back_allow_unread_elements() -> None:
+    assert OutputSpec().allow_unread_elements is False
+    spec = OutputSpec(allow_unread_elements=True)
+    assert spec.allow_unread_elements is True
+    spec.allow_unread_elements = False
+    assert spec.allow_unread_elements is False
