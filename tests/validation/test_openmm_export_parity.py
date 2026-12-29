@@ -1153,7 +1153,8 @@ def test_missing_atoms_stacking_into_a_batch_is_unknown(tmp_path):
 def test_missing_atoms_message_names_residue_chain_and_cys_hint(tmp_path):
     """L1: Full has no residue names, so the message gives a 0-based index and the chain.
 
-    L2: a stock disulfide cysteine (no HG, SG bonded to another SG) names CYX in the message.
+    L2: a cysteine that lacks only HG gets a hint. The parser names bonded pairs CYX itself
+    (debt 4449), so stock 1CRN lacks nothing and the gap is set by hand here.
     """
     from proxide import CoordFormat, OutputSpec, parse_structure
     from proxide.physics.force_fields.loader import resolve_force_field_path
@@ -1174,9 +1175,48 @@ def test_missing_atoms_message_names_residue_chain_and_cys_hint(tmp_path):
         ),
         use_jax=False,
     )
-    assert all(name == "HG" for _, name in atom37.missing_template_atoms)
+    assert atom37.missing_template_atoms == ()
+    names = ["CYS" if name == "CYX" else name for name in atom37.residue_names]
+    assert names.count("CYS") == 6
+    gap = dataclasses.replace(
+        atom37, residue_names=names, missing_template_atoms=((names.index("CYS"), "HG"),)
+    )
     with pytest.raises(ValueError, match="CYS") as excinfo:
-        atom37.to_openmm_system()
+        gap.to_openmm_system()
     message = str(excinfo.value)
     assert "chain A" in message
     assert "name both cysteines CYX" in message
+
+
+@requires_optional("openmm", extra="openmm")
+def test_stock_disulfides_named_cys_export_with_openmm_energy(tmp_path):
+    """1CRN writes its bonded cysteines as CYS. They export as CYX, with OpenMM's energy (4449)."""
+    import openmm as mm
+    from openmm import app, unit
+    from proxide import CoordFormat, OutputSpec, parse_structure
+    from proxide.physics.force_fields.loader import resolve_force_field_path
+
+    ff_path = str(resolve_force_field_path(FORCE_FIELDS[0]))
+    stock = _protonated_copy(Path("crates/proxide-io/tests/data/1CRN.pdb"), ff_path, tmp_path)
+    assert {line[17:20] for line in stock.read_text().splitlines() if line[17:19] == "CY"} == {"CYS"}
+    full = parse_structure(
+        str(stock),
+        OutputSpec(
+            coord_format=CoordFormat.Full,
+            parameterize_md=True,
+            force_field=ff_path,
+            add_hydrogens=False,
+        ),
+        use_jax=False,
+    )
+    pdb = app.PDBFile(str(stock))
+    reference = app.ForceField(ff_path).createSystem(pdb.topology, removeCMMotion=False)
+
+    def energy(system):
+        platform = mm.Platform.getPlatformByName("Reference")
+        context = mm.Context(system, mm.VerletIntegrator(0.001), platform)
+        context.setPositions(pdb.positions)
+        state = context.getState(getEnergy=True)
+        return state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole)
+
+    assert energy(full.to_openmm_system()) == pytest.approx(energy(reference), abs=0.01)
