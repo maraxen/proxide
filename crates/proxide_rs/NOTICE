@@ -1,0 +1,57 @@
+NOTICE: hydride-derived fragment library
+========================================
+
+proxide ships crates/proxide_rs/data/fragments.bin. It is a binary table of
+hydrogen-placement fragments made with the hydride library (PyPI project
+"hydride"). It is compiled into the proxide extension module with include_bytes!, so it is part of
+every proxide wheel and of the proxide_rs crate.
+
+hydride is distributed under the BSD 3-Clause License. The copyright line and the
+full licence text, copied byte-for-byte from the LICENSE.rst of hydride 1.2.3
+from PyPI, follow below. sha256 of that LICENSE.rst:
+657af1c8f03d817d8f1d1bb48417833b0d8724a840684fef484bb3026bf257a2
+
+Source version: unknown
+- The file was added in commit 233ea05 (2025-12-12) and has not changed since. It
+  does not record how it was made. Two scripts in that commit can write it:
+  scripts/convert_fragments.py, from hydride's fragments.pickle, and
+  scripts/generate_hydride_data.py, with hydride's FragmentLibrary. Which one was
+  used is unknown.
+- It holds 829 entries. The fragments.pickle in the hydride 1.2.3 wheel holds 799.
+- One day later, commit 6e26b83 pinned a hydride source checkout at commit
+  0dd267eff4e12962f93248fcf973643e5148e868 of github.com/biotite-dev/hydride, five
+  commits after 1.2.3 and with the same licence. Whether the data came from that
+  checkout is unknown.
+
+----------------------------------------------------------------------------
+
+BSD 3-Clause License
+--------------------
+
+Copyright 2020-2021, The 'Hydride' contributors
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+this list of conditions and the following disclaimer in the documentation and/or
+other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+may be used to endorse or promote products derived from this software without
+specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
