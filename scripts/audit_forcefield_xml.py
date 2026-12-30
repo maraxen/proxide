@@ -287,7 +287,7 @@ HARMLESS = {
   (
     "GBSAOBCForce/Atom",
     "charge",
-  ): "GBSA charge not read. Correct only where residue templates carry the charge: implicit/ and amber{03,96,99,10}_obc.xml have GBSA atoms with charges and no templates, so proxide holds no charge for those atoms (not verified against OpenMM's GBSA)",
+  ): "KNOWN GAP: the GBSA charge is not read (debt 4601). proxide's GB uses the nonbonded charge of each atom, which is OpenMM's GB charge only where the two files agree; amber10.xml with amber10_obc.xml differ (not verified here against OpenMM's GBSA)",
   (
     "Residues/Residue",
     "type",
@@ -319,7 +319,7 @@ def disposition(path: str, attr: str) -> str:
       return "HARMLESS: " + text
   if (rel, attr) in HARMLESS:
     text = HARMLESS[(rel, attr)]
-    return text if text.startswith(("REFUSED", "HARMLESS")) else "HARMLESS: " + text
+    return text if text.startswith(("REFUSED", "HARMLESS", "KNOWN GAP")) else "HARMLESS: " + text
   if attr == "" and rel in READ_ELEMENTS:
     return "READ"
   if attr and attr in READ_ATTRIBUTES.get(rel, set()):

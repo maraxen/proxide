@@ -241,7 +241,7 @@ ForceField/DrudeForce/Particle	type4	REFUSED_UNLESS_OPTION: unread: Drude polari
 ForceField/DrudeForce/Particle	type5	REFUSED_UNLESS_OPTION: unread: Drude polarisation
 ForceField/GBSAOBCForce		READ
 ForceField/GBSAOBCForce/Atom		READ
-ForceField/GBSAOBCForce/Atom	charge	HARMLESS: GBSA charge not read. Correct only where residue templates carry the charge: implicit/ and amber{03,96,99,10}_obc.xml have GBSA atoms with charges and no templates, so proxide holds no charge for those atoms (not verified against OpenMM's GBSA)
+ForceField/GBSAOBCForce/Atom	charge	KNOWN GAP: the GBSA charge is not read (debt 4601). proxide's GB uses the nonbonded charge of each atom, which is OpenMM's GB charge only where the two files agree; amber10.xml with amber10_obc.xml differ (not verified here against OpenMM's GBSA)
 ForceField/GBSAOBCForce/Atom	radius	READ
 ForceField/GBSAOBCForce/Atom	scale	READ
 ForceField/GBSAOBCForce/Atom	type	READ

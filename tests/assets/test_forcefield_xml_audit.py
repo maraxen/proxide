@@ -49,7 +49,7 @@ def test_every_row_has_a_reviewed_disposition() -> None:
     proposed = audit.propose(audit.scan(ASSETS))
     assert "UNREVIEWED" not in proposed.values()
     dispositions = {value.split(":", 1)[0] for value in proposed.values()}
-    assert dispositions <= {"READ", "HARMLESS", "REFUSED", "REFUSED_UNLESS_OPTION"}
+    assert dispositions <= {"READ", "HARMLESS", "KNOWN GAP", "REFUSED", "REFUSED_UNLESS_OPTION"}
 
 
 def test_table_has_a_row_for_every_shipped_path_and_attribute() -> None:
