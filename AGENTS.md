@@ -9,6 +9,15 @@
 - Unknown is its own state. It must be representable, and it must be distinguishable from every legitimate value.
 - Changing a physical constant is a physics change even when it arrives inside a refactor. It needs a citation and its own commit. Uncited is worse than conservative — if the correct value can't be sourced, say so and leave the conservative one.
 
+## Working rules
+
+- **Before merging a pull request**, run `gh api repos/<owner>/<repo>/pulls/<n>/commits --jq '.[].commit.verification.reason'`. If any commit is unsigned, ask the owner: admin bypass, or one fresh signed commit. Wait for `gh pr checks` to pass, then merge. Do not use `--auto` to wait for CI.
+- **Outreach drafts** (emails and letters to people or organisations outside the project) are written to `~/scratch/<project>/`. Reference only the path in repo docs and debt. Never commit their text.
+- **Rust tests:** iterate slices directly; avoid index-only range loops. CI's clippy runs with `-D warnings` and can flag a range loop that passes locally. Before opening a PR, run a dedicated edge-case audit alongside the code review.
+- **Subprocess tests:** pass `env=dict(os.environ)` unchanged. Do not prepend `src/` to `PYTHONPATH`: in CI's non-editable wheel install the compiled extension lives only in site-packages, and a prepended source path shadows it. Before pushing, check wheel-install isolation by running the subprocess tests against a non-editable install with the source `src/` directory moved out of the way.
+- **Touching `pyproject.toml`:** run `uv lock --check`, then `uv sync --locked --dry-run` with `--python 3.11` and with `--python 3.12` (CI's matrix). Re-run `uv lock` if the check fails.
+- **Writing a `.bth.toml` sidecar or running `bth run`** → `.praxia/docs/reference/261230_bathos-recording-rules.md`
+
 ## Failure-mode ledger
 
 Recorded 2026-09-10 from a real incident sweep (`task 260910_proxide_observability`). Interim location — this moves to `.praxia/docs/` once the observability spec lands. Full analysis: `.praxia/docs/specs/260910_proxide-silent-substitution-observability.md`.
