@@ -97,7 +97,7 @@ def collect() -> dict[str, np.ndarray]:
 def write(path: Path) -> None:
   arrays = collect()
   arrays["__recorded_at_commit__"] = np.array(_head_commit())
-  np.savez(path, **arrays)
+  np.savez(str(path), **arrays)  # ty: ignore[invalid-argument-type]  # keys are array names, never allow_pickle
   logger.info("wrote %d arrays to %s", len(arrays) - 1, path)
 
 

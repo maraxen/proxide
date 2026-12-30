@@ -19,6 +19,7 @@ SCRIPT = REPO / "scripts" / "validation" / "md_param_baseline.py"
 
 def _load_script():
   spec = importlib.util.spec_from_file_location("md_param_baseline", SCRIPT)
+  assert spec is not None and spec.loader is not None
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
   return module

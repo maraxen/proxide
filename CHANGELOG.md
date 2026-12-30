@@ -11,6 +11,34 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
+### Changed (behaviour)
+
+- Bond and angle entries of a force field are matched as OpenMM matches them: an entry that names
+  an atom by `type` matches the atom's type, and one that names it by `class` matches its class.
+  Before, every entry was compared with the atom's class, so a type-keyed bond or angle (such as
+  `protein.ff14SB.xml` under `amber14/`) never matched and had no parameters. An atom that names
+  both a type and a class is now refused, with the file, the element and both values. The first
+  matching entry is used. Torsions are unchanged.
+- Lennard-Jones entries are resolved once, in `proxide-core`: a type matches the atom's type, a
+  class its class, and the last matching entry in document order decides, as for charges. The
+  parameter loader uses the same resolution.
+- `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
+- The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
+  (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
+  not change.
+
+### Added
+
+- `scripts/validation/md_param_baseline.py` and `tests/data/md_param_baseline_v0.3.2.npz`: the MD
+  parameters of three named structures with `protein.ff14SB.xml` and `protein.ff19SB.xml`,
+  recorded at the 0.3.2 tag and compared bit for bit by a test.
+
+### Known problems
+
+- Bonds and angles are still inferred from geometry for the parameterization path, so a close
+  contact can add a bond that OpenMM, which uses the residue templates, does not make. Such a
+  bond has no parameter, and `missing_bond_params` lists it.
+
 ## [0.3.2] - 2026-12-30
 
 This release corrects force-field values and OpenMM exports that were wrong without an error, and turns more unknown values into errors. Calls that used to return a wrong result can now raise.
