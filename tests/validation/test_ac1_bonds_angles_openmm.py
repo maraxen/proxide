@@ -5,8 +5,8 @@ Structures: well-formed, committed, with all hydrogens (see the generator
 disulfide cysteine CYX (1CRN), HID, HIE and HIP (copies of 1UBQ), and both chain ends. Force
 fields: `amber14/protein.ff14SB.xml` and `amber14/protein.ff15ipq.xml`.
 
-AC-1a (lysozyme 1LYZ, strained geometry) is a strict xfail until debt 4681 (template bonds,
-FR-6a) is fixed; the next PR turns it on.
+AC-1a (lysozyme 1LYZ, strained geometry) takes its bonds from the residue templates (debt 4681,
+FR-6a), so it must give OpenMM's bonds like the well-formed structures.
 
 The comparison uses `constraints=None` and `rigidWater=False`. Atoms are matched by position,
 since the two readers order atoms differently; every OpenMM atom must have one of ours at its
@@ -197,12 +197,6 @@ def test_bonds_and_angles_equal_openmm(ff_path, structure):
   _assert_equal_to_openmm(ff_path, structure)
 
 
-@pytest.mark.xfail(
-  strict=True,
-  raises=AssertionError,
-  reason="debt 4681: parameterize_md takes bonds from distances, so the strained lysozyme 1LYZ "
-  "gets false bonds (FR-6a, PR 2a2). Turn this on in PR 2a2.",
-)
 @pytest.mark.parametrize("ff_path", FORCE_FIELDS, ids=lambda p: p.name)
 def test_lysozyme_1lyz_equal_openmm(ff_path):
   """AC-1a: the same comparison on strained lysozyme 1LYZ, with hydrogens."""
