@@ -1363,11 +1363,12 @@ fn lookup_proper<'a>(
         }
     }
 
-    // OpenMM's PeriodicTorsionGenerator.createForce (forcefield.py, `for index in
-    // self.propersForAtomType[type2]`) applies the terms of ONE entry per quadruple: the first
-    // specific match in file order, else the first wildcard match. Later matches (exact
-    // duplicates, reversed duplicates, other wildcards) are not added. The lists above are in
-    // file order, so chaining them and taking one gives that entry.
+    // OpenMM's PeriodicTorsionGenerator.createForce (forcefield.py) applies the terms of ONE entry
+    // per quadruple: the first specific match, else the first wildcard match. Later matches
+    // (duplicates, reversed duplicates, other wildcards) are not added. "First" is file order here.
+    // OpenMM iterates a set of entry indices (`propersForAtomType[type2]`), whose order is usually
+    // but not always file order. The two agree for every quadruple the shipped files' templates can
+    // form; a custom file with overlapping entries can differ.
     specific_matches
         .into_iter()
         .chain(wildcard_matches)
