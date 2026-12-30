@@ -25,10 +25,11 @@ they exist only in source builds that opt in.
   class its class, and the last matching entry in document order decides, as for charges. The
   parameter loader uses the same resolution.
 - `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
-- **Bonds with `parameterize_md=True` come from the residue templates, as OpenMM takes them, not
-  from distances alone** (debt 4681). Who is affected: anyone who uses the bonds, angles, dihedrals
-  or 1-4 pairs of `parse_structure` or `parameterize_md`. A residue with a template gets the
-  template's bonds. Consecutive residues of a chain are linked when C to N is under 2.01 Å (O3' to
+- **Bonds with `parameterize_md=True` follow the residue templates, not distances alone** (debt 4681). Who is affected: anyone who uses the bonds, angles, dihedrals
+  or 1-4 pairs of `parse_structure` or `parameterize_md`. A residue whose
+  distance bonds do not fit its template now gets the template's bonds, by atom name, and stays
+  listed in `unmatched_template_residues`; the reason says so. Other residues keep the same bonds
+  as before. Consecutive residues of a chain are linked when C to N is under 2.01 Å (O3' to
   P under 2.4 Å, as gemmi's rule). Disulfides follow OpenMM's rule: SG to SG under 3.0 Å, one
   disulfide per SG. Atoms the template does not name, residues without a template, ligands and
   ions keep distance bonds, and solvent is bonded only inside its own molecule. So false bonds from
@@ -36,9 +37,9 @@ they exist only in source builds that opt in.
   distance found between two templated residues are no longer made. A head-to-tail cyclic peptide
   is the case: its last and first residues are not consecutive, so no peptide bond is made between
   them. A chain gap stays open and both residues are listed in `unmatched_template_residues`.
-- **Strict mode refuses missing bond and angle parameters.** Who is affected: anyone who calls
-  `parameterize_md` with `strict_parameterization=True` on a structure with a bond or angle that has
-  no force-field entry. It now raises `MissingBondParams` or `MissingAngleParams`, as it already
+- **Strict mode refuses missing bond and angle parameters.** Who is affected: anyone who sets
+  `parameterize_md=True` and `strict_parameterization=True` on a structure with a bond or angle that has
+  no force-field entry. It now raises `ValueError` with the count, as it already
   does for missing charges and Lennard-Jones values. Non-strict mode lists them in
   `missing_bond_params` and `missing_angle_params`, as before.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters

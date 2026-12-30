@@ -88,6 +88,9 @@ pub enum MissingResidueMode {
     ClosestMatch,
 }
 
+/// The reason listed for a residue that fits its template except for missing external bonds.
+pub(crate) const EXTERNAL_BONDS_IGNORED: &str = "external bonds ignored: chain gap or open end";
+
 /// MD parameters assigned to a structure
 #[derive(Debug, Clone)]
 pub struct MDParameters {
@@ -202,7 +205,9 @@ pub struct MDParameters {
     /// `(residue index, residue name, reason)` for every residue whose template index is not a
     /// full graph match (see `template_match`). Where the match failed, the atoms keep the
     /// name-based template index. Where it succeeded with external bonds ignored (a chain gap or
-    /// an open end), the graph index is kept and the reason says so.
+    /// an open end), the graph index is kept and the reason says so. `parameterize_with_template_bonds`
+    /// also lists a residue whose distance bonds do not fit its template; its reason ends with
+    /// "bonds taken from the template by atom name".
     pub unmatched_template_residues: Vec<(usize, String, String)>,
 }
 
@@ -430,7 +435,7 @@ pub fn parameterize_structure(
                     unmatched_template_residues.push((
                         res_idx,
                         res_info.res_name.clone(),
-                        "external bonds ignored: chain gap or open end".to_string(),
+                        EXTERNAL_BONDS_IGNORED.to_string(),
                     ));
                 }
                 Some(m.indices)

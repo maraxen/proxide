@@ -70,6 +70,7 @@ PR 2a, backlog 7587 (debts 4616 and 4604):
 PR 2a2 (debt 4681), added 2026-12-30 by owner decision, after PR 2a and before PR 2b:
 
 - FR-6a: with `parameterize_md`, the bonds of a residue that matches a force-field template come from the template, with links between residues added by the rules below. Distances are used only for residues without a template. Before, all bonds came from distances (`generate_topology`, factor 1.3), which on lysozyme 1LYZ gave 26 bonds OpenMM does not have and missed 6.
+  - Refinement during implementation (2026-12-30): a residue whose distance bonds already form its template's graph keeps them, because they are the template's bonds even when equivalent atoms have crossed names. Every other residue gets the template's bonds by name and is listed with the reason.
   - Links (owner decision, 2026-12-30): two consecutive residues of a chain are linked when C to N is under 1.341 x 1.5 = 2.01 Å (nucleic acids: O3' to P under 1.6 x 1.5 = 2.4 Å). This is gemmi's rule (`gemmi/polyheur.hpp`, `in_peptide_bond_distance` and `in_nucleotide_bond_distance`). OpenMM links them at any distance; proxide leaves a chain gap open and reports it. Disulfides follow OpenMM's `Topology.createDisulfideBonds`.
   - A bond that touches a residue without a template still comes from distances.
 - FR-6b (owner decision, 2026-12-30): strict mode refuses a structure with a bond or angle that has no parameters, as it refuses missing charges and Lennard-Jones values. Non-strict mode still lists them.

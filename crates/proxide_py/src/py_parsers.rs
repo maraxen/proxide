@@ -951,12 +951,8 @@ fn process_models(
             };
 
             // Bonds come from the residue templates, not from distances (FR-6a, debt 4681).
-            let topology =
-                physics::template_topology::build_topology(&processed, &ff, &param_options);
-
-            let params = physics::md_params::parameterize_structure(
+            let params = physics::template_topology::parameterize_with_template_bonds(
                 &processed,
-                &topology,
                 &ff,
                 &param_options,
             )
