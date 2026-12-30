@@ -3860,7 +3860,7 @@ dev = [
     { name = "chex" },
     { name = "expaloma", specifier = ">=0.1.0" },
     { name = "openmm", specifier = ">=8.4.0.post2" },
-    { name = "openmmforcefields", specifier = ">=0.15.1" },
+    { name = "openmmforcefields", specifier = "==0.15.1" },
     { name = "patchelf", marker = "sys_platform == 'linux'", specifier = ">=0.17.2.4" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
