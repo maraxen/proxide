@@ -17,15 +17,18 @@ they exist only in source builds that opt in.
   an atom by `type` matches the atom's type, and one that names it by `class` matches its class.
   Before, every entry was compared with the atom's class, so a type-keyed bond or angle (such as
   `protein.ff14SB.xml` under `amber14/`) never matched and had no parameters. An atom that names
-  both a type and a class is now refused, with the file, the element and both values. The first
-  matching entry is used. Torsions are unchanged.
+  both a type and a class is now refused, with the file, the element and both values. An
+  empty type or class in a `<Bond>` or `<Angle>` is refused too; OpenMM reads it as a wildcard,
+  and 0.3.2 loaded it but never matched it. The first matching entry is used. Torsions are
+  unchanged.
 - Lennard-Jones entries are resolved once, in `proxide-core`: a type matches the atom's type, a
   class its class, and the last matching entry in document order decides, as for charges. The
   parameter loader uses the same resolution.
 - `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
-  not change.
+  not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal
+  to a loaded one.
 
 ### Added
 
@@ -37,8 +40,10 @@ they exist only in source builds that opt in.
 ### Known problems
 
 - Bonds and angles are still inferred from geometry for the parameterization path, so a close
-  contact can add a bond that OpenMM, which uses the residue templates, does not make. Such a
-  bond has no parameter, and `missing_bond_params` lists it.
+  contact can add a bond that OpenMM, which uses the residue templates, does not make, and a
+  stretched bond can be lost (debt 4681, see Known problems under 0.3.2). A false bond can get
+  parameters, and then nothing lists it. With type-keyed files such as `protein.ff14SB.xml` under
+  `amber14/` this is new: in 0.3.2 all their bonds were listed in `missing_bond_params`.
 
 ## [0.3.2] - 2026-12-30
 

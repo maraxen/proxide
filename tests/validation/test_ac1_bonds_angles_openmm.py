@@ -72,9 +72,7 @@ def test_structures_contain_every_listed_residue():
     first_atoms = {line[12:16].strip() for line in records if line[22:26] == first_residue}
     assert {"H2", "H3"} <= first_atoms, f"{path.name}: no N-terminal NH3+ hydrogens"
     assert any(line[12:16].strip() == "OXT" for line in records), f"{path.name}: no C-terminal OXT"
-  # Cysteine is CYX in 1CRN (every cysteine there is in a disulfide), so CYS may be absent.
-  amino = names - {"HID", "HIE", "HIP", "CYX"} | ({"CYS"} if "CYX" in names else set())
-  assert TWENTY <= amino, f"residues missing from the structures used: {sorted(TWENTY - amino)}"
+  assert TWENTY <= names, f"residues missing from the structures used: {sorted(TWENTY - names)}"
   assert {"HID", "HIE", "HIP", "CYX"} <= names, "a residue variant is missing from the structures used"
   # The disulfide: CYX in 1CRN, with its two SG atoms within a disulfide distance of each other.
   crambin = np.array([
@@ -165,6 +163,7 @@ def _assert_equal_to_openmm(ff_path, structure):
   for n, (i, j) in enumerate(np.asarray(protein.bonds)):
     key = (int(i), int(j)) if i < j else (int(j), int(i))
     ours_bonds[key] = (float(protein.bond_params[n][0]) * ANGSTROM_TO_NM, float(protein.bond_params[n][1]) * KCAL_TO_KJ * 100.0)
+  assert len(ours_bonds) == len(protein.bonds), "a bond is listed twice"
   omm_bonds_ours = {(mapping[i], mapping[j]) if mapping[i] < mapping[j] else (mapping[j], mapping[i]): v for (i, j), v in omm_bonds.items()}
   only_omm = sorted(set(omm_bonds_ours) - set(ours_bonds))
   only_ours = sorted(set(ours_bonds) - set(omm_bonds_ours))
@@ -178,6 +177,7 @@ def _assert_equal_to_openmm(ff_path, structure):
   for n, (i, j, k) in enumerate(np.asarray(protein.angles)):
     key = (int(i), int(j), int(k)) if i < k else (int(k), int(j), int(i))
     ours_angles[key] = (float(protein.angle_params[n][0]), float(protein.angle_params[n][1]) * KCAL_TO_KJ)
+  assert len(ours_angles) == len(protein.angles), "an angle is listed twice"
   omm_angles_ours = {
     tuple(mapping[x] for x in key) if key[0] < key[2] else (mapping[key[2]], mapping[key[1]], mapping[key[0]]): v
     for key, v in omm_angles.items()
@@ -199,6 +199,7 @@ def test_bonds_and_angles_equal_openmm(ff_path, structure):
 
 @pytest.mark.xfail(
   strict=True,
+  raises=AssertionError,
   reason="debt 4681: parameterize_md takes bonds from distances, so the strained lysozyme 1LYZ "
   "gets false bonds (FR-6a, PR 2a2). Turn this on in PR 2a2.",
 )
