@@ -114,6 +114,7 @@ This release corrects force-field values and OpenMM exports that were wrong with
 - Wheels, the sdist and the `proxide_rs` crate ship the BSD-3-Clause notice for the hydride-derived `fragments.bin` (`src/proxide/assets/licences/HYDRIDE-NOTICE.txt`).
 
 ### Known problems
+- **False bonds in structures with strained geometry** (found after the release, debt 4681). With `parameterize_md=True`, bonds come from distances between atoms, not from the force field's residue templates. Atoms that are too close can get a bond that does not exist, and a stretched bond can be lost. With a force field that matches by class, such as ff14SB, a false bond can get parameters without an error, and `strict_parameterization=True` does not refuse it. On lysozyme 1LYZ, 26 bonds were false and 6 were missing. To check a structure, compare `len(protein.bonds)` with the number of bonds in OpenMM's `PDBFile(path).topology`, and compare the pairs if you can: false and missing bonds can cancel in the count.
 - **Water cannot be exported to OpenMM.** Its O-H bond rows are zero, so `to_openmm_system()` raises for any structure with water (5awl's 12 waters, for example).
 - **proxide cannot add hydrogens** to PDB, mmCIF or PQR input: see `add_hydrogens=True` under **Changed (behaviour)** (debt 4448).
 - A chain-filtered Full Protein cannot be exported: the chain filter drops the topology, so `pairs_14` is missing and the export refuses it. Export from the unfiltered structure.
