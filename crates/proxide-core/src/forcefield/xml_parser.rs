@@ -1219,7 +1219,6 @@ fn atom_ref(
     }
 }
 
-/// Parse the children of <HarmonicBondForce>
 /// One atom of a bonded entry: `class{n}` or `type{n}`, never both (OpenMM's rule). Returns the
 /// name and what it names. The message names the element, the attribute and the value.
 fn get_key(e: &BytesStart, n: u8) -> Result<(String, KeyKind), Problem> {
@@ -1250,6 +1249,7 @@ fn get_key(e: &BytesStart, n: u8) -> Result<(String, KeyKind), Problem> {
     }
 }
 
+/// Parse the children of <HarmonicBondForce>
 fn parse_harmonic_bonds<R: std::io::BufRead>(
     reader: &mut Reader<R>,
     ff: &mut ForceField,

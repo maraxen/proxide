@@ -259,6 +259,7 @@ pub fn apply_charmm_ideals(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     /// AC-5 (FR-6): CHARMM IC reads bonds and angles by class. A type-keyed bond or angle is
     /// refused, and the message names the entry and the file.
@@ -312,7 +313,6 @@ mod tests {
             "{message}"
         );
     }
-    use super::*;
 
     /// FFXML path anchored to the crate so tests pass regardless of CWD.
     pub(crate) fn charmm_ffxml_path() -> String {
