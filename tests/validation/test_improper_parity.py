@@ -419,3 +419,57 @@ def test_no_parameterized_impropers_returns_empty_array(tmp_path: Path):
     )
     assert np.asarray(parsed.impropers).shape == (0, 4)
     assert np.asarray(parsed.improper_params).size == 0
+
+
+CROSSED_NAMES = {
+    "LEU": [("HD11", "HD21"), ("HD12", "HD22"), ("HD13", "HD23")],
+    "ARG": [("HH11", "HH12")],
+    # Crossing the NH1 and NH2 hydrogens (HH11 with HH21) gives the same disagreement as PHE below.
+    # OpenMM assigns the ring impropers by template name (CD1 bonded to CE1), while proxide
+    # follows the bonds in the file (CD1 bonded to CE2 once the names are crossed). Both are valid
+    # ring automorphisms, and the disagreement predates the hydrogen name check (adad766 fails
+    # too). Strict, so that a fix makes this test fail until its marker is removed.
+    "PHE": [("CD1", "CD2")],
+}
+RESIDUE_PARAMS = [
+    "LEU",
+    "ARG",
+    pytest.param(
+        "PHE",
+        marks=pytest.mark.xfail(
+            strict=True,
+            reason="ring impropers follow template names in OpenMM, bonds in the file in proxide",
+        ),
+    ),
+]
+
+
+@requires_optional("openmm", extra="openmm")
+@pytest.mark.parametrize("resn", RESIDUE_PARAMS)
+def test_crossed_equivalent_names_match_openmm_term_by_term(tmp_path: Path, resn: str):
+    """Equivalent names crossed on every residue of one type, with all hydrogens present.
+
+    Full hydrogens take the full match, where the hydrogen name check does not run. This checks
+    that the graph index of a crossed residue agrees with OpenMM's term by term, by atom name.
+    The heavy-atom-only path cannot be compared with OpenMM, which needs the hydrogens.
+    """
+    ff_xml = FORCE_FIELDS["ff14SB"]
+    pdb = _protonated_pdb(STRUCTURES["1UBQ"], ff_xml, tmp_path)
+    swap = {}
+    for a, b in CROSSED_NAMES[resn]:
+        swap[a], swap[b] = b, a
+    out: list[str] = []
+    for line in pdb.read_text().splitlines(keepends=True):
+        if line.startswith("ATOM") and line[17:20] == resn and line[12:16].strip() in swap:
+            new = swap[line[12:16].strip()]
+            field = f"{new:<4}" if len(new) == 4 else f" {new:<3}"
+            line = f"{line[:12]}{field}{line[16:]}"
+        out.append(line)
+    swapped = tmp_path / f"1ubq_crossed_{resn}.pdb"
+    swapped.write_text("".join(out))
+
+    reference, _, ref_names = _openmm_impropers(swapped, ff_xml, tmp_path)
+    proxide, names, _ = _proxide_impropers(swapped, ff_xml)
+    assert names == ref_names
+    assert reference, "OpenMM produced no impropers: the comparison is not informative"
+    _assert_impropers_agree_by_name(reference, proxide, _atom_ids(swapped), f"1UBQ crossed {resn}")
