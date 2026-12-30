@@ -9,6 +9,16 @@
 - Unknown is its own state. It must be representable, and it must be distinguishable from every legitimate value.
 - Changing a physical constant is a physics change even when it arrives inside a refactor. It needs a citation and its own commit. Uncited is worse than conservative — if the correct value can't be sourced, say so and leave the conservative one.
 
+## Working rules
+
+- **Before merging a pull request**, run `gh api repos/<owner>/<repo>/pulls/<n>/commits --jq '.[].commit.verification.reason'`. If any commit is unsigned, ask the owner: admin bypass, or one fresh signed commit. Then wait for `gh pr checks` to pass. `main` requires signatures but not CI, so `--auto` can merge before CI has run. The owner decides every merge.
+- **Outreach drafts** (emails and letters to people or organisations outside the project) are written to `~/scratch/<project>/`. Reference only the path in repo docs and debt. Never commit their text.
+- **Rust tests:** iterate slices directly; avoid index-only range loops. CI's clippy runs with `-D warnings` and can flag a range loop that passes locally.
+- **Before opening a pull request** (Rust or Python), run a dedicated edge-case audit alongside the code review.
+- **Subprocess tests:** pass `env=dict(os.environ)` unchanged. Do not prepend `src/` to `PYTHONPATH`: in CI's non-editable wheel install the compiled extension lives only in site-packages, and a prepended source path shadows it. Before pushing, check wheel-install isolation by running the subprocess tests against a non-editable install while `src/` is present but holds no compiled `_proxider` file.
+- **Touching `pyproject.toml`:** run `uv lock --check`, then `uv sync --locked --dry-run` with `--python 3.11` and with `--python 3.12` (CI's matrix). Re-run `uv lock` if the check fails. For Python-only work on unchanged Rust code, do not rebuild: put the matching compiled `_proxider.abi3.so` in `src/proxide/` and add `src/` to a scratch venv with a `.pth` file.
+- **Writing a `.bth.toml` sidecar or running `bth run`** → `.praxia/docs/reference/261230_bathos-recording-rules.md`
+
 ## Failure-mode ledger
 
 Recorded 2026-09-10 from a real incident sweep (`task 260910_proxide_observability`). Interim location — this moves to `.praxia/docs/` once the observability spec lands. Full analysis: `.praxia/docs/specs/260910_proxide-silent-substitution-observability.md`.
