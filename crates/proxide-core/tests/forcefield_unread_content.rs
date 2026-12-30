@@ -70,18 +70,25 @@ fn missing_coulomb_scale_is_refused_even_with_the_option() {
 
 #[test]
 fn closing_tag_atom_is_read_not_skipped() {
-    let xml = doc(
-        "<Residues><Residue name=\"XXX\"><Atom name=\"C1\" type=\"C\" charge=\"0.5\"></Atom>\
-         </Residue></Residues>",
+    // The NonbondedForce takes the charge from the residue, so the template's 0.5 is the charge
+    // the atom gets. A value other than 0.0 shows the template was read, not defaulted.
+    let base = BASE_START.replace(
+        "<Atom type=\"C\" charge=\"0.0\" sigma=\"0.3\" epsilon=\"0.4\"/>",
+        "<UseAttributeFromResidue name=\"charge\"/>\n  <Atom type=\"C\" sigma=\"0.3\" epsilon=\"0.4\"/>",
+    );
+    assert!(
+        base.contains("UseAttributeFromResidue"),
+        "BASE_START changed"
+    );
+    let xml = format!(
+        "{base}<Residues><Residue name=\"XXX\"><Atom name=\"C1\" type=\"C\" charge=\"0.5\"></Atom>\
+         </Residue></Residues>\n</ForceField>\n"
     );
     let ff = load(&xml, false).expect("the template is read");
     let residue = ff.get_residue("XXX").expect("residue XXX");
     assert_eq!(residue.atoms.len(), 1);
     assert_eq!(residue.atoms[0].name, "C1");
-    // The template says 0.5, but BASE_START's <NonbondedForce><Atom type="C" charge="0.0"/>
-    // gives type C its charge, and that entry overrides the template as in OpenMM's
-    // NonbondedGenerator (no UseAttributeFromResidue), so the atom's charge is 0.0.
-    assert_eq!(residue.atoms[0].charge, Some(0.0));
+    assert_eq!(residue.atoms[0].charge, Some(0.5));
 }
 
 #[test]

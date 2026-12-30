@@ -144,8 +144,9 @@ pub struct NonbondedParam {
     pub atom_type: String,
     /// True when the entry names a class: it applies to every type of that class
     pub by_class: bool,
-    /// Charge in elementary charge units, absent when the entry gives none. The entry then
-    /// does not override the residue template's charge.
+    /// Charge in elementary charge units, absent when the entry gives none. An entry without a
+    /// charge is only read where `<UseAttributeFromResidue name="charge"/>` names the charge; then
+    /// the template's charge applies, even when this entry is the last one for its name.
     pub charge: Option<f32>,
     /// LJ sigma parameter in nm
     pub sigma: f32,
@@ -305,19 +306,18 @@ impl ForceField {
             .iter()
             .map(|t| (t.name.as_str(), t.class.as_str()))
             .collect();
-        // (document index, charge) of the last charged entry for each name
-        let mut by_type: HashMap<&str, (usize, f32)> = HashMap::new();
-        let mut by_class: HashMap<&str, (usize, f32)> = HashMap::new();
+        // (document index, charge) of the last entry for each name, charged or not. OpenMM keeps
+        // the last entry and reads its charge if it has one; an entry without one leaves the
+        // template's charge in place (`getAtomParameters`), so it is not skipped here.
+        let mut by_type: HashMap<&str, (usize, Option<f32>)> = HashMap::new();
+        let mut by_class: HashMap<&str, (usize, Option<f32>)> = HashMap::new();
         for (index, entry) in nonbonded_params.iter().enumerate() {
-            let Some(charge) = entry.charge else {
-                continue;
-            };
             let table = if entry.by_class {
                 &mut by_class
             } else {
                 &mut by_type
             };
-            table.insert(entry.atom_type.as_str(), (index, charge));
+            table.insert(entry.atom_type.as_str(), (index, entry.charge));
         }
         for template in residue_templates.iter_mut() {
             for atom in template.atoms.iter_mut() {
@@ -332,7 +332,8 @@ impl ForceField {
                     (None, Some(c)) => Some(c),
                     (None, None) => None,
                 };
-                if let Some(&(_, charge)) = winner {
+                // The winning entry's charge, or the template's when the winner has none
+                if let Some(&(_, Some(charge))) = winner {
                     atom.charge = Some(charge);
                 }
             }

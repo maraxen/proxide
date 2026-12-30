@@ -153,9 +153,11 @@ pub struct MDParameters {
     // --- Gap reports ---
     // Each list names a place where an array above holds 0.0 only because
     // there was nothing to put there. None of them changes a numeric output.
-    /// Atoms matched to a template atom for which no place in the force field gives a charge: no
-    /// `<NonbondedForce>` entry by type or class, and no charge in the template. Their entry in
-    /// `charges` is 0.0 and means nothing; strict mode refuses the structure instead.
+    /// Atoms matched to a template atom for which no place in the force field gives a charge. The
+    /// charge is the last `<NonbondedForce>` entry's (by type or by class) when that entry has
+    /// one, else the template's (OpenMM's rule); an atom with neither has no charge. Its entry in
+    /// `charges` is 0.0 and means nothing; strict mode refuses the structure instead. A real 0.0
+    /// is a charge and is not listed.
     pub missing_charge_atoms: Vec<usize>,
     /// Atoms matched to a template atom with no nonbonded entry for its type
     /// or class.
@@ -204,11 +206,13 @@ pub struct ParamOptions {
     /// zeroed) rather than erroring, so a typo degrades gracefully into a
     /// visible report instead of a hard failure mid-pipeline.
     pub water_model: String,
-    /// If true, return `Err(ParamError::UnparameterizedAtoms)` when the
-    /// resulting `unparameterized_atoms` report is non-empty, instead of
-    /// returning `Ok` with zeroed values for those atoms. Note: `strict` does
-    /// not govern invariant violations such as out-of-range topology indices,
-    /// which always error regardless of this flag.
+    /// If true, return an error instead of `Ok` with zeroed values for the
+    /// gaps the call reports: `Err(ParamError::UnparameterizedAtoms)` when
+    /// `unparameterized_atoms` is non-empty, and `Err(ParamError::MissingCharges)`
+    /// when `missing_charge_atoms` is non-empty (checked after the first). Note:
+    /// `strict` does not govern invariant violations such as out-of-range topology
+    /// indices, which always error regardless of this flag. The missing-LJ list
+    /// (`missing_nonbonded_atoms`) is not refused here; see debt 4599.
     pub strict: bool,
 }
 
@@ -712,8 +716,10 @@ pub fn parameterize_structure(
         }
     }
 
-    // An atom with no charge in its <NonbondedForce> entry or its template holds 0.0 in the
-    // charge array, and is listed in missing_charge_atoms. Strict mode refuses that too.
+    // An atom with no charge, neither from the winning <NonbondedForce> entry nor from its
+    // template, holds 0.0 in the charge array and is listed in missing_charge_atoms. Strict mode
+    // refuses that too. The charges were resolved when the force field was parsed (OpenMM's
+    // rule), so this reads the resolved value.
     if !missing_charge_atoms.is_empty() {
         log::warn!(
             "parameterize_structure: {} of {} atom(s) have no partial charge in the force field \
