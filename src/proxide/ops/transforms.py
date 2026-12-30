@@ -428,6 +428,7 @@ _RESIDUE_PAIR_FIELDS: tuple[str, ...] = (
   "unk_residues",
   "unplaced_residues",
   "missing_template_atoms",
+  "unmatched_template_residues",
 )
 # Atom37/Atom14 per-atom arrays that index the flat parameter list and have no window to follow.
 _ATOM37_FLAT_FIELDS: tuple[str, ...] = (
@@ -501,9 +502,9 @@ def _crop_full(protein: Protein, start: int, end: int) -> Protein:
       None
       if pairs is None
       else tuple(
-        (int(new_row[idx]), pair_name)
-        for idx, pair_name in pairs
-        if 0 <= idx < n_res and new_row[idx] >= 0
+        (int(new_row[pair[0]]), *pair[1:])
+        for pair in pairs
+        if 0 <= pair[0] < n_res and new_row[pair[0]] >= 0
       )
     )
   out["atom_residue_rows"] = new_atom_rows
@@ -511,6 +512,10 @@ def _crop_full(protein: Protein, start: int, end: int) -> Protein:
   # is therefore unknown after a Full crop, and the OpenMM export refuses the fragment.
   gap_dropped = [] if protein.missing_template_atoms is None else ["missing_template_atoms"]
   out["missing_template_atoms"] = None
+  # Same reason: the residues a window cuts through are not named, so the unmatched list is unknown.
+  if protein.unmatched_template_residues is not None:
+    gap_dropped.append("unmatched_template_residues")
+  out["unmatched_template_residues"] = None
   # Per-atom icodes and hetero flags are not carried through a Full crop: None, with a warning.
   icode_names = _full_icode_fields_to_drop(protein)
   if icode_names:
@@ -560,7 +565,7 @@ def _crop_residues(protein: Protein, start: int, end: int) -> Protein:
     out[name] = (
       None
       if pairs is None
-      else tuple((idx - start, pair_name) for idx, pair_name in pairs if start <= idx < end)
+      else tuple((pair[0] - start, *pair[1:]) for pair in pairs if start <= pair[0] < end)
     )
   if protein.hetero is not None:
     dropped.append("hetero")
@@ -1040,6 +1045,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
       "unk_residues",
       "unplaced_residues",
       "missing_template_atoms",
+      "unmatched_template_residues",
       *GAP_ATOM_LISTS,
       *GAP_BOND_ANGLE_LISTS,
     }
@@ -1084,7 +1090,13 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
         set(_string_valued_field_names(p))
         | set(string_fields)
         | set(meta)
-        | {"hetero", "unk_residues", "unplaced_residues", "missing_template_atoms"}
+        | {
+          "hetero",
+          "unk_residues",
+          "unplaced_residues",
+          "missing_template_atoms",
+          "unmatched_template_residues",
+        }
         | set(mixed_join)
         | set(GAP_ATOM_LISTS)
         | set(GAP_BOND_ANGLE_LISTS),
@@ -1105,7 +1117,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     out: list[tuple[int, str]] = []
     offset = 0
     for p, pairs in zip(proteins, vals, strict=True):
-      out.extend((idx + offset, name) for idx, name in pairs)
+      out.extend((pair[0] + offset, *pair[1:]) for pair in pairs)
       offset += len(p.aatype)
     return tuple(out)
 
@@ -1119,6 +1131,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     unk_residues=_concat_res_pairs("unk_residues"),
     unplaced_residues=_concat_res_pairs("unplaced_residues"),
     missing_template_atoms=_concat_res_pairs("missing_template_atoms"),
+    unmatched_template_residues=_concat_res_pairs("unmatched_template_residues"),
     missing_charge_atoms=_concat_atom_gap_list(proteins, "missing_charge_atoms"),
     missing_nonbonded_atoms=_concat_atom_gap_list(proteins, "missing_nonbonded_atoms"),
     missing_bond_params=_join_row_list(proteins, "missing_bond_params", "bonds", bond_rows_known),
@@ -1504,6 +1517,7 @@ def _stack_padded_proteins(
       unk_residues=None,
       unplaced_residues=None,
       missing_template_atoms=None,
+      unmatched_template_residues=None,
       missing_charge_atoms=None,
       missing_nonbonded_atoms=None,
       missing_bond_params=None,

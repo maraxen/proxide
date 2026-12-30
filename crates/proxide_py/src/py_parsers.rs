@@ -1806,6 +1806,12 @@ fn process_models(
             "missing_template_atoms",
             params.missing_template_atoms.clone(),
         )?;
+        // (residue index, residue name) for every residue that has a template but does not match
+        // it as a graph. Present only when the parameterizer ran, like the lists around it.
+        dict_bound.set_item(
+            "unmatched_template_residues",
+            params.unmatched_template_residues.clone(),
+        )?;
         // Gap lists from the same parameterizer run, so they are present (possibly empty) only
         // when it ran. Atom lists index the atoms; bond and angle lists index `bonds` and
         // `angles` above. An absent key is unknown, never "nothing missing".
