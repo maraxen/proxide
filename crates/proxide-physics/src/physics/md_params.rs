@@ -11,7 +11,7 @@ use super::template_match;
 use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::{
     ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, NonbondedException,
-    NonbondedParam, ProperTorsionParam, Topology,
+    ProperTorsionParam, Topology,
 };
 use proxide_core::processing::ProcessedStructure;
 use proxide_geometry::geometry::topology::assign_template_hydrogens;
@@ -313,7 +313,6 @@ pub fn parameterize_structure(
     };
 
     // Build lookup tables
-    let nonbonded_map = build_nonbonded_map(&ff.nonbonded_params);
     let gbsa_map = build_gbsa_map(&ff.gbsa_obc_params);
 
     let mut num_parameterized = 0usize;
@@ -525,10 +524,7 @@ pub fn parameterize_structure(
                         .position(|a| a.name == template_atom.name),
                 );
 
-                if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
-                    sigmas[atom_idx] = nb.sigma;
-                    epsilons[atom_idx] = nb.epsilon;
-                } else if let Some(nb) = nonbonded_map.get(&atom_class) {
+                if let Some(nb) = ff.resolve_nonbonded_lj(&template_atom.atom_type, &atom_class) {
                     sigmas[atom_idx] = nb.sigma;
                     epsilons[atom_idx] = nb.epsilon;
                 } else {
@@ -599,10 +595,8 @@ pub fn parameterize_structure(
                             .position(|a| a.name == template_atom.name),
                     );
 
-                    if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
-                        sigmas[h_idx] = nb.sigma;
-                        epsilons[h_idx] = nb.epsilon;
-                    } else if let Some(nb) = nonbonded_map.get(&atom_class) {
+                    if let Some(nb) = ff.resolve_nonbonded_lj(&template_atom.atom_type, &atom_class)
+                    {
                         sigmas[h_idx] = nb.sigma;
                         epsilons[h_idx] = nb.epsilon;
                     } else {
@@ -822,7 +816,11 @@ pub fn parameterize_structure(
     for bond in &topology.bonds {
         let (i, j) = (bond.i, bond.j);
         bonds_vec.push([i, j]);
-        if let Some(params) = lookup_bond(&atom_classes[i], &atom_classes[j], ff) {
+        if let Some(params) = lookup_bond(
+            (&atom_types[i], &atom_classes[i]),
+            (&atom_types[j], &atom_classes[j]),
+            ff,
+        ) {
             bond_params.push([params.length, params.k]);
         } else {
             missing_bond_params.push(bond_params.len());
@@ -836,8 +834,12 @@ pub fn parameterize_structure(
     for angle in &topology.angles {
         let (i, j, k) = (angle.i, angle.j, angle.k);
         angles_vec.push([i, j, k]);
-        if let Some(params) = lookup_angle(&atom_classes[i], &atom_classes[j], &atom_classes[k], ff)
-        {
+        if let Some(params) = lookup_angle(
+            (&atom_types[i], &atom_classes[i]),
+            (&atom_types[j], &atom_classes[j]),
+            (&atom_types[k], &atom_classes[k]),
+            ff,
+        ) {
             angle_params.push([params.angle, params.k]);
         } else {
             missing_angle_params.push(angle_params.len());
@@ -1284,33 +1286,38 @@ pub fn parameterize_molecule(
 
 // --- Lookup Helpers ---
 
-fn lookup_bond<'a>(c1: &str, c2: &str, ff: &'a ForceField) -> Option<&'a HarmonicBondParam> {
-    // Try c1-c2, then c2-c1
-    // Optimization: Store map (class1, class2) -> Param in ForceField
-    // For now, linear search is okay or we'd duplicate build logic.
-    // Actually FF struct "harmonic_bonds: Vec<HarmonicBondParam>".
-    ff.harmonic_bonds
-        .iter()
-        .find(|&b| (b.class1 == c1 && b.class2 == c2) || (b.class1 == c2 && b.class2 == c1))
-        .map(|v| v as _)
+/// The first bond entry that names the two atoms, in either order. An entry names an atom by its
+/// type or by its class, as the file wrote it (OpenMM's `_findAtomTypes`). Each atom is given as
+/// (type, class).
+fn lookup_bond<'a>(
+    a: (&str, &str),
+    b: (&str, &str),
+    ff: &'a ForceField,
+) -> Option<&'a HarmonicBondParam> {
+    ff.harmonic_bonds.iter().find(|e| {
+        let forward = e.kind1.names(&e.class1, a.0, a.1) && e.kind2.names(&e.class2, b.0, b.1);
+        let reverse = e.kind1.names(&e.class1, b.0, b.1) && e.kind2.names(&e.class2, a.0, a.1);
+        forward || reverse
+    })
 }
 
+/// The first angle entry that names the three atoms, the central one second, in either order.
+/// Each atom is given as (type, class), as for `lookup_bond`.
 fn lookup_angle<'a>(
-    c1: &str,
-    c2: &str,
-    c3: &str,
+    a: (&str, &str),
+    b: (&str, &str),
+    c: (&str, &str),
     ff: &'a ForceField,
 ) -> Option<&'a HarmonicAngleParam> {
-    // Try c1-c2-c3, c3-c2-c1
-    for a in &ff.harmonic_angles {
-        if a.class2 != c2 {
-            continue;
-        }
-        if (a.class1 == c1 && a.class3 == c3) || (a.class1 == c3 && a.class3 == c1) {
-            return Some(a);
-        }
-    }
-    None
+    ff.harmonic_angles.iter().find(|e| {
+        let forward = e.kind1.names(&e.class1, a.0, a.1)
+            && e.kind2.names(&e.class2, b.0, b.1)
+            && e.kind3.names(&e.class3, c.0, c.1);
+        let reverse = e.kind1.names(&e.class1, c.0, c.1)
+            && e.kind2.names(&e.class2, b.0, b.1)
+            && e.kind3.names(&e.class3, a.0, a.1);
+        forward || reverse
+    })
 }
 
 fn matches(def: &str, cls: &str, typ: &str) -> bool {
@@ -1407,11 +1414,6 @@ fn resolve_14_params(
         .collect()
 }
 
-/// Build lookup map from atom type -> nonbonded params
-fn build_nonbonded_map(params: &[NonbondedParam]) -> HashMap<String, &NonbondedParam> {
-    params.iter().map(|p| (p.atom_type.clone(), p)).collect()
-}
-
 /// Build lookup map from atom type -> GBSA params
 fn build_gbsa_map(params: &[GBSAOBCParam]) -> HashMap<String, &GBSAOBCParam> {
     params.iter().map(|p| (p.atom_type.clone(), p)).collect()
@@ -1444,7 +1446,7 @@ pub fn terminal_template_name(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proxide_core::forcefield::ForceField;
+    use proxide_core::forcefield::{ForceField, NonbondedParam};
     use proxide_core::structure::{AtomRecord, RawAtomData};
 
     fn make_test_forcefield() -> ForceField {
@@ -2638,6 +2640,8 @@ mod tests {
             .push(proxide_core::forcefield::HarmonicBondParam {
                 class1: "N".to_string(),
                 class2: "CX".to_string(),
+                kind1: proxide_core::forcefield::KeyKind::Class,
+                kind2: proxide_core::forcefield::KeyKind::Class,
                 k: 1.0,
                 length: 0.1,
             });

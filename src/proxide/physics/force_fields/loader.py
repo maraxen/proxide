@@ -163,14 +163,9 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
     if t_name:
       type_to_class[t_name] = t_class if t_class else t_name
 
-  # Pre-process nonbonded params for fast lookup by type/class: sigma and epsilon by the
-  # entry's type name (or class name). The charges are already on the template atoms: the Rust
-  # parser resolves them from <NonbondedForce> (OpenMM's rule) before they reach this function.
-
-  nb_by_type = {}
-  for nb in ff_data.nonbonded_params:
-    if "atom_type" in nb:
-      nb_by_type[nb["atom_type"]] = nb
+  # The charges and the Lennard-Jones values are already on the template atoms: proxide-core
+  # resolves them from <NonbondedForce> (a type matches the atom's type, a class its class, the
+  # last entry in document order wins) before they reach this function.
 
   gbsa_by_type = {}
   for g in ff_data.gbsa_obc_params:
@@ -217,15 +212,11 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       if charge is None:
         unmatched_charge.append((res_name, atom_name, atom_type))
 
-      # VdW: the entry for the atom's type, then for its class. An atom with
-      # neither has no value in the file, so it is an error, not a default.
-      nb = nb_by_type.get(atom_type)
-      if nb is None:
-        nb = nb_by_type.get(class_name)
-      if nb is not None:
-        sigma = nb["sigma"]
-        epsilon = nb["epsilon"]
-      else:
+      # VdW: the resolved entry for the atom's type or class. An atom with none has no value in
+      # the file, so it is an error, not a default.
+      sigma = atom.get("sigma")
+      epsilon = atom.get("epsilon")
+      if sigma is None or epsilon is None:
         unmatched_lj.append((res_name, atom_name, atom_type, class_name))
         sigma = None
         epsilon = None
@@ -283,16 +274,21 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   )
 
   # Bonds
+  # Each entry names its atoms by type or by class; `kinds` is parallel to `params`.
   bonds = []
+  bond_kinds = []
   for b in ff_data.harmonic_bonds:
     bonds.append((b["class1"], b["class2"], b["length"], b["k"]))
-  bond_params = BondPotentialParams(params=bonds)
+    bond_kinds.append((b["kind1"], b["kind2"]))
+  bond_params = BondPotentialParams(params=bonds, kinds=tuple(bond_kinds))
 
   # Angles
   angles = []
+  angle_kinds = []
   for a in ff_data.harmonic_angles:
     angles.append((a["class1"], a["class2"], a["class3"], a.get("angle", 0.0), a["k"]))
-  angle_params = AnglePotentialParams(params=angles)
+    angle_kinds.append((a["kind1"], a["kind2"], a["kind3"]))
+  angle_params = AnglePotentialParams(params=angles, kinds=tuple(angle_kinds))
 
   # Dihedrals
   dihedral_params = DihedralPotentialParams(

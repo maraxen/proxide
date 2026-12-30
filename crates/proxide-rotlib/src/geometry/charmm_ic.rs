@@ -12,7 +12,7 @@
 
 use super::template::ResidueTemplate;
 use crate::RotlibError;
-use proxide_core::forcefield::{parse_bonded_geometry_only_xml, BondedGeometry};
+use proxide_core::forcefield::{parse_bonded_geometry_only_xml, BondedGeometry, KeyKind};
 use std::collections::HashMap;
 
 /// CHARMM ideal internal coordinates, parsed once from a force-field XML.
@@ -82,6 +82,27 @@ pub fn load_charmm_ideals(ffxml_path: &str) -> Result<CharmmIdeals, RotlibError>
     let ff = parse_bonded_geometry_only_xml(ffxml_path).map_err(|e| {
         RotlibError::InvalidFormat(format!("Failed to parse FFXML {ffxml_path}: {e}"))
     })?;
+
+    // The bond and angle tables below are keyed by class. A type-keyed entry would never match a
+    // class, so it is refused here by name rather than skipped.
+    if let Some(bond) = ff
+        .harmonic_bonds()
+        .iter()
+        .find(|b| b.kind1 != KeyKind::Class || b.kind2 != KeyKind::Class)
+    {
+        return Err(RotlibError::InvalidFormat(format!(
+            "{ffxml_path}: bond {} - {} is keyed by type (type1/type2); CHARMM IC reads bonds and angles by class",
+            bond.class1, bond.class2
+        )));
+    }
+    if let Some(angle) = ff.harmonic_angles().iter().find(|a| {
+        a.kind1 != KeyKind::Class || a.kind2 != KeyKind::Class || a.kind3 != KeyKind::Class
+    }) {
+        return Err(RotlibError::InvalidFormat(format!(
+            "{ffxml_path}: angle {} - {} - {} is keyed by type (type1/type2/type3); CHARMM IC reads bonds and angles by class",
+            angle.class1, angle.class2, angle.class3
+        )));
+    }
 
     let mut bond_lengths = HashMap::new();
     for bond in ff.harmonic_bonds() {
@@ -238,6 +259,59 @@ pub fn apply_charmm_ideals(
 
 #[cfg(test)]
 mod tests {
+
+    /// AC-5 (FR-6): CHARMM IC reads bonds and angles by class. A type-keyed bond or angle is
+    /// refused, and the message names the entry and the file.
+    #[test]
+    fn type_keyed_bond_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("typed_bond.xml");
+        std::fs::write(
+            &path,
+            r#"<?xml version="1.0"?>
+<ForceField>
+  <HarmonicBondForce>
+    <Bond type1="protein-C" type2="protein-N" k="410031.0" length="0.1335"/>
+  </HarmonicBondForce>
+</ForceField>
+"#,
+        )
+        .unwrap();
+        let path_str = path.to_str().unwrap();
+        let err = super::load_charmm_ideals(path_str)
+            .err()
+            .expect("type-keyed bond must be refused");
+        let message = err.to_string();
+        assert!(message.contains("typed_bond.xml"), "{message}");
+        assert!(message.contains("protein-C - protein-N"), "{message}");
+        assert!(message.contains("keyed by type"), "{message}");
+    }
+
+    #[test]
+    fn type_keyed_angle_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("typed_angle.xml");
+        std::fs::write(
+            &path,
+            r#"<?xml version="1.0"?>
+<ForceField>
+  <HarmonicAngleForce>
+    <Angle type1="protein-C" type2="protein-CA" type3="protein-N" k="418.4" angle="2.0"/>
+  </HarmonicAngleForce>
+</ForceField>
+"#,
+        )
+        .unwrap();
+        let err = super::load_charmm_ideals(path.to_str().unwrap())
+            .err()
+            .expect("type-keyed angle must be refused");
+        let message = err.to_string();
+        assert!(message.contains("typed_angle.xml"), "{message}");
+        assert!(
+            message.contains("protein-C - protein-CA - protein-N"),
+            "{message}"
+        );
+    }
     use super::*;
 
     /// FFXML path anchored to the crate so tests pass regardless of CWD.
