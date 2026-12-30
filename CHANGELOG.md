@@ -25,6 +25,22 @@ they exist only in source builds that opt in.
   class its class, and the last matching entry in document order decides, as for charges. The
   parameter loader uses the same resolution.
 - `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
+- **Bonds with `parameterize_md=True` come from the residue templates, as OpenMM takes them, not
+  from distances alone** (debt 4681). Who is affected: anyone who uses the bonds, angles, dihedrals
+  or 1-4 pairs of `parse_structure` or `parameterize_md`. A residue with a template gets the
+  template's bonds. Consecutive residues of a chain are linked when C to N is under 2.01 Å (O3' to
+  P under 2.4 Å, as gemmi's rule). Disulfides follow OpenMM's rule: SG to SG under 3.0 Å, one
+  disulfide per SG. Atoms the template does not name, residues without a template, ligands and
+  ions keep distance bonds, and solvent is bonded only inside its own molecule. So false bonds from
+  close contacts are gone, and stretched bonds that distances lost are kept. Crosslinks that only
+  distance found between two templated residues are no longer made. A head-to-tail cyclic peptide
+  is the case: its last and first residues are not consecutive, so no peptide bond is made between
+  them. A chain gap stays open and both residues are listed in `unmatched_template_residues`.
+- **Strict mode refuses missing bond and angle parameters.** Who is affected: anyone who calls
+  `parameterize_md` with `strict_parameterization=True` on a structure with a bond or angle that has
+  no force-field entry. It now raises `MissingBondParams` or `MissingAngleParams`, as it already
+  does for missing charges and Lennard-Jones values. Non-strict mode lists them in
+  `missing_bond_params` and `missing_angle_params`, as before.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
   not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal
@@ -35,15 +51,7 @@ they exist only in source builds that opt in.
 - `scripts/validation/md_param_baseline.py` and `tests/data/md_param_baseline_v0.3.2.npz`: the MD
   parameters of three named structures with `protein.ff14SB.xml` and `protein.ff19SB.xml`,
   recorded at the 0.3.2 tag and compared bit for bit by a test.
-- `tests/data/ac1/` and `scripts/validation/make_ac1_structures.py`: well-formed structures with all hydrogens (1CRN with its disulfides, HID, HIE and HIP copies of 1UBQ). A test checks that their bonds and angles equal OpenMM's for `amber14` ff14SB and ff15ipq. Strained lysozyme 1LYZ is a strict xfail until debt 4681 is fixed.
-
-### Known problems
-
-- Bonds and angles are still inferred from geometry for the parameterization path, so a close
-  contact can add a bond that OpenMM, which uses the residue templates, does not make, and a
-  stretched bond can be lost (debt 4681, see Known problems under 0.3.2). A false bond can get
-  parameters, and then nothing lists it. With type-keyed files such as `protein.ff14SB.xml` under
-  `amber14/` this is new: in 0.3.2 all their bonds were listed in `missing_bond_params`.
+- `tests/data/ac1/` and `scripts/validation/make_ac1_structures.py`: well-formed structures with all hydrogens (1CRN with its disulfides, HID, HIE and HIP copies of 1UBQ). A test checks that their bonds and angles equal OpenMM's for `amber14` ff14SB and ff15ipq. Strained lysozyme 1LYZ is checked as well.
 
 ## [0.3.2] - 2026-12-30
 
