@@ -2584,6 +2584,15 @@ mod tests {
         // Removing the push in that pass leaves the list empty.
         let mut ff = ff_with_template(&["N", "CA", "H1"]);
         let last = ff.residue_templates.len() - 1;
+        // The pass takes an atom's element from its type, so H1 needs a hydrogen type
+        ff.atom_types.push(proxide_core::forcefield::AtomType {
+            name: "HT".to_string(),
+            class: "HT".to_string(),
+            element: "H".to_string(),
+            mass: 1.008,
+            charge: None,
+        });
+        ff.residue_templates[last].atoms[2].atom_type = "HT".to_string();
         ff.residue_templates[last].atoms[2].charge = None;
         ff.residue_templates[last].bonds = vec![("CA".to_string(), "H1".to_string())];
         ff.build_indices();
