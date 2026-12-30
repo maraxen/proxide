@@ -41,6 +41,12 @@ pub enum ParamError {
     )]
     MissingCharges(usize),
 
+    #[error(
+        "{0} atom(s) have no Lennard-Jones entry in the force field (strict mode); see the \
+         `missing_nonbonded_atoms` report for indices"
+    )]
+    MissingNonbonded(usize),
+
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
         term: &'static str,
@@ -160,7 +166,8 @@ pub struct MDParameters {
     /// is a charge and is not listed.
     pub missing_charge_atoms: Vec<usize>,
     /// Atoms matched to a template atom with no nonbonded entry for its type
-    /// or class.
+    /// or class. Their `sigmas` and `epsilons` entries are 0.0 and mean nothing;
+    /// strict mode refuses the structure instead (debt 4599).
     pub missing_nonbonded_atoms: Vec<usize>,
     /// Indices into `bonds` with no force-field bond entry.
     pub missing_bond_params: Vec<usize>,
@@ -209,10 +216,10 @@ pub struct ParamOptions {
     /// If true, return an error instead of `Ok` with zeroed values for the
     /// gaps the call reports: `Err(ParamError::UnparameterizedAtoms)` when
     /// `unparameterized_atoms` is non-empty, and `Err(ParamError::MissingCharges)`
-    /// when `missing_charge_atoms` is non-empty (checked after the first). Note:
-    /// `strict` does not govern invariant violations such as out-of-range topology
-    /// indices, which always error regardless of this flag. The missing-LJ list
-    /// (`missing_nonbonded_atoms`) is not refused here; see debt 4599.
+    /// when `missing_charge_atoms` is non-empty, and `Err(ParamError::MissingNonbonded)`
+    /// when `missing_nonbonded_atoms` is non-empty (each checked after the one before).
+    /// Note: `strict` does not govern invariant violations such as out-of-range topology
+    /// indices, which always error regardless of this flag.
     pub strict: bool,
 }
 
@@ -729,6 +736,20 @@ pub fn parameterize_structure(
         );
         if options.strict {
             return Err(ParamError::MissingCharges(missing_charge_atoms.len()));
+        }
+    }
+
+    // An atom with no Lennard-Jones entry for its type or class holds sigma and epsilon 0.0 and is
+    // listed in missing_nonbonded_atoms. Strict mode refuses that as it refuses a missing charge.
+    if !missing_nonbonded_atoms.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} atom(s) have no Lennard-Jones entry in the force field \
+             (sigma and epsilon hold 0.0 for them) -- see MDParameters::missing_nonbonded_atoms",
+            missing_nonbonded_atoms.len(),
+            n_atoms
+        );
+        if options.strict {
+            return Err(ParamError::MissingNonbonded(missing_nonbonded_atoms.len()));
         }
     }
 
