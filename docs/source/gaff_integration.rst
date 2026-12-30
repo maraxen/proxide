@@ -51,7 +51,7 @@ You can also parameterize a structure using an OpenMM-style XML force field file
         # OutputSpec.force_field opens a literal path, so pass the resolved file as a string
         force_field=str(resolve_force_field_path("protein.ff14SB.xml")),
         # The file must already have its hydrogens, placed for example by OpenMM's
-        # Modeller.addHydrogens. add_hydrogens=True gives wrong structures (see CHANGELOG).
+        # Modeller.addHydrogens. add_hydrogens=True raises: the Rust placement is wrong and switched off.
         add_hydrogens=False,
     )
 

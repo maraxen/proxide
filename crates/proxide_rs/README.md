@@ -35,6 +35,10 @@ Part of the [proxide](https://github.com/maraxen/proxide) workspace.
 
 ## Usage
 
+> **Warning.** The hydrogen placement in this crate is wrong and switched off.
+> The Python parsers refuse `add_hydrogens=True`. Add hydrogens with OpenMM's
+> `Modeller.addHydrogens` instead. The function below is kept until its replacement lands.
+
 ```rust
 use proxide_rs::{
     geometry::hydrogens::init_fragment_library,

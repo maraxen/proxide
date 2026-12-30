@@ -25,6 +25,22 @@ const COL_TORSION_K: usize = 2;
 const COL_EXCEPTION_SIGMA: usize = 1;
 const COL_EXCEPTION_EPSILON: usize = 2;
 
+/// The refusal text for `add_hydrogens=True`. Python reads it from
+/// `_proxider.ADD_HYDROGENS_REFUSED`; there is no second copy of the wording.
+pub const ADD_HYDROGENS_REFUSED: &str = "add_hydrogens=True is refused: hydrogen placement is \
+wrong and switched off (it adds too few hydrogens, or duplicates them). OpenMM's \
+Modeller.addHydrogens places them correctly: add them with that, then pass add_hydrogens=False.";
+
+/// Refuse a spec that asks for the Rust hydrogen placement. Runs before any I/O.
+fn refuse_add_hydrogens(spec: &crate::spec::OutputSpec) -> PyResult<()> {
+    if spec.add_hydrogens {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            ADD_HYDROGENS_REFUSED,
+        ));
+    }
+    Ok(())
+}
+
 /// Scale a specific column of a flat row-major f32 array (in-place).
 fn scale_col(flat: &mut [f32], ncols: usize, col: usize, factor: f32) {
     if factor == 1.0 {
@@ -416,6 +432,7 @@ pub fn parse_amber_trajectory(
     spec: Option<Bound<'_, PyOutputSpec>>,
 ) -> PyResult<PyObject> {
     let spec = spec.map(|s| s.borrow().inner.clone()).unwrap_or_default();
+    refuse_add_hydrogens(&spec)?;
     let topo = py
         .allow_threads(|| formats::parm7::parse_parm7(&topology))
         .map_err(|e| {
@@ -636,6 +653,7 @@ pub fn parse_structure(
     numbering: &str,
 ) -> PyResult<PyObject> {
     let spec = spec.map(|s| s.borrow().inner.clone()).unwrap_or_default();
+    refuse_add_hydrogens(&spec)?;
     let numbering = parse_numbering(numbering)?;
     let _ = processing::AltlocMode::parse(&spec.altloc)
         .map_err(pyo3::exceptions::PyValueError::new_err)?;

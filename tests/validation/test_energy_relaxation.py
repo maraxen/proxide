@@ -131,46 +131,30 @@ def relax_structure(protein, tolerance_kjmol=100.0):
     "1uao.pdb"
 ])
 def test_hydrogen_addition_and_relaxation(pdb_file, tmp_path):
-    """Test hydrogen addition and relaxation for various proteins."""
+    """OpenMM-placed hydrogens parse, parameterize and relax without exploding."""
     pdb_path = TEST_DATA_DIR / pdb_file
     if not pdb_path.exists():
         pytest.skip(f"{pdb_file} not found")
-        
+
     ff_path = get_forcefield_path("protein.ff14SB.xml")
     if not ff_path:
         pytest.skip("protein.ff14SB.xml not found")
-        
-    # Use ErrorMode.Warn to be resilient to minor PDB issues
-    # Use CoordFormat.Full to get flat arrays suitable for MD (avoids shape mismatch with Atom37)
-    spec = OutputSpec(
-        parameterize_md=True,
-        force_field=ff_path,
-        add_hydrogens=True,
-        infer_bonds=True,
-        coord_format=CoordFormat.Full,
-        error_mode=ErrorMode.Warn 
-    )
-    
-    print(f"Processing {pdb_file}...")
-    protein = parse_structure(pdb_path, spec, use_jax=False)
-    
-    # basic checks
-    assert protein.num_protein_atoms > 0, "No atoms parsed"
-    assert protein.charges is not None, "Charges not assigned"
-    # Check elements are present (needed for OpenMM)
-    assert protein.elements is not None
-    
-    # Verify hydrogens were added (simple check: count 'H' in elements)
-    h_count = sum(1 for e in protein.elements if e == 'H')
-    assert h_count > 0, "No hydrogens found in structure"
-    print(f"Added {h_count} hydrogens")
 
-    # Run relaxation on a parameterized copy: the export refuses unparameterized atoms
-    # (sprint 236 FR-23), and proxide's own hydrogens leave some unparameterized.
+    # The copy carries hydrogens that OpenMM placed from the force field: proxide's own
+    # placement is switched off (add_hydrogens=True is refused).
     prepared = openmm_prepared_protein(pdb_path, ff_path, tmp_path)
+
+    assert prepared.num_protein_atoms > 0, "No atoms parsed"
+    assert prepared.charges is not None, "Charges not assigned"
+    assert prepared.elements is not None
+    h_count = sum(1 for e in prepared.elements if e == "H")
+    assert h_count > 0, "No hydrogens found in structure"
+    print(f"Hydrogens placed by OpenMM: {h_count}")
     assert prepared.unparameterized_atoms is None or np.size(prepared.unparameterized_atoms) == 0
+
     success, msg = relax_structure(prepared)
     assert success, f"Relaxation failed: {msg}"
+
 
 def test_gaff_integration_benzene():
     """Test GAFF parameterization on Benzene."""
