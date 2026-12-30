@@ -4,19 +4,22 @@
 //! Built from distances alone, that topology adds false bonds on strained structures and loses
 //! real ones. The rules here:
 //!
-//! - A residue whose distance bonds form the graph of its template keeps them. They are the
-//!   template's bonds, also when equivalent atoms have crossed names (CD1 and CD2 of a PHE).
-//! - A residue whose distance bonds do not form that graph gets the template's bonds, by atom
-//!   name, and is returned with the reason. OpenMM takes the bonds of every residue by name. An
+//! - A residue fits its template when its distance bonds form the template's graph and each named
+//!   atom is at the place of an equivalent template atom. It keeps its distance bonds. They are
+//!   the template's bonds, also when equivalent atoms have crossed names (CD1 and CD2 of a PHE).
+//! - Any other residue gets the template's bonds, by atom name, and is returned with the reason. OpenMM takes the bonds of every residue by name. An
 //!   atom whose name the template does not have keeps its distance bonds inside the residue.
 //! - Consecutive residues of a chain, both with a template, are linked when their C and N (or
 //!   O3' and P) are close enough. A chain gap stays open. `parameterize_structure` reports it.
 //! - Disulfides follow OpenMM's `Topology.createDisulfideBonds`.
+//! - No other bond is made between two residues with templates. Two heavy atoms of such residues
+//!   within bonding distance (a crosslink, a cyclic peptide or a clash) are returned as a reason.
 //! - A residue without a template, a ligand, an ion, and any pair with one of them on one side,
 //!   get distance bonds, as before. Solvent is bonded only inside its own molecule.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::{Bond, ForceField, Topology};
 use proxide_core::processing::ProcessedStructure;
 use proxide_geometry::geometry::cell_list::find_neighbors_within_cutoff_fast;
@@ -24,11 +27,12 @@ use proxide_geometry::geometry::distances::euclidean_distance_squared;
 use proxide_geometry::geometry::topology::get_covalent_radius;
 
 use super::md_params::{
-    choose_residue_template, parameterize_structure, MDParameters, ParamError, ParamOptions,
-    EXTERNAL_BONDS_IGNORED,
+    choose_residue_template, match_template_names, parameterize_structure, MDParameters, NameMatch,
+    ParamError, ParamOptions,
 };
 use super::template_match::{
-    graph_from_adjacency, match_with_retries, template_graph, TemplateGraphCache,
+    graph_from_adjacency, match_with_retries, symmetry_classes, template_graph, Graph,
+    TemplateMatchError,
 };
 
 /// Tolerance of the distance rule, the factor `generate_topology` has always used (1.3).
@@ -51,12 +55,15 @@ pub const NUCLEOTIDE_O3P_MAX_ANGSTROM: f32 = 1.6 * 1.5;
 /// Largest SG to SG distance of a disulfide, in Å. OpenMM's `createDisulfideBonds` uses 0.3 nm.
 pub const DISULFIDE_SG_SG_MAX_ANGSTROM: f32 = 3.0;
 
+/// Ends the reason of a residue whose bonds were taken by atom name.
+const BY_NAME: &str = "; bonds taken from the template by atom name";
+
 /// The bonds of `processed` as `[i, j]` pairs with `i < j`, in the order `infer_bonds` gives its
 /// pairs: by `i`, then in the neighbour order of the cell list. The AC-2 baseline compares this
 /// order bit for bit.
 ///
-/// The second value lists each residue whose distance bonds do not fit its template, so that its
-/// bonds were taken by atom name: (residue index, reason), in residue order.
+/// The second value lists (residue index, reason) for each residue whose bonds were taken by atom
+/// name, and for each residue with an unbonded contact to another residue.
 pub fn template_bonds(
     processed: &ProcessedStructure,
     ff: &ForceField,
@@ -76,13 +83,18 @@ pub fn template_bonds(
         .map(|r| choose_residue_template(processed, r, ff, options.auto_terminal_caps).template)
         .collect();
 
-    // An atom is in its template when the template has an atom of its name.
-    let in_template: Vec<bool> = (0..n)
-        .map(|a| match residue_of[a].and_then(|r| templates[r]) {
-            Some(t) => t.atoms.iter().any(|x| x.name == raw.atom_names[a]),
-            None => false,
-        })
-        .collect();
+    // The template atom each atom has by name, as parameterize_structure assigns it.
+    let mut named: Vec<Option<usize>> = vec![None; n];
+    for (info, template) in residues.iter().zip(&templates) {
+        let Some(template) = template else { continue };
+        let atoms = info.start_atom..info.start_atom + info.num_atoms;
+        let matches = match_template_names(&raw.atom_names[atoms.clone()], template);
+        for (a, found) in atoms.zip(matches) {
+            if let NameMatch::Template(t) = found {
+                named[a] = Some(t);
+            }
+        }
+    }
 
     // Each solvent molecule is one group. Its atoms are bonded only inside it.
     let mut solvent_group: Vec<Option<usize>> = vec![None; n];
@@ -113,11 +125,13 @@ pub fn template_bonds(
 
     let mut bonds: BTreeSet<(usize, usize)> = BTreeSet::new();
 
-    // 1. Distance bonds, where the rule allows.
+    // 1. Distance bonds, where the rule allows. Other heavy-atom pairs of two residues within
+    // the same distance are kept as contacts, to be reported if they are not bonded in the end.
+    let mut contacts: Vec<(usize, usize)> = Vec::new();
     let neighbours = find_neighbors_within_cutoff_fast(&coords, DISTANCE_CANDIDATE_CUTOFF);
     for (i, list) in neighbours.iter().enumerate() {
         for &j in list {
-            if i >= j || !distance_allowed(i, j) {
+            if i >= j {
                 continue;
             }
             let threshold = (get_covalent_radius(&raw.elements[i])
@@ -125,7 +139,15 @@ pub fn template_bonds(
                 * DISTANCE_BOND_TOLERANCE;
             let d2 = euclidean_distance_squared(&coords[i], &coords[j]);
             if d2 <= threshold * threshold && d2 > DISTANCE_MIN_SQUARED {
-                bonds.insert((i, j));
+                if distance_allowed(i, j) {
+                    bonds.insert((i, j));
+                } else if residue_of[i].is_some()
+                    && residue_of[j].is_some()
+                    && !is_hydrogen(&raw.elements[i])
+                    && !is_hydrogen(&raw.elements[j])
+                {
+                    contacts.push((i, j));
+                }
             }
         }
     }
@@ -194,8 +216,10 @@ pub fn template_bonds(
         adjacency.entry(j).or_default().push(i);
     }
     let is_solvent: Vec<bool> = solvent_group.iter().map(Option::is_some).collect();
-    let mut template_graphs = TemplateGraphCache::new();
-    let mut by_name: Vec<(usize, String)> = Vec::new();
+    // Each template's graph and the symmetry classes of its atoms, built once per template.
+    let mut template_graphs: HashMap<&str, Result<(Graph, Vec<usize>), TemplateMatchError>> =
+        HashMap::new();
+    let mut reasons: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (r, info) in residues.iter().enumerate() {
         let Some(template) = templates[r] else {
             continue;
@@ -208,30 +232,48 @@ pub fn template_bonds(
             info.num_atoms,
             &is_solvent,
         );
-        let matched = template_graphs
-            .entry(template.name.clone())
-            .or_insert_with(|| template_graph(template, ff))
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|graph| match_with_retries(&residue_graph, graph));
-        let Err(error) = matched else {
+        let fault = match template_graphs
+            .entry(template.name.as_str())
+            .or_insert_with(|| {
+                template_graph(template, ff).map(|graph| {
+                    let classes = symmetry_classes(&graph);
+                    (graph, classes)
+                })
+            }) {
+            Err(error) => Some(error.reason()),
+            Ok((graph, classes)) => match match_with_retries(&residue_graph, graph) {
+                Err(error) => Some(error.reason()),
+                Ok(m) => m.indices.iter().enumerate().find_map(|(k, place)| {
+                    let (place, name) = ((*place)?, named[info.start_atom + k]?);
+                    (classes[place] != classes[name]).then(|| {
+                        format!(
+                            "atom {} is at the place of template atom {}",
+                            raw.atom_names[info.start_atom + k],
+                            template.atoms[place].name
+                        )
+                    })
+                }),
+            },
+        };
+        let Some(fault) = fault else {
             continue;
         };
-        by_name.push((r, error.reason()));
+        reasons
+            .entry(r)
+            .or_default()
+            .push(format!("{fault}{BY_NAME}"));
 
         let atoms = info.start_atom..info.start_atom + info.num_atoms;
-        for i in atoms.clone().filter(|&i| in_template[i]) {
+        for i in atoms.clone().filter(|&i| named[i].is_some()) {
             for &j in adjacency.get(&i).into_iter().flatten() {
-                if i < j && atoms.contains(&j) && in_template[j] {
+                if i < j && atoms.contains(&j) && named[j].is_some() {
                     bonds.remove(&(i, j));
                 }
             }
         }
-        // The first atom of a name is the one used.
-        let mut index_of: HashMap<&str, usize> = HashMap::new();
-        for a in atoms {
-            index_of.entry(raw.atom_names[a].as_str()).or_insert(a);
-        }
+        let index_of: HashMap<&str, usize> = atoms
+            .filter_map(|a| Some((template.atoms[named[a]?].name.as_str(), a)))
+            .collect();
         for (name_a, name_b) in &template.bonds {
             if let (Some(&i), Some(&j)) =
                 (index_of.get(name_a.as_str()), index_of.get(name_b.as_str()))
@@ -242,6 +284,37 @@ pub fn template_bonds(
             }
         }
     }
+
+    // 5. Report contacts between residues that no rule bonded.
+    let label = |a: usize| {
+        let info = &residues[residue_of[a].expect("contacts are between residue atoms")];
+        format!(
+            "{} {}{}{} {}",
+            info.chain_id,
+            info.res_name,
+            info.res_id,
+            info.insertion_code.to_string().trim(),
+            raw.atom_names[a]
+        )
+    };
+    for (i, j) in contacts {
+        if bonds.contains(&(i, j)) {
+            continue;
+        }
+        for (own, other) in [(i, j), (j, i)] {
+            if let Some(r) = residue_of[own] {
+                reasons.entry(r).or_default().push(format!(
+                    "{} is within bonding distance of {} and is not bonded to it",
+                    raw.atom_names[own],
+                    label(other)
+                ));
+            }
+        }
+    }
+    let reasons = reasons
+        .into_iter()
+        .map(|(r, list)| (r, list.join("; ")))
+        .collect();
 
     // Emit the pairs in the order `infer_bonds` does: by the first atom, then by the cell list's
     // neighbour order. A pair the cell list did not return comes last, in sorted order.
@@ -259,41 +332,45 @@ pub fn template_bonds(
             ordered.push([i, j]);
         }
     }
-    (ordered, by_name)
+    (ordered, reasons)
 }
 
 /// Parameterize `processed` with the bonds of [`template_bonds`] and the angles, dihedrals and
 /// impropers that follow from them.
 ///
-/// A residue whose bonds were taken by atom name is added to `unmatched_template_residues` with
-/// the reason, unless [`parameterize_structure`] lists it already. Its atoms may be misplaced or
-/// misnamed, and nothing else would say so.
+/// The residues that [`template_bonds`] gives a reason for are added to
+/// `unmatched_template_residues`. Where [`parameterize_structure`] lists the residue as well, its
+/// reason stands if it is the same fault, and both are kept if they differ.
 pub fn parameterize_with_template_bonds(
     processed: &ProcessedStructure,
     ff: &ForceField,
     options: &ParamOptions,
 ) -> Result<MDParameters, ParamError> {
-    let (pairs, by_name) = template_bonds(processed, ff, options);
+    let (pairs, reasons) = template_bonds(processed, ff, options);
     let bonds: Vec<Bond> = pairs.iter().map(|&[i, j]| Bond::new(i, j)).collect();
     let topology = Topology::new(bonds, &processed.raw_atoms.elements);
     let mut params = parameterize_structure(processed, &topology, ff, options)?;
 
-    let mut listed: BTreeMap<usize, (usize, String, String)> = by_name
-        .into_iter()
-        .map(|(r, reason)| {
-            let name = processed.residue_info[r].res_name.clone();
-            let reason = format!("{reason}; bonds taken from the template by atom name");
-            (r, (r, name, reason))
-        })
-        .collect();
-    // Where the residue does not fit by name either, the reason parameterize_structure gives
-    // stands. A chain gap alone must not hide a misplaced atom.
-    for entry in std::mem::take(&mut params.unmatched_template_residues) {
-        if entry.2 != EXTERNAL_BONDS_IGNORED || !listed.contains_key(&entry.0) {
-            listed.insert(entry.0, entry);
+    let mut listed: BTreeMap<usize, String> =
+        std::mem::take(&mut params.unmatched_template_residues)
+            .into_iter()
+            .map(|(r, _, reason)| (r, reason))
+            .collect();
+    for (r, reason) in reasons {
+        let entry = listed.entry(r).or_default();
+        if reason.strip_suffix(BY_NAME) == Some(entry.as_str()) {
+            continue;
+        }
+        if entry.is_empty() || reason.contains(entry.as_str()) {
+            *entry = reason;
+        } else {
+            *entry = format!("{entry}; {reason}");
         }
     }
-    params.unmatched_template_residues = listed.into_values().collect();
+    params.unmatched_template_residues = listed
+        .into_iter()
+        .map(|(r, reason)| (r, processed.residue_info[r].res_name.clone(), reason))
+        .collect();
     Ok(params)
 }
 
@@ -363,10 +440,17 @@ mod tests {
         }
     }
 
-    /// A force field with the atom types N, C and S, and the templates given.
+    /// A force field with the atom types N, C, S, O, P and H, and the templates given.
     fn ff_with(templates: Vec<ResidueTemplate>) -> ForceField {
         let mut ff = ForceField::new("test".to_string());
-        for (name, element) in [("N", "N"), ("C", "C"), ("S", "S")] {
+        for (name, element) in [
+            ("N", "N"),
+            ("C", "C"),
+            ("S", "S"),
+            ("O", "O"),
+            ("P", "P"),
+            ("H", "H"),
+        ] {
             ff.atom_types.push(AtomType {
                 name: name.to_string(),
                 class: name.to_string(),
@@ -642,6 +726,229 @@ mod tests {
         );
         assert_eq!(bonds.len(), 4, "{bonds:?}");
         assert!(by_name.is_empty(), "{by_name:?}");
+    }
+
+    /// The bonds and the reasons for `atoms` with `templates`.
+    fn run(
+        atoms: Vec<AtomRecord>,
+        templates: Vec<ResidueTemplate>,
+    ) -> (Vec<[usize; 2]>, Vec<(usize, String)>) {
+        template_bonds(
+            &structure_of(atoms),
+            &ff_with(templates),
+            &ParamOptions::default(),
+        )
+    }
+
+    /// Two residues XXX, the N of the second at `distance` from the C of the first.
+    fn linked_pair(distance: f32, second_chain: &str) -> Vec<AtomRecord> {
+        let mut atoms = xxx_residue(1, 0.0);
+        atoms.extend(xxx_residue(2, 0.0).into_iter().map(|mut a| {
+            a.x += 2.0 + distance;
+            a.y += 1.4;
+            a.chain_id = second_chain.to_string();
+            a
+        }));
+        atoms
+    }
+
+    #[test]
+    fn peptide_link_limit_is_gemmis_and_holds_only_inside_a_chain() {
+        for (distance, chain, linked) in [(2.00, "A", true), (2.02, "A", false), (1.33, "B", false)]
+        {
+            let (bonds, _) = run(linked_pair(distance, chain), vec![xxx()]);
+            assert_eq!(
+                has_bond(&bonds, 2, 3),
+                linked,
+                "{distance} Å, chain {chain}"
+            );
+        }
+    }
+
+    #[test]
+    fn nucleotide_link_limit_is_gemmis() {
+        let nuc = || {
+            template(
+                "NUC",
+                &[("P", "P"), ("O3'", "O")],
+                &[("P", "O3'")],
+                &["P", "O3'"],
+            )
+        };
+        for (distance, linked) in [(2.39, true), (2.41, false)] {
+            let atoms = vec![
+                atom("P", "NUC", "A", 1, [0.0, 0.0, 0.0]),
+                atom("O3'", "NUC", "A", 1, [1.6, 0.0, 0.0]),
+                atom("P", "NUC", "A", 2, [1.6 + distance, 0.0, 0.0]),
+                atom("O3'", "NUC", "A", 2, [3.2 + distance, 0.0, 0.0]),
+            ];
+            let (bonds, _) = run(atoms, vec![nuc()]);
+            assert_eq!(has_bond(&bonds, 1, 2), linked, "{distance} Å");
+        }
+    }
+
+    #[test]
+    fn disulfide_needs_cysteines_without_hg_under_three_angstrom() {
+        let thiol = |name: &str, hg: bool| {
+            let (mut atoms, mut bonds) = (vec![("CB", "C"), ("SG", "S")], vec![("CB", "SG")]);
+            if hg {
+                atoms.push(("HG", "H"));
+                bonds.push(("SG", "HG"));
+            }
+            template(name, &atoms, &bonds, &[])
+        };
+        for (name, hg, distance, bonded) in [
+            ("CYS", false, 2.95, true),
+            ("CYX", false, 2.95, true),
+            ("CYS", false, 3.05, false),
+            ("CYS", true, 2.05, false),
+            ("MCY", false, 2.05, false),
+        ] {
+            let mut atoms = Vec::new();
+            for (seq, x, out) in [(1, 0.0, -1.0), (9, distance, 1.0)] {
+                atoms.push(atom("CB", name, "A", seq, [x + 1.8 * out, 0.0, 0.0]));
+                atoms.push(atom("SG", name, "A", seq, [x, 0.0, 0.0]));
+                if hg {
+                    atoms.push(atom("HG", name, "A", seq, [x, 1.3 * out, 0.0]));
+                }
+            }
+            let second_sg = if hg { 4 } else { 3 };
+            let (bonds, reasons) = run(atoms, vec![thiol(name, hg)]);
+            assert_eq!(
+                has_bond(&bonds, 1, second_sg),
+                bonded,
+                "{name}, HG {hg}, {distance} Å"
+            );
+            // Two sulfurs this close with no bond between them are reported.
+            let contact = !bonded && distance < 2.7;
+            let reported = reasons
+                .iter()
+                .filter(|(_, reason)| reason.contains("SG is within bonding distance"))
+                .count();
+            assert_eq!(reported, if contact { 2 } else { 0 }, "{reasons:?}");
+        }
+    }
+
+    #[test]
+    fn unlinked_crosslink_is_reported_on_both_residues() {
+        // C of residue 3 is 1.33 Å from N of residue 1, as in a cyclic peptide.
+        let mut last = xxx_residue(3, 0.0);
+        last[2] = atom("C", "XXX", "A", 3, [-1.33, 0.0, 0.0]);
+        last[1] = atom("CA", "XXX", "A", 3, [-2.8, 0.0, 0.0]);
+        last[0] = atom("N", "XXX", "A", 3, [-4.2, 0.0, 0.0]);
+        let mut atoms = xxx_residue(1, 0.0);
+        atoms.extend(xxx_residue(2, 20.0));
+        atoms.extend(last);
+        let (bonds, reasons) = run(atoms, vec![xxx()]);
+        assert!(!has_bond(&bonds, 0, 8), "{bonds:?}");
+        assert_eq!(
+            reasons,
+            vec![
+                (
+                    0,
+                    "N is within bonding distance of A XXX3 C and is not bonded to it".to_string()
+                ),
+                (
+                    2,
+                    "C is within bonding distance of A XXX1 N and is not bonded to it".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn stretched_bond_of_h_named_h1_in_the_template_is_kept() {
+        // The file names H, the template H1, as at an N-terminus. N-H is stretched to 1.4 Å.
+        for (in_file, in_template) in [("H", "H1"), ("H1", "H")] {
+            let amine = template(
+                "AMN",
+                &[("N", "N"), ("CA", "C"), (in_template, "H")],
+                &[("N", "CA"), ("N", in_template)],
+                &[],
+            );
+            let (bonds, reasons) = run(
+                vec![
+                    atom("N", "AMN", "A", 1, [0.0, 0.0, 0.0]),
+                    atom("CA", "AMN", "A", 1, [1.46, 0.0, 0.0]),
+                    atom(in_file, "AMN", "A", 1, [-1.4, 0.0, 0.0]),
+                ],
+                vec![amine],
+            );
+            assert!(has_bond(&bonds, 0, 2), "{in_file}: {bonds:?}");
+            assert_eq!(reasons.len(), 1, "{reasons:?}");
+        }
+    }
+
+    #[test]
+    fn crossed_names_of_different_atoms_give_the_bonds_by_name_and_are_listed() {
+        // N-C1-C2-C3 in the template. C1 and C2 are crossed: the distance graph still fits.
+        let chain = template(
+            "CHN",
+            &[("N", "N"), ("C1", "C"), ("C2", "C"), ("C3", "C")],
+            &[("N", "C1"), ("C1", "C2"), ("C2", "C3")],
+            &[],
+        );
+        let (bonds, reasons) = run(
+            vec![
+                atom("N", "CHN", "A", 1, [0.0, 0.0, 0.0]),
+                atom("C2", "CHN", "A", 1, [1.5, 0.0, 0.0]),
+                atom("C1", "CHN", "A", 1, [3.0, 0.0, 0.0]),
+                atom("C3", "CHN", "A", 1, [4.5, 0.0, 0.0]),
+            ],
+            vec![chain],
+        );
+        assert_eq!(bonds.len(), 3, "{bonds:?}");
+        assert!(
+            has_bond(&bonds, 0, 2) && has_bond(&bonds, 1, 3),
+            "{bonds:?}"
+        );
+        assert_eq!(
+            reasons,
+            vec![(
+                0,
+                format!("atom C2 is at the place of template atom C1{BY_NAME}")
+            )]
+        );
+    }
+
+    /// Water molecules with O at each position, as HETATM records.
+    fn waters(at: &[[f32; 3]]) -> Vec<AtomRecord> {
+        let mut atoms = Vec::new();
+        for (w, o) in at.iter().enumerate() {
+            for (name, d) in [
+                ("O", [0.0, 0.0]),
+                ("H1", [0.96, 0.0]),
+                ("H2", [-0.24, 0.93]),
+            ] {
+                atoms.push(AtomRecord {
+                    is_hetatm: true,
+                    ..atom(
+                        name,
+                        "HOH",
+                        "W",
+                        w as i32 + 1,
+                        [o[0] + d[0], o[1] + d[1], o[2]],
+                    )
+                });
+            }
+        }
+        atoms
+    }
+
+    #[test]
+    fn two_water_molecules_are_not_bonded_to_each_other() {
+        let (bonds, _) = run(waters(&[[0.0, 0.0, 0.0], [0.0, 0.0, 1.4]]), vec![xxx()]);
+        assert!(!touches_between(&bonds, 0..3, 3..6), "{bonds:?}");
+        assert_eq!(bonds.len(), 4, "{bonds:?}");
+    }
+
+    #[test]
+    fn strict_mode_lists_water_bonds_and_angles_but_does_not_refuse_them() {
+        let processed = structure_of(waters(&[[0.0, 0.0, 0.0]]));
+        let params =
+            parameterize_with_template_bonds(&processed, &ff_with(vec![]), &options(true)).unwrap();
+        assert_eq!(params.missing_bond_params.len(), 2);
+        assert_eq!(params.missing_angle_params.len(), 1);
     }
 
     fn options(strict: bool) -> ParamOptions {

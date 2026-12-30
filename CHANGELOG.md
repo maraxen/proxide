@@ -25,23 +25,26 @@ they exist only in source builds that opt in.
   class its class, and the last matching entry in document order decides, as for charges. The
   parameter loader uses the same resolution.
 - `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
-- **Bonds with `parameterize_md=True` follow the residue templates, not distances alone** (debt 4681). Who is affected: anyone who uses the bonds, angles, dihedrals
-  or 1-4 pairs of `parse_structure` or `parameterize_md`. A residue whose
-  distance bonds do not fit its template now gets the template's bonds, by atom name, and stays
-  listed in `unmatched_template_residues`; the reason says so. Other residues keep the same bonds
-  as before. Consecutive residues of a chain are linked when C to N is under 2.01 Å (O3' to
-  P under 2.4 Å, as gemmi's rule). Disulfides follow OpenMM's rule: SG to SG under 3.0 Å, one
-  disulfide per SG. Atoms the template does not name, residues without a template, ligands and
-  ions keep distance bonds, and solvent is bonded only inside its own molecule. So false bonds from
-  close contacts are gone, and stretched bonds that distances lost are kept. Crosslinks that only
-  distance found between two templated residues are no longer made. A head-to-tail cyclic peptide
-  is the case: its last and first residues are not consecutive, so no peptide bond is made between
-  them. A chain gap stays open and both residues are listed in `unmatched_template_residues`.
-- **Strict mode refuses missing bond and angle parameters.** Who is affected: anyone who sets
-  `parameterize_md=True` and `strict_parameterization=True` on a structure with a bond or angle that has
-  no force-field entry. It now raises `ValueError` with the count, as it already
-  does for missing charges and Lennard-Jones values. Non-strict mode lists them in
-  `missing_bond_params` and `missing_angle_params`, as before.
+- **With `parameterize_md=True`, bonds follow the residue templates, not distances alone** (debt
+  4681). This affects the bonds, angles, dihedrals and 1-4 pairs of strained structures. False bonds
+  from close contacts are gone, and a stretched bond inside a residue is kept.
+  - A residue whose distance bonds fit its template keeps them. Any other residue gets the
+    template's bonds, by atom name, and is listed in `unmatched_template_residues` with the reason.
+  - Consecutive residues of a chain are linked when C to N is under 2.01 Å, or O3' to P under
+    2.4 Å (gemmi's limits). A chain gap stays open and both residues are listed, as before.
+    OpenMM links them at any distance.
+  - Disulfides follow OpenMM's rule: CYS or CYX without HG, SG to SG under 3.0 Å, one per SG.
+  - No other bond is made between two residues with templates. The closing bond of a cyclic
+    peptide and sidechain crosslinks, which distances used to find, are no longer made. Both
+    residues are listed, with the two atoms.
+  - Atoms the template does not name, residues without a template, ligands and ions keep distance
+    bonds. Water is bonded only inside its own molecule.
+- **Strict mode refuses missing bond and angle parameters.** With `parameterize_md=True` and
+  `strict_parameterization=True`, a bond or angle with no force-field entry now raises
+  `ValueError`, as a missing charge or Lennard-Jones value does. Bonds and angles inside water
+  molecules are listed but not refused, because water parameters come from the water model.
+  Without strict mode they are all listed in `missing_bond_params` and `missing_angle_params`, as
+  before.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
   not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal

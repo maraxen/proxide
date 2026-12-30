@@ -88,8 +88,50 @@ pub enum MissingResidueMode {
     ClosestMatch,
 }
 
-/// The reason listed for a residue that fits its template except for missing external bonds.
-pub(crate) const EXTERNAL_BONDS_IGNORED: &str = "external bonds ignored: chain gap or open end";
+/// What the name of a residue atom means in the template of its residue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameMatch {
+    /// The index of the template atom with this name.
+    Template(usize),
+    /// The name is in the template, but an earlier atom has taken that template atom.
+    Duplicate,
+    /// The template has no atom of this name.
+    Unknown,
+}
+
+/// Match the atom names of a residue to its template. Exact names are matched over the whole
+/// residue first, so that file order does not decide which atom gets a template atom. Then H may
+/// take a free H1, and H1 a free H. Parameters and template bonds both use this function.
+pub(crate) fn match_template_names(
+    names: &[String],
+    template: &proxide_core::forcefield::ResidueTemplate,
+) -> Vec<NameMatch> {
+    let mut index_of: HashMap<&str, usize> = HashMap::new();
+    for (t, atom) in template.atoms.iter().enumerate() {
+        index_of.insert(atom.name.as_str(), t);
+    }
+    let mut claimed: HashSet<usize> = HashSet::new();
+    let mut claim = |found: Option<&usize>| match found {
+        Some(&t) if claimed.insert(t) => NameMatch::Template(t),
+        Some(_) => NameMatch::Duplicate,
+        None => NameMatch::Unknown,
+    };
+    let mut out: Vec<NameMatch> = names
+        .iter()
+        .map(|name| claim(index_of.get(name.as_str())))
+        .collect();
+    for (slot, name) in out.iter_mut().zip(names) {
+        if *slot != NameMatch::Unknown {
+            continue;
+        }
+        *slot = claim(match name.as_str() {
+            "H" => index_of.get("H1"),
+            "H1" => index_of.get("H"),
+            _ => None,
+        });
+    }
+    out
+}
 
 /// MD parameters assigned to a structure
 #[derive(Debug, Clone)]
@@ -206,8 +248,8 @@ pub struct MDParameters {
     /// full graph match (see `template_match`). Where the match failed, the atoms keep the
     /// name-based template index. Where it succeeded with external bonds ignored (a chain gap or
     /// an open end), the graph index is kept and the reason says so. `parameterize_with_template_bonds`
-    /// also lists a residue whose distance bonds do not fit its template; its reason ends with
-    /// "bonds taken from the template by atom name".
+    /// also lists a residue with an unbonded contact to another residue, and a residue whose
+    /// distance bonds do not fit its template ("bonds taken from the template by atom name").
     pub unmatched_template_residues: Vec<(usize, String, String)>,
 }
 
@@ -435,7 +477,7 @@ pub fn parameterize_structure(
                     unmatched_template_residues.push((
                         res_idx,
                         res_info.res_name.clone(),
-                        EXTERNAL_BONDS_IGNORED.to_string(),
+                        "external bonds ignored: chain gap or open end".to_string(),
                     ));
                 }
                 Some(m.indices)
@@ -467,41 +509,30 @@ pub fn parameterize_structure(
         let mut claimed_template_atoms: HashSet<String> = HashSet::new();
         let mut unmatched_h_indices: Vec<usize> = Vec::new();
 
-        // PASS 1: Exact name match, over the whole residue before the H/H1
-        // alias, so file order cannot decide which atom gets a template atom.
+        // PASS 1: match by name. An atom that names an already claimed template atom stays
+        // unparameterized and is kept out of the geometric PASS 2.
         let residue_atoms = res_info.start_atom..(res_info.start_atom + res_info.num_atoms);
         let mut matched: Vec<(usize, Option<&_>)> = Vec::with_capacity(res_info.num_atoms);
-        // Atoms that name an already claimed template atom. They stay
-        // unparameterized and are kept out of the geometric PASS 2.
         let mut duplicates: HashSet<usize> = HashSet::new();
-        for atom_idx in residue_atoms.clone() {
-            let atom_name = &processed.raw_atoms.atom_names[atom_idx];
-            let exact = template_atoms.get(atom_name.as_str()).copied();
-            if let Some(template_atom) = exact {
-                if !claimed_template_atoms.insert(template_atom.name.clone()) {
-                    duplicates.insert(atom_idx);
-                    matched.push((atom_idx, None));
-                    continue;
-                }
-            }
-            matched.push((atom_idx, exact));
-        }
-        for (atom_idx, slot) in &mut matched {
-            if slot.is_some() || duplicates.contains(atom_idx) {
-                continue;
-            }
-            let alias = match processed.raw_atoms.atom_names[*atom_idx].as_str() {
-                "H" => template_atoms.get("H1"),
-                "H1" => template_atoms.get("H"),
-                _ => None,
-            };
-            if let Some(&template_atom) = alias {
-                if claimed_template_atoms.insert(template_atom.name.clone()) {
-                    *slot = Some(template_atom);
-                } else {
-                    duplicates.insert(*atom_idx);
-                }
-            }
+        let names = &processed.raw_atoms.atom_names[residue_atoms.clone()];
+        for (atom_idx, found) in residue_atoms
+            .clone()
+            .zip(match_template_names(names, template))
+        {
+            matched.push((
+                atom_idx,
+                match found {
+                    NameMatch::Template(t) => {
+                        claimed_template_atoms.insert(template.atoms[t].name.clone());
+                        Some(&template.atoms[t])
+                    }
+                    NameMatch::Duplicate => {
+                        duplicates.insert(atom_idx);
+                        None
+                    }
+                    NameMatch::Unknown => None,
+                },
+            ));
         }
 
         for (atom_idx, template_atom_opt) in matched {
@@ -857,6 +888,16 @@ pub fn parameterize_structure(
 
     // A bond or angle with no entry in the force field holds 0.0 and is listed in its report.
     // Strict mode refuses it, as it refuses a missing charge or Lennard-Jones value (FR-6b).
+    // A bond or angle inside a water molecule is listed but not refused: water parameters come
+    // from the water model, which has no bonded terms here, not from the force field.
+    let refused_bonds = missing_bond_params
+        .iter()
+        .filter(|&&n| !bonds_vec[n].iter().all(|&a| is_solvent[a]))
+        .count();
+    let refused_angles = missing_angle_params
+        .iter()
+        .filter(|&&n| !angles_vec[n].iter().all(|&a| is_solvent[a]))
+        .count();
     if !missing_bond_params.is_empty() {
         log::warn!(
             "parameterize_structure: {} of {} bond(s) have no force-field bond parameter \
@@ -864,8 +905,8 @@ pub fn parameterize_structure(
             missing_bond_params.len(),
             topology.bonds.len()
         );
-        if options.strict {
-            return Err(ParamError::MissingBondParams(missing_bond_params.len()));
+        if options.strict && refused_bonds > 0 {
+            return Err(ParamError::MissingBondParams(refused_bonds));
         }
     }
     if !missing_angle_params.is_empty() {
@@ -875,8 +916,8 @@ pub fn parameterize_structure(
             missing_angle_params.len(),
             topology.angles.len()
         );
-        if options.strict {
-            return Err(ParamError::MissingAngleParams(missing_angle_params.len()));
+        if options.strict && refused_angles > 0 {
+            return Err(ParamError::MissingAngleParams(refused_angles));
         }
     }
 
