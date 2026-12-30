@@ -73,6 +73,14 @@ pub fn load_forcefield(path: String, allow_unread_elements: bool) -> PyResult<Py
                 ad.set_item("name", &a.name).ok();
                 ad.set_item("type", &a.atom_type).ok();
                 ad.set_item("charge", a.charge).ok();
+                // The Lennard-Jones entry the atom resolves to (proxide-core), or None when no
+                // entry names it. The class is the atom's, or its own name when it has no type.
+                let class = ff
+                    .get_atom_type(&a.atom_type)
+                    .map_or(a.atom_type.as_str(), |t| t.class.as_str());
+                let lj = ff.resolve_nonbonded_lj(&a.atom_type, class);
+                ad.set_item("sigma", lj.map(|nb| nb.sigma)).ok();
+                ad.set_item("epsilon", lj.map(|nb| nb.epsilon)).ok();
                 atoms.push(ad.into_py(py));
             }
             d.set_item("atoms", atoms).ok();
@@ -93,6 +101,8 @@ pub fn load_forcefield(path: String, allow_unread_elements: bool) -> PyResult<Py
             let d = PyDict::new_bound(py);
             d.set_item("class1", &b.class1).ok();
             d.set_item("class2", &b.class2).ok();
+            d.set_item("kind1", b.kind1.attribute()).ok();
+            d.set_item("kind2", b.kind2.attribute()).ok();
             d.set_item("k", b.k).ok();
             d.set_item("length", b.length).ok();
             bonds.push(d.into_py(py));
@@ -106,6 +116,9 @@ pub fn load_forcefield(path: String, allow_unread_elements: bool) -> PyResult<Py
             d.set_item("class1", &a.class1).ok();
             d.set_item("class2", &a.class2).ok();
             d.set_item("class3", &a.class3).ok();
+            d.set_item("kind1", a.kind1.attribute()).ok();
+            d.set_item("kind2", a.kind2.attribute()).ok();
+            d.set_item("kind3", a.kind3.attribute()).ok();
             d.set_item("k", a.k).ok();
             d.set_item("angle", a.angle).ok();
             angles.push(d.into_py(py));

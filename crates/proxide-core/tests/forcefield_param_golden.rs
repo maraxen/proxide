@@ -5,11 +5,15 @@
 //! Each parameter collection is hashed from the `Debug` text of its entries, in
 //! file order. `f32` prints its shortest round-trip form, so equal text means equal
 //! bits, except that `-0.0` and `0.0` differ and NaN prints as `NaN`.
+//! Bonds and angles are hashed without their `kind` fields (type or class), which were
+//! added after the digests were recorded: the digests stay valid for names and values.
 //! Regenerate the digests only with a physics citation and its own commit.
 
 use std::path::Path;
 
-use proxide_core::forcefield::{parse_forcefield_xml, ForceField};
+use proxide_core::forcefield::{
+    parse_forcefield_xml, ForceField, HarmonicAngleParam, HarmonicBondParam,
+};
 
 fn fnv1a(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -18,6 +22,22 @@ fn fnv1a(text: &str) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+/// The names and values of a bond entry, printed as `HarmonicBondParam` was before it had kinds.
+fn bond_text(b: &HarmonicBondParam) -> String {
+    format!(
+        "HarmonicBondParam {{ class1: {:?}, class2: {:?}, k: {:?}, length: {:?} }}\n",
+        b.class1, b.class2, b.k, b.length
+    )
+}
+
+/// The names and values of an angle entry, printed as `HarmonicAngleParam` was before it had kinds.
+fn angle_text(a: &HarmonicAngleParam) -> String {
+    format!(
+        "HarmonicAngleParam {{ class1: {:?}, class2: {:?}, class3: {:?}, k: {:?}, angle: {:?} }}\n",
+        a.class1, a.class2, a.class3, a.k, a.angle
+    )
 }
 
 /// (collection name, entry count, digest) for every parameter collection
@@ -32,8 +52,25 @@ fn digest(ff: &ForceField) -> Vec<Digest> {
     let collections: Vec<(&'static str, (usize, u64))> = vec![
         ("atom_types", one(&ff.atom_types)),
         ("residue_templates", one(&ff.residue_templates)),
-        ("harmonic_bonds", one(&ff.harmonic_bonds)),
-        ("harmonic_angles", one(&ff.harmonic_angles)),
+        (
+            "harmonic_bonds",
+            (
+                ff.harmonic_bonds.len(),
+                fnv1a(&ff.harmonic_bonds.iter().map(bond_text).collect::<String>()),
+            ),
+        ),
+        (
+            "harmonic_angles",
+            (
+                ff.harmonic_angles.len(),
+                fnv1a(
+                    &ff.harmonic_angles
+                        .iter()
+                        .map(angle_text)
+                        .collect::<String>(),
+                ),
+            ),
+        ),
         ("proper_torsions", one(&ff.proper_torsions)),
         ("improper_torsions", one(&ff.improper_torsions)),
         ("nonbonded_params", one(&ff.nonbonded_params)),

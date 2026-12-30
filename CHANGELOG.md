@@ -11,6 +11,40 @@ they exist only in source builds that opt in.
 
 ## [Unreleased]
 
+### Changed (behaviour)
+
+- Bond and angle entries of a force field are matched as OpenMM matches them: an entry that names
+  an atom by `type` matches the atom's type, and one that names it by `class` matches its class.
+  Before, every entry was compared with the atom's class, so a type-keyed bond or angle (such as
+  `protein.ff14SB.xml` under `amber14/`) never matched and had no parameters. An atom that names
+  both a type and a class is now refused, with the file, the element and both values. An
+  empty type or class in a `<Bond>` or `<Angle>` is refused too; OpenMM reads it as a wildcard,
+  and 0.3.2 loaded it but never matched it. The first matching entry is used. Torsions are
+  unchanged.
+- Lennard-Jones entries are resolved once, in `proxide-core`: a type matches the atom's type, a
+  class its class, and the last matching entry in document order decides, as for charges. The
+  parameter loader uses the same resolution.
+- `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
+- The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
+  (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
+  not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal
+  to a loaded one.
+
+### Added
+
+- `scripts/validation/md_param_baseline.py` and `tests/data/md_param_baseline_v0.3.2.npz`: the MD
+  parameters of three named structures with `protein.ff14SB.xml` and `protein.ff19SB.xml`,
+  recorded at the 0.3.2 tag and compared bit for bit by a test.
+- `tests/data/ac1/` and `scripts/validation/make_ac1_structures.py`: well-formed structures with all hydrogens (1CRN with its disulfides, HID, HIE and HIP copies of 1UBQ). A test checks that their bonds and angles equal OpenMM's for `amber14` ff14SB and ff15ipq. Strained lysozyme 1LYZ is a strict xfail until debt 4681 is fixed.
+
+### Known problems
+
+- Bonds and angles are still inferred from geometry for the parameterization path, so a close
+  contact can add a bond that OpenMM, which uses the residue templates, does not make, and a
+  stretched bond can be lost (debt 4681, see Known problems under 0.3.2). A false bond can get
+  parameters, and then nothing lists it. With type-keyed files such as `protein.ff14SB.xml` under
+  `amber14/` this is new: in 0.3.2 all their bonds were listed in `missing_bond_params`.
+
 ## [0.3.2] - 2026-12-30
 
 This release corrects force-field values and OpenMM exports that were wrong without an error, and turns more unknown values into errors. Calls that used to return a wrong result can now raise.
@@ -86,6 +120,7 @@ This release corrects force-field values and OpenMM exports that were wrong with
 - Wheels, the sdist and the `proxide_rs` crate ship the BSD-3-Clause notice for the hydride-derived `fragments.bin` (`src/proxide/assets/licences/HYDRIDE-NOTICE.txt`).
 
 ### Known problems
+- **False bonds in structures with strained geometry** (found after the release, debt 4681). With `parameterize_md=True`, bonds come from distances between atoms, not from the force field's residue templates. Atoms that are too close can get a bond that does not exist, and a stretched bond can be lost. With a force field that matches by class, such as ff14SB, a false bond can get parameters without an error, and `strict_parameterization=True` does not refuse it. On lysozyme 1LYZ, 26 bonds were false and 6 were missing. To check a structure, compare `len(protein.bonds)` with the number of bonds in OpenMM's `PDBFile(path).topology`, and compare the pairs if you can: false and missing bonds can cancel in the count.
 - **Water cannot be exported to OpenMM.** Its O-H bond rows are zero, so `to_openmm_system()` raises for any structure with water (5awl's 12 waters, for example).
 - **proxide cannot add hydrogens** to PDB, mmCIF or PQR input: see `add_hydrogens=True` under **Changed (behaviour)** (debt 4448).
 - A chain-filtered Full Protein cannot be exported: the chain filter drops the topology, so `pairs_14` is missing and the export refuses it. Export from the unfiltered structure.

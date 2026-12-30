@@ -1219,6 +1219,36 @@ fn atom_ref(
     }
 }
 
+/// One atom of a bonded entry: `class{n}` or `type{n}`, never both (OpenMM's rule). Returns the
+/// name and what it names. The message names the element, the attribute and the value.
+fn get_key(e: &BytesStart, n: u8) -> Result<(String, KeyKind), Problem> {
+    let class_attr = format!("class{n}");
+    let type_attr = format!("type{n}");
+    let class = get_attr_opt(e, class_attr.as_bytes());
+    let typ = get_attr_opt(e, type_attr.as_bytes());
+    match (typ, class) {
+        (Some(t), Some(c)) => Err(bad(
+            e,
+            &format!("{type_attr}/{class_attr}"),
+            format!(
+                "atom {n} names both a type (\"{t}\") and a class (\"{c}\"); OpenMM refuses this"
+            ),
+        )),
+        (Some(name), None) | (None, Some(name)) if name.is_empty() => Err(bad(
+            e,
+            &format!("{type_attr} or {class_attr}"),
+            "is empty; proxide refuses an empty type or class in a bonded entry",
+        )),
+        (Some(name), None) => Ok((name, KeyKind::Type)),
+        (None, Some(name)) => Ok((name, KeyKind::Class)),
+        (None, None) => Err(bad(
+            e,
+            &format!("{class_attr} or {type_attr}"),
+            "missing required attribute",
+        )),
+    }
+}
+
 /// Parse the children of <HarmonicBondForce>
 fn parse_harmonic_bonds<R: std::io::BufRead>(
     reader: &mut Reader<R>,
@@ -1230,21 +1260,23 @@ fn parse_harmonic_bonds<R: std::io::BufRead>(
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Bond" => {
-                let class1 = get_attr_either(e, b"class1", b"type1");
-                let class2 = get_attr_either(e, b"class2", b"type2");
+                let key1 = get_key(e, 1);
+                let key2 = get_key(e, 2);
                 let k = get_attr_f32(e, b"k");
                 let length = get_attr_f32(e, b"length");
-                match (class1, class2, k, length) {
-                    (Ok(class1), Ok(class2), Ok(k), Ok(length)) => {
+                match (key1, key2, k, length) {
+                    (Ok((class1, kind1)), Ok((class2, kind2)), Ok(k), Ok(length)) => {
                         ff.harmonic_bonds.push(HarmonicBondParam {
                             class1,
                             class2,
+                            kind1,
+                            kind2,
                             k,
                             length,
                         });
                     }
-                    (class1, class2, k, length) => {
-                        findings.push_all(at, [class1.err(), class2.err(), k.err(), length.err()])
+                    (key1, key2, k, length) => {
+                        findings.push_all(at, [key1.err(), key2.err(), k.err(), length.err()])
                     }
                 }
             }
@@ -1272,30 +1304,33 @@ fn parse_harmonic_angles<R: std::io::BufRead>(
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Angle" => {
-                let class1 = get_attr_either(e, b"class1", b"type1");
-                let class2 = get_attr_either(e, b"class2", b"type2");
-                let class3 = get_attr_either(e, b"class3", b"type3");
+                let key1 = get_key(e, 1);
+                let key2 = get_key(e, 2);
+                let key3 = get_key(e, 3);
                 let k = get_attr_f32(e, b"k");
                 let angle = get_attr_f32(e, b"angle");
-                match (class1, class2, class3, k, angle) {
-                    (Ok(class1), Ok(class2), Ok(class3), Ok(k), Ok(angle)) => {
+                match (key1, key2, key3, k, angle) {
+                    (
+                        Ok((class1, kind1)),
+                        Ok((class2, kind2)),
+                        Ok((class3, kind3)),
+                        Ok(k),
+                        Ok(angle),
+                    ) => {
                         ff.harmonic_angles.push(HarmonicAngleParam {
                             class1,
                             class2,
                             class3,
+                            kind1,
+                            kind2,
+                            kind3,
                             k,
                             angle,
                         });
                     }
-                    (class1, class2, class3, k, angle) => findings.push_all(
+                    (key1, key2, key3, k, angle) => findings.push_all(
                         at,
-                        [
-                            class1.err(),
-                            class2.err(),
-                            class3.err(),
-                            k.err(),
-                            angle.err(),
-                        ],
+                        [key1.err(), key2.err(), key3.err(), k.err(), angle.err()],
                     ),
                 }
             }
@@ -1882,6 +1917,48 @@ mod tests {
         assert_eq!(ff.residue_templates[0].atoms.len(), 2);
         assert_eq!(ff.residue_templates[0].bonds.len(), 1);
         assert_eq!(ff.residue_templates[0].external_bonds.len(), 1);
+    }
+
+    #[test]
+    fn test_bonded_entries_record_type_or_class_per_atom() {
+        let xml = r#"<?xml version="1.0"?>
+        <ForceField>
+          <HarmonicBondForce>
+            <Bond class1="C" class2="N" k="1.0" length="0.1" />
+            <Bond type1="protein-C" type2="protein-N" k="2.0" length="0.2" />
+          </HarmonicBondForce>
+          <HarmonicAngleForce>
+            <Angle class1="C" type2="protein-N" class3="H" k="3.0" angle="1.0" />
+          </HarmonicAngleForce>
+        </ForceField>"#;
+        let ff = parse_xml_reader(xml.as_bytes(), "test".to_string()).unwrap();
+        assert_eq!(ff.harmonic_bonds[0].kind1, KeyKind::Class);
+        assert_eq!(ff.harmonic_bonds[0].kind2, KeyKind::Class);
+        assert_eq!(ff.harmonic_bonds[1].class1, "protein-C");
+        assert_eq!(ff.harmonic_bonds[1].kind1, KeyKind::Type);
+        assert_eq!(ff.harmonic_bonds[1].kind2, KeyKind::Type);
+        // Kinds are per atom: one angle may name its ends by class and its centre by type.
+        assert_eq!(ff.harmonic_angles[0].kind1, KeyKind::Class);
+        assert_eq!(ff.harmonic_angles[0].kind2, KeyKind::Type);
+        assert_eq!(ff.harmonic_angles[0].kind3, KeyKind::Class);
+    }
+
+    #[test]
+    fn test_bonded_atom_with_type_and_class_is_refused_with_its_values() {
+        let xml = r#"<?xml version="1.0"?>
+        <ForceField>
+          <HarmonicBondForce>
+            <Bond class1="C" type1="protein-C" class2="N" k="1.0" length="0.1" />
+          </HarmonicBondForce>
+        </ForceField>"#;
+        let err = parse_xml_reader(xml.as_bytes(), "both.xml".to_string()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("both.xml"), "{message}");
+        assert!(message.contains("<Bond>"), "{message}");
+        assert!(
+            message.contains("atom 1 names both a type (\"protein-C\") and a class (\"C\")"),
+            "{message}"
+        );
     }
 
     #[test]

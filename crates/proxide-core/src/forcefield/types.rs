@@ -50,13 +50,44 @@ pub struct ResidueTemplate {
     pub override_level: Option<u32>,
 }
 
+/// What a bonded or nonbonded entry names for an atom: its type (`type1="protein-C"`) or its
+/// class (`class1="C"`). OpenMM matches a type against the atom's type and a class against its
+/// class; an entry gives one or the other for each atom, never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    Type,
+    Class,
+}
+
+impl KeyKind {
+    /// The attribute spelling of this kind, for messages: `"type"` or `"class"`.
+    pub fn attribute(self) -> &'static str {
+        match self {
+            KeyKind::Type => "type",
+            KeyKind::Class => "class",
+        }
+    }
+
+    /// True when `name` names this atom: its type for a type entry, its class for a class entry.
+    pub fn names(self, name: &str, atom_type: &str, atom_class: &str) -> bool {
+        match self {
+            KeyKind::Type => name == atom_type,
+            KeyKind::Class => name == atom_class,
+        }
+    }
+}
+
 /// Harmonic bond parameters: V(r) = k/2 * (r - r0)^2
 #[derive(Debug, Clone)]
 pub struct HarmonicBondParam {
-    /// Atom type/class 1
+    /// Atom type or class 1, as named by `kind1`
     pub class1: String,
-    /// Atom type/class 2
+    /// Atom type or class 2, as named by `kind2`
     pub class2: String,
+    /// Whether `class1` names a type or a class
+    pub kind1: KeyKind,
+    /// Whether `class2` names a type or a class
+    pub kind2: KeyKind,
     /// Force constant in kJ/mol/nm^2
     pub k: f32,
     /// Equilibrium bond length in nm
@@ -66,12 +97,18 @@ pub struct HarmonicBondParam {
 /// Harmonic angle parameters: V(θ) = k/2 * (θ - θ0)^2
 #[derive(Debug, Clone)]
 pub struct HarmonicAngleParam {
-    /// Atom type/class 1
+    /// Atom type or class 1, as named by `kind1`
     pub class1: String,
-    /// Atom type/class 2 (central atom)
+    /// Atom type or class 2 (central atom), as named by `kind2`
     pub class2: String,
-    /// Atom type/class 3
+    /// Atom type or class 3, as named by `kind3`
     pub class3: String,
+    /// Whether `class1` names a type or a class
+    pub kind1: KeyKind,
+    /// Whether `class2` names a type or a class
+    pub kind2: KeyKind,
+    /// Whether `class3` names a type or a class
+    pub kind3: KeyKind,
     /// Force constant in kJ/mol/rad^2
     pub k: f32,
     /// Equilibrium angle in radians
@@ -348,6 +385,26 @@ impl ForceField {
                 }
             }
         }
+    }
+
+    /// The Lennard-Jones entry for an atom with this type and class: a type entry matches the
+    /// type, a class entry the class, and the last such entry in document order decides, as for
+    /// charges (`resolve_nonbonded_charges`). None when no entry names the atom.
+    ///
+    /// This is the one resolution; `md_params` and the Python loader both read it.
+    pub fn resolve_nonbonded_lj(
+        &self,
+        atom_type: &str,
+        atom_class: &str,
+    ) -> Option<&NonbondedParam> {
+        self.nonbonded_params.iter().rev().find(|entry| {
+            let kind = if entry.by_class {
+                KeyKind::Class
+            } else {
+                KeyKind::Type
+            };
+            kind.names(&entry.atom_type, atom_type, atom_class)
+        })
     }
 
     /// Build lookup indices after parsing

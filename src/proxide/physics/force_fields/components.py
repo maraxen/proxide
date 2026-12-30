@@ -35,6 +35,8 @@ class BondPotentialParams:
 
   # (class1, class2, length, k)
   params: list[tuple[str, str, float, float]] = field(pytree_node=False)
+  # ("type" or "class", "type" or "class") for each entry, parallel to params: what the file named
+  kinds: tuple[tuple[str, str], ...] | None = field(default=None, pytree_node=False)
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class AnglePotentialParams:
 
   # (class1, class2, class3, theta, k)
   params: list[tuple[str, str, str, float, float]] = field(pytree_node=False)
+  # ("type" or "class" for each of the three atoms) for each entry, parallel to params
+  kinds: tuple[tuple[str, str, str], ...] | None = field(default=None, pytree_node=False)
 
 
 @dataclass(frozen=True)
