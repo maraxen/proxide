@@ -42,6 +42,12 @@ pub enum ParamError {
     )]
     MissingCharges(usize),
 
+    #[error(
+        "{0} atom(s) have no Lennard-Jones entry in the force field (strict mode); see the \
+         `missing_nonbonded_atoms` report for indices"
+    )]
+    MissingNonbonded(usize),
+
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
         term: &'static str,
@@ -164,7 +170,8 @@ pub struct MDParameters {
     /// is a charge and is not listed.
     pub missing_charge_atoms: Vec<usize>,
     /// Atoms matched to a template atom with no nonbonded entry for its type
-    /// or class.
+    /// or class. Their `sigmas` and `epsilons` entries are 0.0 and mean nothing;
+    /// strict mode refuses the structure instead (debt 4599).
     pub missing_nonbonded_atoms: Vec<usize>,
     /// Indices into `bonds` with no force-field bond entry.
     pub missing_bond_params: Vec<usize>,
@@ -218,10 +225,10 @@ pub struct ParamOptions {
     /// If true, return an error instead of `Ok` with zeroed values for the
     /// gaps the call reports: `Err(ParamError::UnparameterizedAtoms)` when
     /// `unparameterized_atoms` is non-empty, and `Err(ParamError::MissingCharges)`
-    /// when `missing_charge_atoms` is non-empty (checked after the first). Note:
-    /// `strict` does not govern invariant violations such as out-of-range topology
-    /// indices, which always error regardless of this flag. The missing-LJ list
-    /// (`missing_nonbonded_atoms`) is not refused here; see debt 4599.
+    /// when `missing_charge_atoms` is non-empty, and `Err(ParamError::MissingNonbonded)`
+    /// when `missing_nonbonded_atoms` is non-empty (each checked after the one before).
+    /// Note: `strict` does not govern invariant violations such as out-of-range topology
+    /// indices, which always error regardless of this flag.
     pub strict: bool,
 }
 
@@ -794,6 +801,20 @@ pub fn parameterize_structure(
         }
     }
 
+    // An atom with no Lennard-Jones entry for its type or class holds sigma and epsilon 0.0 and is
+    // listed in missing_nonbonded_atoms. Strict mode refuses that as it refuses a missing charge.
+    if !missing_nonbonded_atoms.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} atom(s) have no Lennard-Jones entry in the force field \
+             (sigma and epsilon hold 0.0 for them) -- see MDParameters::missing_nonbonded_atoms",
+            missing_nonbonded_atoms.len(),
+            n_atoms
+        );
+        if options.strict {
+            return Err(ParamError::MissingNonbonded(missing_nonbonded_atoms.len()));
+        }
+    }
+
     // --- Assign bonded parameters using Topology ---
     let mut bonds_vec = Vec::new();
     let mut bond_params = Vec::new();
@@ -844,21 +865,13 @@ pub fn parameterize_structure(
         if proper_matches.is_empty() {
             unmatched_proper_dihedrals.push([dih.i, dih.j, dih.k, dih.l]);
         } else {
+            // lookup_proper returns at most one entry, as OpenMM applies one per quadruple. Its
+            // terms are all kept, in order, when k != 0 (OpenMM's test: `if tordef.k[i] != 0`).
             let mut terms_collected = Vec::new();
-            // Use a set to deduplicate by (periodicity, phase)
-            let mut seen_terms: HashSet<(u32, String)> = HashSet::new();
-
-            // Collect terms from all matching parameters
             for params in proper_matches {
                 for term in &params.terms {
-                    if term.k.abs() > 1e-6 {
-                        // Deduplicate by (periodicity, phase) to avoid double-counting
-                        let phase_str = format!("{:.10}", term.phase);
-                        let term_key = (term.periodicity, phase_str);
-                        if !seen_terms.contains(&term_key) {
-                            seen_terms.insert(term_key);
-                            terms_collected.push([term.periodicity as f32, term.phase, term.k]);
-                        }
+                    if term.k != 0.0 {
+                        terms_collected.push([term.periodicity as f32, term.phase, term.k]);
                     }
                 }
             }
@@ -1350,12 +1363,17 @@ fn lookup_proper<'a>(
         }
     }
 
-    // Return specific matches if any exist; otherwise return wildcard matches
-    if !specific_matches.is_empty() {
-        specific_matches
-    } else {
-        wildcard_matches
-    }
+    // OpenMM's PeriodicTorsionGenerator.createForce (forcefield.py) applies the terms of ONE entry
+    // per quadruple: the first specific match, else the first wildcard match. Later matches
+    // (duplicates, reversed duplicates, other wildcards) are not added. "First" is file order here.
+    // OpenMM iterates a set of entry indices (`propersForAtomType[type2]`), whose order is usually
+    // but not always file order. The two agree for every quadruple the shipped files' templates can
+    // form; a custom file with overlapping entries can differ.
+    specific_matches
+        .into_iter()
+        .chain(wildcard_matches)
+        .take(1)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
