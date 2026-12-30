@@ -434,7 +434,8 @@ class Protein:
 
     Raises:
       ValueError: no force-field parameters, unparameterized atoms, atoms with no partial
-        charge (missing_charge_atoms), Urey-Bradley
+        charge (missing_charge_atoms), an unknown missing-charge status (missing_charge_atoms is
+        None, as when the Protein was not parameterized by proxide), Urey-Bradley
         terms or virtual sites present, a scale argument given, or a partial or
         missing array the export needs.
 

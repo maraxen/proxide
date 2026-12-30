@@ -401,20 +401,28 @@ def _amber99sb_text() -> str:
   return Path(resolve_force_field_path("openmm_bundled/amber99sb")).read_text()
 
 
+def _amber99sb_without_entry_charges_text() -> str:
+  """amber99sb with every charge removed from its <NonbondedForce> entries.
+
+  The file gives no charge anywhere, and its residue templates carry none, so every atom is
+  missing a charge. Removing one type's charge while the others keep theirs would be a mix
+  that OpenMM and proxide refuse, so this is the input for a missing charge.
+  """
+  stripped, n = re.subn(r' charge="[^"]*"', "", _amber99sb_text())
+  assert n > 1000, "amber99sb has fewer entry charges than expected"
+  return stripped
+
+
 @requires_optional("openmm", extra="openmm")
 def test_missing_charge_is_listed_strict_raises_and_export_refuses(tmp_path, protonated_crambin):
-  """amber99sb with the charge of type 1 (hydrogen) removed: those atoms are listed."""
+  """amber99sb with no entry charge: every atom is listed, strict raises, export refuses."""
   from proxide import CoordFormat, OutputSpec, parse_structure
   from proxide.physics.force_fields.loader import resolve_force_field_path
 
-  # The file is stripped for proxide only. OpenMM refuses it (no charge for type 1), so the
+  # The file is stripped for proxide only. OpenMM refuses it (no charge for any atom), so the
   # structure is protonated with the original force field.
-  stripped, n = re.subn(
-    r'(<Atom type="1"[^>]*?) charge="[^"]*"', r"\1", _amber99sb_text()
-  )
-  assert n == 1
-  ff_path = tmp_path / "amber99sb_no_type1_charge.xml"
-  ff_path.write_text(stripped)
+  ff_path = tmp_path / "amber99sb_no_entry_charge.xml"
+  ff_path.write_text(_amber99sb_without_entry_charges_text())
   protonated = protonated_crambin("amber99sb")
 
   def spec(strict: bool):
@@ -574,20 +582,18 @@ def test_uncharged_last_entry_falls_back_to_the_template_as_openmm_does(tmp_path
 
 
 @requires_optional("openmm", extra="openmm")
-def test_uncharged_entry_without_use_attribute_takes_the_template_charge(tmp_path):
+def test_all_uncharged_file_without_use_attribute_takes_the_template_charge(tmp_path):
   """A known difference from OpenMM, pinned so that a change to it shows up here.
 
-  OpenMM's registerAtom raises "No value specified for charge" for this file. proxide does not
-  refuse it: an atom with no charge in its template is listed as missing (requirement 4), and
-  refusing the file would hide that list. The winning entry has no charge, so the template's
-  charge applies: X (type A, no charge in its entry) takes the template's 0.5, and Y keeps the
-  -0.22 from its entry.
+  No <NonbondedForce> entry gives a charge and there is no UseAttributeFromResidue, so the
+  residue template is the only source. OpenMM refuses this file ("No value specified for
+  charge"); proxide accepts it and takes X = 0.5 and Y = -0.6 from the template.
   """
   from openmm import app
 
   path = _write_xml(
     tmp_path / "uncharged_no_uaf.xml",
-    nb_lines=_sigma_only("type", "A") + _nb_entry("type", "B", -0.22),
+    nb_lines=_sigma_only("type", "A") + _sigma_only("type", "B"),
     template=(0.5, -0.6),
     residue_charge=False,
   )
@@ -595,7 +601,26 @@ def test_uncharged_entry_without_use_attribute_takes_the_template_charge(tmp_pat
     app.ForceField(str(path))
   ours = _proxide_charges(path)
   assert ours["X"] == pytest.approx(0.5, abs=1e-6)
-  assert ours["Y"] == pytest.approx(-0.22, abs=1e-6)
+  assert ours["Y"] == pytest.approx(-0.6, abs=1e-6)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_uncharged_entry_without_use_attribute_is_refused_when_another_entry_gives_a_charge(
+  tmp_path,
+):
+  """OpenMM raises for this file. proxide refuses it too, naming the entry and the missing UseAttributeFromResidue."""
+  from openmm import app
+
+  path = _write_xml(
+    tmp_path / "refused_no_uaf.xml",
+    nb_lines=_sigma_only("type", "A") + _nb_entry("type", "B", -0.22),
+    template=(0.5, -0.6),
+    residue_charge=False,
+  )
+  with pytest.raises(ValueError, match="charge"):
+    app.ForceField(str(path))
+  with pytest.raises(ValueError, match="UseAttributeFromResidue"):
+    _proxide_charges(path)
 
 
 def test_empty_type_or_class_is_refused_not_read_as_every_type(tmp_path):
@@ -614,24 +639,22 @@ def test_empty_type_or_class_is_refused_not_read_as_every_type(tmp_path):
 
 @requires_optional("openmm", extra="openmm")
 def test_geometry_matched_hydrogen_without_a_charge_is_listed(tmp_path, protonated_crambin):
-  """A hydrogen matched only by geometry, whose type has no charge, is listed as missing.
+  """Hydrogens matched only by geometry, with no charge, are listed as missing.
 
-  The type-1 charge is stripped (as in the missing-charge test) and the hydrogens are renamed,
-  so no hydrogen matches by name: the only way the listing can name one is the geometry pass.
+  No entry gives a charge, and the hydrogens are renamed, so no hydrogen matches by name: the
+  only way they can be placed is the geometry pass. Each hydrogen that pass places must be
+  listed. Some renamed hydrogens stay unplaced (the N-terminal H1 to H3 among them), with or
+  without charges, so they are not expected in the list.
   """
   from proxide import CoordFormat, OutputSpec, parse_structure
 
-  stripped, n = re.subn(
-    r'(<Atom type="1"[^>]*?) charge="[^"]*"', r"\1", _amber99sb_text()
-  )
-  assert n == 1
-  ff_path = tmp_path / "amber99sb_no_type1_geometry.xml"
-  ff_path.write_text(stripped)
+  ff_path = tmp_path / "amber99sb_no_entry_charge.xml"
+  ff_path.write_text(_amber99sb_without_entry_charges_text())
 
   src = Path(protonated_crambin("amber99sb"))
   count = 0
   renamed = []
-  for line in src.read_text().splitlines(keepends=True):
+  for i, line in enumerate(src.read_text().splitlines(keepends=True)):
     if line.startswith("ATOM") and line[76:78].strip() == "H":
       count += 1
       renamed.append(line[:12] + f"Q{count:03d}".ljust(4) + line[16:])
@@ -652,9 +675,13 @@ def test_geometry_matched_hydrogen_without_a_charge_is_listed(tmp_path, protonat
     use_jax=False,
   )
   missing = set(int(i) for i in (protein.missing_charge_atoms or ()))
-  assert missing, "a geometry-matched hydrogen without a charge was not listed"
+  names = [str(n).strip() for n in protein.atom_names]
+  renamed_hydrogens = {i for i, n in enumerate(names) if n.startswith("Q")}
+  assert len(renamed_hydrogens) == count > 100
   unassigned = set(np.asarray(protein.unparameterized_atoms, dtype=int).tolist())
-  assert not (missing & unassigned)
+  placed = renamed_hydrogens - unassigned
+  assert len(placed) > 100, "the geometry pass placed too few renamed hydrogens for this test"
+  assert placed <= missing, "a geometry-matched hydrogen was not listed as missing"
   assert np.all(np.asarray(protein.charges)[sorted(missing)] == 0.0)
 
 
