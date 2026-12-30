@@ -782,21 +782,13 @@ pub fn parameterize_structure(
         if proper_matches.is_empty() {
             unmatched_proper_dihedrals.push([dih.i, dih.j, dih.k, dih.l]);
         } else {
+            // lookup_proper returns at most one entry, as OpenMM applies one per quadruple. Its
+            // terms are all kept, in order, when k != 0 (OpenMM's test: `if tordef.k[i] != 0`).
             let mut terms_collected = Vec::new();
-            // Use a set to deduplicate by (periodicity, phase)
-            let mut seen_terms: HashSet<(u32, String)> = HashSet::new();
-
-            // Collect terms from all matching parameters
             for params in proper_matches {
                 for term in &params.terms {
-                    if term.k.abs() > 1e-6 {
-                        // Deduplicate by (periodicity, phase) to avoid double-counting
-                        let phase_str = format!("{:.10}", term.phase);
-                        let term_key = (term.periodicity, phase_str);
-                        if !seen_terms.contains(&term_key) {
-                            seen_terms.insert(term_key);
-                            terms_collected.push([term.periodicity as f32, term.phase, term.k]);
-                        }
+                    if term.k != 0.0 {
+                        terms_collected.push([term.periodicity as f32, term.phase, term.k]);
                     }
                 }
             }
@@ -1290,12 +1282,16 @@ fn lookup_proper<'a>(
         }
     }
 
-    // Return specific matches if any exist; otherwise return wildcard matches
-    if !specific_matches.is_empty() {
-        specific_matches
-    } else {
-        wildcard_matches
-    }
+    // OpenMM's PeriodicTorsionGenerator.createForce (forcefield.py, `for index in
+    // self.propersForAtomType[type2]`) applies the terms of ONE entry per quadruple: the first
+    // specific match in file order, else the first wildcard match. Later matches (exact
+    // duplicates, reversed duplicates, other wildcards) are not added. The lists above are in
+    // file order, so chaining them and taking one gives that entry.
+    specific_matches
+        .into_iter()
+        .chain(wildcard_matches)
+        .take(1)
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
