@@ -7,10 +7,24 @@ from typing import IO, TYPE_CHECKING, Any
 
 # Register parsers by importing modules lazily or when needed
 # NOTE: biotite.py removed - Rust parser is now the primary parser for pdb/cif
-from proxide.io.parsing.registry import FormatNotSupportedError, get_parser
+from proxide.io.parsing.registry import FormatNotSupportedError, ParserFunc, get_parser
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
+
+
+def resolve_parser(file_format: str) -> ParserFunc | None:
+  """The parser registered for ``file_format``, importing its module as dispatch always has.
+
+  Shared by ``load_structure`` and the dataset, so both see the same loader.
+  """
+  if file_format == "mdtraj":
+    from proxide.io.parsing import mdtraj  # noqa: F401
+  elif file_format == "pqr":
+    from proxide.io.parsing import pqr  # noqa: F401
+  elif file_format in ("pdb", "cif", "mmcif") or file_format == "mdc":
+    from proxide.io.parsing import backend as rust  # noqa: F401
+  return get_parser(file_format)
 
 
 def _infer_format(path: pathlib.Path | None) -> str | None:
@@ -66,21 +80,11 @@ def load_structure(
   if file_format is None and path is None:
     file_format = "pdb"
 
-  if file_format == "mdtraj":
-    from proxide.io.parsing import mdtraj  # noqa: F401
-  elif file_format == "pqr":
-    from proxide.io.parsing import pqr  # noqa: F401
-  elif file_format in ("pdb", "cif", "mmcif") or file_format == "mdc":
-    from proxide.io.parsing import backend as rust  # noqa: F401
-  elif file_format == "foldcomp":
-    # Foldcomp might be in its own module or handled by rust
-    pass
-
   if file_format is None:
     msg = f"Failed to infer file format for: {file_path}"
     raise FormatNotSupportedError(msg)
 
-  parser = get_parser(file_format)
+  parser = resolve_parser(file_format)
   if not parser:
     msg = (
       f"Failed to parse structure from source: {file_path}. Unsupported file format: {file_format}"

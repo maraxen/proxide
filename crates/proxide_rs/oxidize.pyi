@@ -5,7 +5,7 @@ class OutputSpec:
   allow_unread_elements: bool
   parameterize_md: bool
   infer_bonds: bool
-  add_hydrogens: bool
+  add_hydrogens: bool  # must be False: True raises (placement is switched off)
   compute_electrostatics: bool
   include_hetatm: bool
   remove_hetatm: bool

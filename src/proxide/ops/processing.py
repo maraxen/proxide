@@ -8,6 +8,8 @@ from collections.abc import Generator, Iterator, Sequence
 from typing import IO, Any, Literal, cast
 
 from proxide.core.containers import Protein
+from proxide.io.parsing._add_hydrogens import loader_refuses_add_hydrogens
+from proxide.io.parsing.dispatch import _infer_format, resolve_parser
 from proxide.io.parsing.dispatch import load_structure as parse_input
 from proxide.io.parsing.foldcomp import FoldCompDatabase, get_protein_structures
 
@@ -177,11 +179,63 @@ def _get_input_chain_pairs(
   raise TypeError(msg)
 
 
+def _loader_format(source: object, parse_kwargs: dict[str, Any]) -> str | None:
+  """The format name a parsed source is read as, as dispatch decides it."""
+  file_format = parse_kwargs.get("file_format")
+  if file_format is not None:
+    return file_format
+  if isinstance(source, str | pathlib.Path):
+    return _infer_format(pathlib.Path(source))
+  return "pdb"  # a stream with no format is read as pdb
+
+
+def add_hydrogens_for_source(source: object, parse_kwargs: dict[str, Any], flag: bool) -> bool:
+  """The add_hydrogens value for a source the caller did not set it for.
+
+  A loader that refuses add_hydrogens=True gets False. Every other loader gets ``flag``,
+  the value the dataset has always passed.
+  """
+  file_format = _loader_format(source, parse_kwargs)
+  parser = resolve_parser(file_format) if file_format is not None else None
+  if loader_refuses_add_hydrogens(parser):
+    return False
+  return bool(flag)
+
+
+def reaches_refusing_loader(item: object, parse_kwargs: dict[str, Any]) -> bool:
+  """Whether an input is certain to reach a loader that refuses add_hydrogens=True.
+
+  Certain cases: a PDB ID (fetched and parsed as a structure), an existing file, or a stream,
+  whose format resolves to a refusing loader. A directory, an MD-CATH ID or any other string
+  is not certain: it passes, and a refusing loader that a file of it later reaches raises.
+  """
+  if isinstance(item, Protein):
+    return False
+  file_format = parse_kwargs.get("file_format")
+  if isinstance(item, str) and not pathlib.Path(item).exists():
+    if not _PDB_PATTERN.match(item) or pathlib.Path(item).suffix:
+      return False
+    file_format = file_format or "pdb"  # fetched from RCSB as a structure
+  elif isinstance(item, str | pathlib.Path):
+    path = pathlib.Path(item)
+    if not path.is_file():
+      return False  # a directory, or a path that is not there
+    file_format = file_format or _infer_format(path)
+  elif hasattr(item, "read"):
+    file_format = file_format or "pdb"
+  else:
+    return False
+  if file_format is None:
+    return False
+  return loader_refuses_add_hydrogens(resolve_parser(file_format))
+
+
 def frame_iterator_from_inputs(
   inputs: Sequence[str | pathlib.Path | IO[str]],
   parse_kwargs: dict[str, Any] | None = None,
   foldcomp_database: FoldCompDatabase | None = None,
   rcsb_format: Literal["mmcif", "pdb"] = "mmcif",
+  default_add_hydrogens: bool | None = None,
 ) -> Iterator[Protein]:
   """Create a generator that yields Protein frames from mixed inputs.
 
@@ -191,7 +245,8 @@ def frame_iterator_from_inputs(
   - Sequence: 1:1 mapping with inputs (lengths must match).
   - Dict: Maps input string representation to chain_id.
   """
-  parse_kwargs = parse_kwargs or {}
+  # Copy, so the caller's dict is never changed.
+  parse_kwargs = dict(parse_kwargs or {})
   chain_id_arg = parse_kwargs.pop("chain_id", None)
 
   input_chain_pairs = _get_input_chain_pairs(inputs, chain_id_arg)
@@ -207,8 +262,11 @@ def frame_iterator_from_inputs(
       if isinstance(source, Protein):
         yield source
       else:
+        kwargs = dict(parse_kwargs)
+        if "add_hydrogens" not in kwargs and default_add_hydrogens is not None:
+          kwargs["add_hydrogens"] = add_hydrogens_for_source(source, kwargs, default_add_hydrogens)
         yield from parse_input(
           source,
           chain_id=specific_chain_id,
-          **parse_kwargs,
+          **kwargs,
         )
