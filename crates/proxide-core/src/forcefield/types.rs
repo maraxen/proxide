@@ -144,9 +144,14 @@ pub struct NonbondedParam {
     pub atom_type: String,
     /// True when the entry names a class: it applies to every type of that class
     pub by_class: bool,
-    /// Charge in elementary charge units, absent when the entry gives none. An entry without a
-    /// charge is only read where `<UseAttributeFromResidue name="charge"/>` names the charge; then
-    /// the template's charge applies, even when this entry is the last one for its name.
+    /// Charge in elementary charge units, absent when the entry gives none.
+    ///
+    /// Rule (OpenMM's `registerAtom`/`getAtomParameters`): the last entry for a name decides, and
+    /// its charge is used when it has one, else the residue template's. An entry without a charge
+    /// is valid in a section with `<UseAttributeFromResidue name="charge"/>`, also after a charged
+    /// section. In a section without it, the parser refuses the entry when any entry in the file
+    /// gives a charge (OpenMM refuses it always); when none does, the template is the only source,
+    /// and the parser accepts the file. That last case is a known difference: OpenMM refuses it.
     pub charge: Option<f32>,
     /// LJ sigma parameter in nm
     pub sigma: f32,
@@ -295,6 +300,11 @@ impl ForceField {
     /// class. `getAtomParameters` then takes that entry's charge, and falls back to the residue
     /// template's charge only when the entry has none. A template atom keeps its own charge when
     /// no entry gives one, and is `None` when neither place does.
+    ///
+    /// The parser refuses, before this runs, an uncharged entry in a section without
+    /// `UseAttributeFromResidue` when the file gives a charge elsewhere. An all-uncharged file
+    /// without `UseAttributeFromResidue` is accepted here, taking the template's charges; OpenMM
+    /// refuses that file, a known difference.
     pub fn resolve_nonbonded_charges(&mut self) {
         let ForceField {
             atom_types,
