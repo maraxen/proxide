@@ -54,3 +54,5 @@ Resolved and removed from the pre-release list: #2353 and #2355 (already fixed o
 Note, carried forward: the residual TestPyPI and trusted-publisher check stays tracked under #2914.
 
 Update the stable and experimental split in the README if it changes. Cut later releases by the steps above.
+
+0.3.2 shipped on 2026-12-30, from `main`. Tag `v0.3.2` is commit `e2b187f` (PR #149). The dry run (52815224995) passed on `cec6147`, which differs only in the changelog, then publish run 52836371630 built 4 wheels plus the sdist, passed every smoke job and published the crates. Cargo workspace `0.3.2-alpha.1`. It corrects force-field charges, torsions, disulfides and OpenMM exports. A fresh install from PyPI passed `scripts/smoke_wheel.py`. `main` is `0.3.3.dev0` / `0.3.3-dev.0` afterwards.
