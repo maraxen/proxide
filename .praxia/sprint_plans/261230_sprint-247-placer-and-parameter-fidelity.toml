@@ -1,0 +1,404 @@
+[sprint]
+sprint_id = "261230_sprint-247-placer-and-parameter-fidelity"
+db_sprint_id = 247
+name = "Release 0.3.2, then the hydrogen placer and parameter fidelity"
+description = "Release 0.3.2; read bonds, angles, Lennard-Jones, water and GBSA values as OpenMM does; report the residue file order; repair the development build; add six agent rules; review and then build the hydrogen placer."
+context = """
+Plan: .praxia/docs/plans/261230_sprint-247-plan.md (approved by the owner on 2026-12-30).
+Base: origin/main at 2dabad4. The primary checkout is on an old branch; work in fresh worktrees.
+Main takes no change to parsed or parameterized values between the 0.3.2 release commit and the tag.
+Models: Haiku implements, Sonnet reviews, Opus audits 2a and 4b. The owner decides every merge and the publish.
+Before each merge, merge main into the branch and test the combined tree.
+The sequential list is a safe order. Track 3 may run beside track 2; tracks 2 and 3 may be developed during 1b and merge after the tag. 4a does not hold up tracks 2 and 3.
+"""
+max_fix_retries = 1
+worktree_shadow_mode = false
+
+[[tracks]]
+id = "1a-licence"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7586"
+phase_name = "FR-1 hydride notice"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7586
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: fix/261230-hydride-notice. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Add the hydride BSD-3 text and copyright line, taken from hydride itself, as FR-1 says; do not change fragments.bin.
+2. Look for the source version of fragments.bin in git history; record it, or write that it is unknown.
+3. Include the notice in the wheel, the sdist and the proxide_rs crate.
+4. Extend scripts/smoke_wheel.py for AC-0 and show it fail on a wheel built without the notice.
+
+## Gate
+AC-0 passes; the failing run is in the report.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. AC-0: the wheel, sdist and crate list contain the notice, and the smoke check fails without it.
+2. The licence text equals hydride's own, copyright line included.
+3. fragments.bin is byte-identical to main.
+'''
+return_key = "7586"
+
+[[tracks]]
+id = "5a-dev-build"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7591"
+phase_name = "FR-18 dev build"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7591
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: fix/261230-dev-build. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Pin openmmforcefields==0.15.1 in the dev group with the comment FR-18 asks for, and update uv.lock.
+2. Run uv lock --check and uv sync --locked --dry-run on 3.11 and 3.12.
+3. In a new environment run maturin develop --uv. If it still fails, report the cause and stop; do not work around it.
+
+## Gate
+All three commands pass; output is in the report.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. The lock changes nothing except this pin.
+2. maturin develop --uv is shown working in a new environment.
+3. CI is green.
+'''
+return_key = "7591"
+
+[[tracks]]
+id = "5b-agent-rules"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7580"
+phase_name = "FR-19 six agent rules (7580 to 7585)"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7580, 7581, 7582, 7583, 7584, 7585
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: docs/261230-agent-rules. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Read the six backlog items in full.
+2. Load the praxia:triaging-harness-files skill and place each rule in AGENTS.md or in a reference document behind a one-line pointer.
+3. Check each rule against the repository as it is today; report a rule that no longer holds instead of adding it.
+
+## Gate
+AGENTS.md is under 24,000 bytes and each of the six rules is reachable from it.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. Each of the six items is covered, with nothing added beyond them.
+2. Every command and path named in a rule exists.
+3. AGENTS.md stays under 24,000 bytes and its present rules are unchanged.
+'''
+return_key = "7580"
+
+[[tracks]]
+id = "1b-release"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7466"
+phase_name = "FR-2, FR-5 release PR"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7466
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: release/0.3.2. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Start only after track 1a is merged. Edit the Unreleased changelog as one text (FR-2).
+2. Set version and date in every place that the 0.3.1 release commits 6107ebd and 98f9ee4 changed.
+3. Open the release PR and stop. The owner approves the PR, and separately the tag, because pushing a v* tag publishes.
+
+## Gate
+CI is green on the release PR and no dev version remains.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. Every changelog entry of the nine merged PRs is still represented, recompute warnings first.
+2. Versions agree in Cargo.toml, pyproject.toml and the lock files.
+3. No tag was pushed.
+'''
+return_key = "7466"
+
+[[tracks.items]]
+backlog_id = "7577"
+phase_name = "FR-3 wheel and README checks"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7577
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Work on the release branch. Branch: release/0.3.2. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Build the wheel and sdist from the release branch.
+2. Run scripts/smoke_wheel.py on each in a clean environment outside the repository.
+3. Run the three README Python blocks as printed against the installed wheel. Report a failure; fix the README only on the release branch, in its own commit.
+
+## Gate
+All runs pass, with output in the report.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. The import comes from the installed wheel, not from src/.
+2. The README blocks ran unmodified.
+3. Both the wheel and the sdist were tested.
+'''
+return_key = "7577"
+
+[[tracks.items]]
+backlog_id = "7578"
+phase_name = "FR-4 downstream warning"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7578
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Read-only. Branch: none, report only. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Search aminx and prolix at their origin/main for calls that pass add_hydrogens=True, parametrized ones included.
+2. For each, follow the import and say whether it reaches a loader that raises in 0.3.2.
+3. Give the owner the list by file and line before the publish question. Change nothing in either project; there is no commit for this item.
+
+## Gate
+Every hit is classified.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. The search was done on the day of the release.
+2. Each hit is classified by the loader it reaches.
+3. No file in aminx or prolix changed.
+'''
+return_key = "7578"
+
+[[tracks]]
+id = "2a-selectors-lj"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7587"
+phase_name = "PR 2a: FR-6, FR-7"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7587
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: fix/261230-type-class-selectors. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Commit the AC-2 baseline first, before any code change.
+2. Probe plan assumption A2 on 1UBQ with amber14/protein.ff14SB.xml; if bonds or angles stay unmatched for another reason, stop and report.
+3. Implement FR-6, then FR-7 with one resolution used by md_params.rs and loader.py.
+4. Write AC-1 to AC-3 and the FR-6 part of AC-5.
+
+## Gate
+AC-1, AC-2 and AC-3 pass and are not skipped. cargo fmt, clippy with -D warnings and the tests of the touched crates pass (exclude proxide-gaff2 locally). The touched Python tests, ruff and ty pass. No whole-suite run on this machine; CI runs the suite.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. AC-1 compares sets in both directions and covers all listed residues.
+2. AC-2 baseline was committed before the change and is equal bit for bit.
+3. AC-3 runs through parse_structure and load_force_field.
+4. Tuple lengths and present field names in the Python data are unchanged.
+'''
+return_key = "7587"
+
+[[tracks]]
+id = "2b-water"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7588"
+phase_name = "PR 2b: FR-8 to FR-10"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7588
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: fix/261230-water-from-file. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Start after PR 2a is merged. Search proxide, aminx and prolix for readers of water_model (assumption A4) and list them in the PR.
+2. Implement FR-8, with None as default in all three places.
+3. Implement the refusals of FR-9 and the listing of FR-10.
+4. Write the AC-4 table and tests, and the FR-9 part of AC-5.
+
+## Gate
+AC-2, AC-4 and AC-5 pass and are not skipped. cargo fmt, clippy with -D warnings and the tests of the touched crates pass (exclude proxide-gaff2 locally). The touched Python tests, ruff and ty pass. No whole-suite run on this machine; CI runs the suite.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. No path gives built-in values when the file has a water template.
+2. AC-4 covers every shipped water file; refused rows match 2dabad4; four- and five-site waters are checked complete and incomplete.
+3. AC-2 still holds.
+4. Each FR-9 error names what the plan asks for.
+'''
+return_key = "7588"
+
+[[tracks]]
+id = "2c-gbsa"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7589"
+phase_name = "PR 2c: FR-11, FR-12"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7589
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: fix/261230-gbsa-values. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Start after PR 2b is merged. List every reader of radii and scales in proxide, aminx and prolix in the PR.
+2. Implement FR-11.
+3. Implement FR-12 in md_params.rs and loader.py, and carry missing_gbsa_atoms wherever missing_nonbonded_atoms goes.
+4. Write the FR-11 and FR-12 parts of AC-5.
+
+## Gate
+AC-2 and AC-5 pass. cargo fmt, clippy with -D warnings and the tests of the touched crates pass (exclude proxide-gaff2 locally). The touched Python tests, ruff and ty pass. No whole-suite run on this machine; CI runs the suite.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. No 0.0, NaN or other stand-in remains for a missing GBSA value.
+2. A file without GBSA entries gives None and an empty list, and nothing refuses.
+3. The four shipped implicit files load.
+4. AC-2 still holds.
+'''
+return_key = "7589"
+
+[[tracks]]
+id = "3-residue-order"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7590"
+phase_name = "FR-13, FR-14 residue_file_rank"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7590
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: feat/261230-residue-file-rank. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. List every step that reorders, selects, pads, stacks, joins or caches residues; compare with FR-14 and report any that the plan misses.
+2. Assign the rank when the file is read and carry it as FR-13 and FR-14 say.
+3. Make old parse-cache entries unusable.
+4. Write AC-6 with the expected ranks worked out by hand.
+
+## Gate
+AC-6 passes with Atom37 and Full. cargo fmt, clippy with -D warnings and the tests of the touched crates pass (exclude proxide-gaff2 locally). The touched Python tests, ruff and ty pass. No whole-suite run on this machine; CI runs the suite.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. AC-6 has all listed cases, and the ranks are hand-written, not copied from output.
+2. No step renumbers; a join of different sources gives None.
+3. A cache entry from before the change is not reused.
+4. The order of returned residues is unchanged.
+'''
+return_key = "7590"
+
+[[tracks]]
+id = "4a-placer-spec"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7579"
+phase_name = "FR-15, FR-16 placer spec review"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7579
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: docs/261230-hydrogen-placer-spec. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. Start after 0.3.2 is released. Probe the spec's A3 and A4 and OpenMM's spread over ten seeds; the probes are throwaway unless a number is cited, and then they need a bathos sidecar first.
+2. Revise .praxia/docs/specs/261227_hydrogen-placer.md with what the probes show.
+3. Get an adversarial review; revise and repeat, at most three rounds.
+4. Commit the spec, then ask the owner to approve it, the limits in its AC-2 and the fate of the fragment library. Write no placer code.
+
+## Gate
+A review says ready, and the owner has approved.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. Every objection of the last review is answered in the text.
+2. The AC-2 limits were set from OpenMM's spread, before any placer ran.
+3. No placer code exists on the branch.
+'''
+return_key = "7579"
+
+[[tracks]]
+id = "4b-placer"
+is_research = false
+worktree = true
+skip_worktree = false
+
+[[tracks.items]]
+backlog_id = "7464"
+phase_name = "FR-17 build the placer"
+fixer_prompt = '''
+task_id: 261230_placer-and-parameter-fidelity
+backlog_id: 7464
+Requirements: .praxia/docs/plans/261230_sprint-247-plan.md (branch docs/261230-sprint-plan until it is merged). Read the named FR and AC there; that text decides, not this summary.
+Branch a fresh worktree from updated origin/main. Branch: feat/261230-hydrogen-placer. Never edit the primary checkout, which is on an old branch.
+
+## Steps
+1. GATED: do not start before the owner approves the spec and PR 2c is merged. These steps are refined from the approved spec first.
+2. Build the placer to the approved spec, one commit for each new or changed constant with its source.
+3. Connect parse_structure and SystemPrep to it and remove the old routines.
+4. Make add_hydrogens=True work again; the default stays False.
+5. Write every acceptance check of the spec.
+
+## Gate
+Every AC of the approved spec passes and is not skipped. cargo fmt, clippy with -D warnings and the tests of the touched crates pass (exclude proxide-gaff2 locally). The touched Python tests, ruff and ty pass. No whole-suite run on this machine; CI runs the suite.
+
+Never stage .praxia/*.jsonl. End with a signed commit on the branch and report its hash. Do not merge, push a tag or publish.
+'''
+reviewer_prompt = '''
+1. Every AC of the approved spec has a test that passes.
+2. The AC-2 limits are the approved ones.
+3. The old placement routines are gone.
+4. Every refusal and listing names the residue and atom.
+'''
+return_key = "7464"
+
+[orchestration]
+sequential = ["1a-licence", "5a-dev-build", "5b-agent-rules", "1b-release", "2a-selectors-lj", "2b-water", "2c-gbsa", "3-residue-order", "4a-placer-spec", "4b-placer"]
+concurrent = []
