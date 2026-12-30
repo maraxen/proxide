@@ -11,6 +11,7 @@ pub mod gb_params;
 pub mod gbsa;
 pub mod improper;
 pub mod md_params;
+pub mod template_match;
 pub mod vdw;
 pub mod water;
 
