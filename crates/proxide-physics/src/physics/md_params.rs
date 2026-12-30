@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 use super::improper::{assign_impropers, ImproperAtom};
+use super::template_match;
 use proxide_core::chem::masses::is_hydrogen;
 use proxide_core::forcefield::{
     ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, NonbondedException,
@@ -50,6 +51,9 @@ pub enum ParamError {
 
     #[error(transparent)]
     Improper(#[from] super::improper::ImproperError),
+
+    #[error("template {template} is invalid for graph matching: {detail}")]
+    InvalidTemplateMatch { template: String, detail: String },
 }
 
 /// How to handle missing residue templates
@@ -176,6 +180,11 @@ pub struct MDParameters {
     /// template covers: the force field has none, terminal templates are off,
     /// or the residue is both ends of its chain and gets only one variant.
     pub missing_terminal_templates: Vec<usize>,
+    /// `(residue index, residue name, reason)` for every residue whose template index is not a
+    /// full graph match (see `template_match`). Where the match failed, the atoms keep the
+    /// name-based template index. Where it succeeded with external bonds ignored (a chain gap or
+    /// an open end), the graph index is kept and the reason says so.
+    pub unmatched_template_residues: Vec<(usize, String, String)>,
 }
 
 /// Every name [`MDParameters::unparameterized_terms`] may contain.
@@ -322,8 +331,15 @@ pub fn parameterize_structure(
     let mut missing_nonbonded_atoms: Vec<usize> = Vec::new();
     let mut missing_template_atoms: Vec<(usize, String)> = Vec::new();
     let mut missing_terminal_templates: Vec<usize> = Vec::new();
+    let mut unmatched_template_residues: Vec<(usize, String, String)> = Vec::new();
+    // Solvent is left out of residue graphs; see `template_match::residue_graph`.
+    let mut is_solvent = vec![false; n_atoms];
+    for &idx in &processed.solvent_atoms {
+        is_solvent[idx] = true;
+    }
 
     // Process each residue
+    let mut template_graphs = template_match::TemplateGraphCache::new();
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
         // Determine template name (with terminal caps if enabled)
         let chain_id = &res_info.chain_id;
@@ -386,6 +402,46 @@ pub fn parameterize_structure(
                     }
                 }
             }
+        };
+
+        // OpenMM's graph match gives each atom its template index. A residue that does not
+        // match is listed with the reason, and its atoms keep the name-based index. A template
+        // that is itself faulty is an error, not a mismatch.
+        let graph_index: Option<Vec<Option<usize>>> = match template_match::match_residue(
+            processed,
+            topology,
+            res_info,
+            template,
+            ff,
+            &is_solvent,
+            &mut template_graphs,
+        ) {
+            Ok(m) => {
+                if m.external_ignored {
+                    unmatched_template_residues.push((
+                        res_idx,
+                        res_info.res_name.clone(),
+                        "external bonds ignored: chain gap or open end".to_string(),
+                    ));
+                }
+                Some(m.indices)
+            }
+            Err(template_match::TemplateMatchError::InvalidTemplate(detail)) => {
+                return Err(ParamError::InvalidTemplateMatch {
+                    template: template.name.clone(),
+                    detail,
+                });
+            }
+            Err(e) => {
+                unmatched_template_residues.push((res_idx, res_info.res_name.clone(), e.reason()));
+                None
+            }
+        };
+        let graph_or_name_index = |atom_idx: usize, name_index: Option<usize>| {
+            graph_index
+                .as_ref()
+                .and_then(|m| m[atom_idx - res_info.start_atom])
+                .or(name_index)
         };
 
         let template_atoms: HashMap<&str, _> = template
@@ -454,10 +510,13 @@ pub fn parameterize_structure(
                     template_atom.atom_type.clone()
                 };
                 atom_classes[atom_idx] = atom_class.clone();
-                atom_template_index[atom_idx] = template
-                    .atoms
-                    .iter()
-                    .position(|a| a.name == template_atom.name);
+                atom_template_index[atom_idx] = graph_or_name_index(
+                    atom_idx,
+                    template
+                        .atoms
+                        .iter()
+                        .position(|a| a.name == template_atom.name),
+                );
 
                 if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
                     sigmas[atom_idx] = nb.sigma;
@@ -525,10 +584,13 @@ pub fn parameterize_structure(
                         template_atom.atom_type.clone()
                     };
                     atom_classes[h_idx] = atom_class.clone();
-                    atom_template_index[h_idx] = template
-                        .atoms
-                        .iter()
-                        .position(|a| a.name == template_atom.name);
+                    atom_template_index[h_idx] = graph_or_name_index(
+                        h_idx,
+                        template
+                            .atoms
+                            .iter()
+                            .position(|a| a.name == template_atom.name),
+                    );
 
                     if let Some(nb) = nonbonded_map.get(&template_atom.atom_type) {
                         sigmas[h_idx] = nb.sigma;
@@ -846,10 +908,6 @@ pub fn parameterize_structure(
     // candidate outer atom with no residue template. Drop solvent atoms from the adjacency
     // the improper code sees: as centres, and as neighbours. Ligand and ion atoms are not
     // solvent and stay, so an untemplated one still reports `MissingResidueOrTemplate`.
-    let mut is_solvent = vec![false; n_atoms];
-    for &idx in &processed.solvent_atoms {
-        is_solvent[idx] = true;
-    }
     let improper_adjacency: HashMap<usize, Vec<usize>> = topology
         .adjacency
         .iter()
@@ -1077,6 +1135,7 @@ pub fn parameterize_structure(
         unmatched_proper_dihedrals,
         missing_template_atoms,
         missing_terminal_templates,
+        unmatched_template_residues,
     })
 }
 
@@ -1206,6 +1265,7 @@ pub fn parameterize_molecule(
         unmatched_proper_dihedrals: Vec::new(),
         missing_template_atoms: Vec::new(),
         missing_terminal_templates: Vec::new(),
+        unmatched_template_residues: Vec::new(),
     })
 }
 
@@ -1371,6 +1431,18 @@ mod tests {
 
     fn make_test_forcefield() -> ForceField {
         let mut ff = ForceField::new("test".to_string());
+
+        // The atom types the templates below use. A template atom whose type is not defined is
+        // an error (see template_match), so the test force field must define them.
+        for (name, element) in [("N", "N"), ("CX", "C"), ("C", "C")] {
+            ff.atom_types.push(proxide_core::forcefield::AtomType {
+                name: name.to_string(),
+                class: name.to_string(),
+                element: element.to_string(),
+                mass: 12.011,
+                charge: None,
+            });
+        }
 
         // Add GBSA param
         ff.gbsa_obc_params.push(GBSAOBCParam {
@@ -2517,6 +2589,15 @@ mod tests {
         let mut ff = ff_with_template(&["N", "CA"]);
         let last = ff.residue_templates.len() - 1;
         ff.residue_templates[last].atoms[1].atom_type = "nowhere".to_string();
+        // Defined as a type (so the template is valid) but with no nonbonded parameters.
+        ff.atom_types.push(proxide_core::forcefield::AtomType {
+            name: "nowhere".to_string(),
+            class: "nowhere".to_string(),
+            element: "C".to_string(),
+            mass: 12.011,
+            charge: None,
+        });
+        ff.build_indices();
         let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
         let params = run(&s, &[], &ff);
         assert_eq!(params.missing_nonbonded_atoms, vec![1]);

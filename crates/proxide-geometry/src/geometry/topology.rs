@@ -16,11 +16,6 @@ pub fn assign_template_hydrogens(
     ff: &proxide_core::forcefield::ForceField,
 ) -> HashMap<usize, String> {
     let mut mapping = HashMap::new();
-    let res_start = if !unmatched_h_indices.is_empty() {
-        processed.raw_atoms.res_ids[unmatched_h_indices[0]]
-    } else {
-        0
-    };
 
     // Build template bond adjacency: heavy_atom_name -> [H_atom_names bonded to it]
     let mut template_h_by_parent: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -57,10 +52,15 @@ pub fn assign_template_hydrogens(
     // Collect matched heavy atoms in this residue: (global_idx, template_name)
     // We need to find which residue these hydrogens belong to.
     // For simplicity, we assume all unmatched_h_indices are in the same residue passed in 'template'.
-    let res_info = processed
-        .residue_info
-        .iter()
-        .find(|r| r.res_name == template.name && r.res_id == res_start);
+    // The residue that holds the first unmatched hydrogen, found by atom index. Matching by
+    // name and residue number would pick an identical residue on another chain or with another
+    // insertion code.
+    let res_info = unmatched_h_indices.first().and_then(|&h| {
+        processed
+            .residue_info
+            .iter()
+            .find(|r| (r.start_atom..r.start_atom + r.num_atoms).contains(&h))
+    });
 
     if let Some(res_info) = res_info {
         let mut res_heavy_atoms: Vec<(usize, &str)> = local_to_global

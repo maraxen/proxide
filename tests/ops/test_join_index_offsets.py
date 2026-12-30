@@ -113,6 +113,7 @@ INDEX_FIELD_CLASS: dict[str, str] = {
   "unk_residues": "residue_pairs",
   "unplaced_residues": "residue_pairs",
   "missing_template_atoms": "residue_pairs",
+  "unmatched_template_residues": "residue_pairs",
   "missing_charge_atoms": "atom_index",
   "missing_nonbonded_atoms": "atom_index",
   "missing_bond_params": "row:bonds",
@@ -881,3 +882,36 @@ def test_one_join_warning_names_each_lost_field_once(atom37_inputs):
     assert getattr(joined, name) is None, f"{name} is named but filled in the result"
   assert "missing_charge_atoms" in names
   assert joined.mapping is None or "mapping" not in names
+
+
+def test_unmatched_residue_pairs_offset_by_residue_count_on_join(full_inputs):
+  a = full_inputs[0].replace(unmatched_template_residues=((1, "ARG", "no graph match: test"),))
+  b = full_inputs[1].replace(unmatched_template_residues=((0, "LEU", "no graph match: test"),))
+  joined = concatenate_proteins_for_inter_mode([a, b])
+  assert joined.unmatched_template_residues == (
+    (1, "ARG", "no graph match: test"),
+    (len(a.aatype), "LEU", "no graph match: test"),
+  )
+
+
+def test_full_crop_sets_unmatched_residue_pairs_to_none_with_warning(full_inputs):
+  p = full_inputs[0].replace(unmatched_template_residues=((0, "ARG", "no graph match: test"),))
+  max_length = len(p.aatype) // 2
+  with pytest.warns(UserWarning, match="unmatched_template_residues"):
+    cropped = truncate_protein(p, max_length, strategy="center_crop")
+  assert cropped.unmatched_template_residues is None
+
+
+def test_atom37_crop_shifts_unmatched_residue_pairs_to_the_window(atom37_inputs):
+  n = len(atom37_inputs[0].aatype)
+  max_length = n // 2
+  start = (n - max_length) // 2
+  p = atom37_inputs[0].replace(
+    unmatched_template_residues=(
+      (0, "ARG", "no graph match: test"),
+      (start + 1, "LEU", "no graph match: test"),
+      (start + max_length, "GLU", "no graph match: test"),
+    )
+  )
+  cropped = truncate_protein(p, max_length, strategy="center_crop")
+  assert cropped.unmatched_template_residues == ((1, "LEU", "no graph match: test"),)
