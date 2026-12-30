@@ -48,6 +48,18 @@ pub enum ParamError {
     )]
     MissingNonbonded(usize),
 
+    #[error(
+        "{0} bond(s) have no force-field bond parameter (strict mode); see the \
+         `missing_bond_params` report for indices"
+    )]
+    MissingBondParams(usize),
+
+    #[error(
+        "{0} angle(s) have no force-field angle parameter (strict mode); see the \
+         `missing_angle_params` report for indices"
+    )]
+    MissingAngleParams(usize),
+
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
         term: &'static str,
@@ -227,6 +239,9 @@ pub struct ParamOptions {
     /// `unparameterized_atoms` is non-empty, and `Err(ParamError::MissingCharges)`
     /// when `missing_charge_atoms` is non-empty, and `Err(ParamError::MissingNonbonded)`
     /// when `missing_nonbonded_atoms` is non-empty (each checked after the one before).
+    /// `Err(ParamError::MissingBondParams)` when `missing_bond_params` is non-empty, and
+    /// `Err(ParamError::MissingAngleParams)` when `missing_angle_params` is non-empty (both checked
+    /// after the three above).
     /// Note: `strict` does not govern invariant violations such as out-of-range topology
     /// indices, which always error regardless of this flag.
     pub strict: bool,
@@ -348,15 +363,10 @@ pub fn parameterize_structure(
     let mut template_graphs = template_match::TemplateGraphCache::new();
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
         // Determine template name (with terminal caps if enabled)
-        let chain_id = &res_info.chain_id;
-        let is_n_term = res_idx == 0 || processed.residue_info[res_idx - 1].chain_id != *chain_id;
-        let is_c_term = res_idx + 1 == processed.num_residues
-            || processed.residue_info[res_idx + 1].chain_id != *chain_id;
-        let template_name = if options.auto_terminal_caps {
-            terminal_template_name(&res_info.res_name, is_n_term, is_c_term, ff)
-        } else {
-            res_info.res_name.clone()
-        };
+        let (is_n_term, is_c_term) = chain_ends(processed, res_idx);
+        // The template choice is shared with the template topology (`template_topology`).
+        let choice = choose_residue_template(processed, res_idx, ff, options.auto_terminal_caps);
+        let template_name = choice.name;
         // One template covers one end, so a chain end is treated only if the
         // chosen template is the variant for it. A single-residue chain has two
         // ends, and with terminal templates off neither is covered.
@@ -366,47 +376,40 @@ pub fn parameterize_structure(
         }
 
         // Look up template
-        let template = match ff.get_residue(&template_name) {
+        let template = match choice.template {
             Some(t) => t,
             None => {
-                match ff.get_residue(&res_info.res_name) {
-                    Some(t) => t,
-                    None => {
-                        if options.missing_mode == MissingResidueMode::Fail {
-                            return Err(ParamError::MissingTemplate(res_info.res_name.clone()));
-                        }
-
-                        // ClosestMatch is currently a stub, behaves like SkipWarn but could be expanded
-                        if options.missing_mode == MissingResidueMode::ClosestMatch {
-                            // TODO: Implement actual atom-name based matching
-                        }
-
-                        // Apply element-based LJ fallbacks
-                        for atom_idx in
-                            res_info.start_atom..(res_info.start_atom + res_info.num_atoms)
-                        {
-                            let element = &processed.raw_atoms.elements[atom_idx];
-                            let (fb_sigma, fb_epsilon) = if is_hydrogen(element) {
-                                (0.1069, 0.065)
-                            } else {
-                                match element.to_uppercase().as_str() {
-                                    "C" => (0.34, 0.36),
-                                    "N" => (0.325, 0.71),
-                                    "O" => (0.296, 0.88),
-                                    "S" => (0.356, 1.04),
-                                    _ => (
-                                        crate::physics::constants::DEFAULT_SIGMA,
-                                        crate::physics::constants::DEFAULT_EPSILON,
-                                    ),
-                                }
-                            };
-                            sigmas[atom_idx] = fb_sigma;
-                            epsilons[atom_idx] = fb_epsilon;
-                        }
-                        num_skipped += res_info.num_atoms;
-                        continue;
-                    }
+                if options.missing_mode == MissingResidueMode::Fail {
+                    return Err(ParamError::MissingTemplate(res_info.res_name.clone()));
                 }
+
+                // ClosestMatch is currently a stub, behaves like SkipWarn but could be expanded
+                if options.missing_mode == MissingResidueMode::ClosestMatch {
+                    // TODO: Implement actual atom-name based matching
+                }
+
+                // Apply element-based LJ fallbacks
+                for atom_idx in res_info.start_atom..(res_info.start_atom + res_info.num_atoms) {
+                    let element = &processed.raw_atoms.elements[atom_idx];
+                    let (fb_sigma, fb_epsilon) = if is_hydrogen(element) {
+                        (0.1069, 0.065)
+                    } else {
+                        match element.to_uppercase().as_str() {
+                            "C" => (0.34, 0.36),
+                            "N" => (0.325, 0.71),
+                            "O" => (0.296, 0.88),
+                            "S" => (0.356, 1.04),
+                            _ => (
+                                crate::physics::constants::DEFAULT_SIGMA,
+                                crate::physics::constants::DEFAULT_EPSILON,
+                            ),
+                        }
+                    };
+                    sigmas[atom_idx] = fb_sigma;
+                    epsilons[atom_idx] = fb_epsilon;
+                }
+                num_skipped += res_info.num_atoms;
+                continue;
             }
         };
 
@@ -844,6 +847,31 @@ pub fn parameterize_structure(
         } else {
             missing_angle_params.push(angle_params.len());
             angle_params.push([0.0, 0.0]);
+        }
+    }
+
+    // A bond or angle with no entry in the force field holds 0.0 and is listed in its report.
+    // Strict mode refuses it, as it refuses a missing charge or Lennard-Jones value (FR-6b).
+    if !missing_bond_params.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} bond(s) have no force-field bond parameter \
+             (the parameter array holds 0.0 for them) -- see MDParameters::missing_bond_params",
+            missing_bond_params.len(),
+            topology.bonds.len()
+        );
+        if options.strict {
+            return Err(ParamError::MissingBondParams(missing_bond_params.len()));
+        }
+    }
+    if !missing_angle_params.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} angle(s) have no force-field angle parameter \
+             (the parameter array holds 0.0 for them) -- see MDParameters::missing_angle_params",
+            missing_angle_params.len(),
+            topology.angles.len()
+        );
+        if options.strict {
+            return Err(ParamError::MissingAngleParams(missing_angle_params.len()));
         }
     }
 
@@ -1441,6 +1469,45 @@ pub fn terminal_template_name(
         }
     }
     base_name.to_string()
+}
+
+/// Whether residue `res_idx` is the first and whether it is the last of its chain.
+pub fn chain_ends(processed: &ProcessedStructure, res_idx: usize) -> (bool, bool) {
+    let chain_id = &processed.residue_info[res_idx].chain_id;
+    let is_n_term = res_idx == 0 || processed.residue_info[res_idx - 1].chain_id != *chain_id;
+    let is_c_term = res_idx + 1 == processed.num_residues
+        || processed.residue_info[res_idx + 1].chain_id != *chain_id;
+    (is_n_term, is_c_term)
+}
+
+/// The template a residue uses: the name it is looked up under and the template found.
+#[derive(Debug, Clone)]
+pub struct TemplateChoice<'a> {
+    /// The terminal variant when `auto_terminal_caps` is set and the force field has it (see
+    /// [`terminal_template_name`]), else the residue name.
+    pub name: String,
+    /// The template under `name`, or else under the residue name. `None` when the force field
+    /// has neither.
+    pub template: Option<&'a proxide_core::forcefield::ResidueTemplate>,
+}
+
+/// The template choice of residue `res_idx`. `parameterize_structure` and the template topology
+/// both call this, so the two cannot choose different templates.
+pub fn choose_residue_template<'a>(
+    processed: &ProcessedStructure,
+    res_idx: usize,
+    ff: &'a ForceField,
+    auto_terminal_caps: bool,
+) -> TemplateChoice<'a> {
+    let res_name = processed.residue_info[res_idx].res_name.as_str();
+    let name = if auto_terminal_caps {
+        let (is_n_term, is_c_term) = chain_ends(processed, res_idx);
+        terminal_template_name(res_name, is_n_term, is_c_term, ff)
+    } else {
+        res_name.to_string()
+    };
+    let template = ff.get_residue(&name).or_else(|| ff.get_residue(res_name));
+    TemplateChoice { name, template }
 }
 
 #[cfg(test)]
