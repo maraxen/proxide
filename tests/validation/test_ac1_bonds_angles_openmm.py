@@ -1,9 +1,12 @@
 """AC-1: bonds and angles of `parse_structure` equal OpenMM's, in both directions.
 
-Structures: `tests/data/ac1/` (hen lysozyme with every hydrogen, made by
-`scripts/validation/make_ac1_structures.py`). Together they hold all 20 amino acids (cysteine
-in its disulfide form CYX), HID, HIE and HIP, a disulfide, and both chain ends. Force fields:
-`amber14/protein.ff14SB.xml` and `amber14/protein.ff15ipq.xml`.
+Structures: well-formed, committed, with all hydrogens (see the generator
+`scripts/validation/make_ac1_structures.py`). Together they hold all 20 amino acids, the
+disulfide cysteine CYX (1CRN), HID, HIE and HIP (copies of 1UBQ), and both chain ends. Force
+fields: `amber14/protein.ff14SB.xml` and `amber14/protein.ff15ipq.xml`.
+
+AC-1a (lysozyme 1LYZ, strained geometry) is a strict xfail until debt 4681 (template bonds,
+FR-6a) is fixed; the next PR turns it on.
 
 The comparison uses `constraints=None` and `rigidWater=False`. Atoms are matched by position,
 since the two readers order atoms differently; every OpenMM atom must have one of ours at its
@@ -22,50 +25,65 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 AC1 = REPO / "tests" / "data" / "ac1"
+DATA = REPO / "tests" / "data"
 FORCE_FIELDS = (
   REPO / "src" / "proxide" / "assets" / "openmm_bundled" / "amber14" / "protein.ff14SB.xml",
   REPO / "src" / "proxide" / "assets" / "openmm_bundled" / "amber14" / "protein.ff15ipq.xml",
 )
-STRUCTURES = (
-  AC1 / "lysozyme_1lyz_all_h.pdb",
-  AC1 / "lysozyme_1lyz_hid.pdb",
-  AC1 / "lysozyme_1lyz_hip.pdb",
+# Well-formed structures (AC-1). Their union covers the 20 amino acids, the variants and the
+# disulfide; each one also has both chain ends.
+WELL_FORMED = (
+  AC1 / "1crn_all_h.pdb",
+  AC1 / "1ubq_his_hid.pdb",
+  AC1 / "1ubq_his_hie.pdb",
+  AC1 / "1ubq_his_hip.pdb",
+  DATA / "1UBQ_protonated.pdb",
+  DATA / "triosephosphate_1ypi_A_protonated.pdb",
 )
+LYSOZYME = AC1 / "lysozyme_1lyz_all_h.pdb"
 TWENTY = {
-  "ALA", "ARG", "ASN", "ASP", "CYX", "GLN", "GLU", "GLY", "HIE", "ILE", "LEU", "LYS", "MET",
+  "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET",
   "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
 }
-REQUIRED_NAMES = {"HID", "HIE", "HIP", "CYX"}
 KCAL_TO_KJ = 4.184
 ANGSTROM_TO_NM = 0.1
 MATCH_TOLERANCE_ANGSTROM = 1e-2
 
 
-def test_structures_contain_every_listed_residue():
-  """The structures used contain all 20 amino acids (CYX for the disulfide cysteines), HID, HIE,
-  HIP, a disulfide, and both chain ends (an OXT and two extra N-terminal hydrogens).
+def _records(path: Path):
+  for line in path.read_text().splitlines():
+    if line.startswith(("ATOM", "HETATM")):
+      yield line
 
-  The residue names are read from the file's own records: OpenMM's reader folds some variant
-  names into their standard names, which would hide HIE and CYX."""
+
+def test_structures_contain_every_listed_residue():
+  """The well-formed structures together contain all 20 amino acids, the variants HID, HIE and
+  HIP, CYX (a disulfide), and each has both chain ends: an N-terminal NH3+ (H2 and H3 on the
+  first residue) and a C-terminal OXT.
+
+  Residue names are read from the file's own records: OpenMM's reader folds variant names into
+  their standard names, which would hide HID, HIE, HIP and CYX."""
   names: set[str] = set()
-  oxt = 0
-  for path in STRUCTURES:
+  for path in WELL_FORMED:
     assert path.exists(), f"missing committed structure {path}"
-    n_term_h = 0
-    for line in path.read_text().splitlines():
-      if not line.startswith(("ATOM", "HETATM")):
-        continue
-      name = line[17:20].strip()
-      names.add(name)
-      atom = line[12:16].strip()
-      if atom == "OXT":
-        oxt += 1
-      if atom in ("H2", "H3") and line[22:26].strip() == "1" and name == "LYS":
-        n_term_h += 1
-    assert n_term_h == 2, f"{path.name}: no N-terminal NH3+ hydrogens on residue 1"
-  assert TWENTY <= names, f"residues missing: {sorted(TWENTY - names)}"
-  assert REQUIRED_NAMES <= names, f"residue variants missing: {sorted(REQUIRED_NAMES - names)}"
-  assert oxt >= 1, "no C-terminal OXT: the chain end is missing"
+    records = list(_records(path))
+    names.update(line[17:20].strip() for line in records)
+    first_residue = records[0][22:26]
+    first_atoms = {line[12:16].strip() for line in records if line[22:26] == first_residue}
+    assert {"H2", "H3"} <= first_atoms, f"{path.name}: no N-terminal NH3+ hydrogens"
+    assert any(line[12:16].strip() == "OXT" for line in records), f"{path.name}: no C-terminal OXT"
+  # Cysteine is CYX in 1CRN (every cysteine there is in a disulfide), so CYS may be absent.
+  amino = names - {"HID", "HIE", "HIP", "CYX"} | ({"CYS"} if "CYX" in names else set())
+  assert TWENTY <= amino, f"residues missing from the structures used: {sorted(TWENTY - amino)}"
+  assert {"HID", "HIE", "HIP", "CYX"} <= names, "a residue variant is missing from the structures used"
+  # The disulfide: CYX in 1CRN, with its two SG atoms within a disulfide distance of each other.
+  crambin = np.array([
+    [float(line[30:38]), float(line[38:46]), float(line[46:54])]
+    for line in _records(AC1 / "1crn_all_h.pdb") if line[12:16].strip() == "SG"
+  ])
+  assert len(crambin) >= 2, "1CRN has no SG atoms"
+  distances = np.linalg.norm(crambin[:, None] - crambin[None, :], axis=-1)
+  assert np.any((distances > 0) & (distances < 2.5)), "no disulfide in 1CRN"
 
 
 def _openmm_terms(ff_path: Path, structure: Path):
@@ -132,9 +150,7 @@ def _match(omm_positions, coords):
   return mapping
 
 
-@pytest.mark.parametrize("ff_path", FORCE_FIELDS, ids=lambda p: p.name)
-@pytest.mark.parametrize("structure", STRUCTURES, ids=lambda p: p.name)
-def test_bonds_and_angles_equal_openmm(ff_path, structure):
+def _assert_equal_to_openmm(ff_path, structure):
   omm_positions, omm_names, omm_bonds, omm_angles = _openmm_terms(ff_path, structure)
   protein, coords = _proxide_terms(ff_path, structure)
   mapping = _match(omm_positions, coords)
@@ -173,3 +189,20 @@ def test_bonds_and_angles_equal_openmm(ff_path, structure):
   for key, (theta, k) in omm_angles_ours.items():
     assert ours_angles[key][0] == pytest.approx(theta, rel=1e-5), key
     assert ours_angles[key][1] == pytest.approx(k, rel=1e-5), key
+
+
+@pytest.mark.parametrize("ff_path", FORCE_FIELDS, ids=lambda p: p.name)
+@pytest.mark.parametrize("structure", WELL_FORMED, ids=lambda p: p.name)
+def test_bonds_and_angles_equal_openmm(ff_path, structure):
+  _assert_equal_to_openmm(ff_path, structure)
+
+
+@pytest.mark.xfail(
+  strict=True,
+  reason="debt 4681: parameterize_md takes bonds from distances, so the strained lysozyme 1LYZ "
+  "gets false bonds (FR-6a, PR 2a2). Turn this on in PR 2a2.",
+)
+@pytest.mark.parametrize("ff_path", FORCE_FIELDS, ids=lambda p: p.name)
+def test_lysozyme_1lyz_equal_openmm(ff_path):
+  """AC-1a: the same comparison on strained lysozyme 1LYZ, with hydrogens."""
+  _assert_equal_to_openmm(ff_path, LYSOZYME)

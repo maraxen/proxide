@@ -1,17 +1,22 @@
-"""Build the committed structures of AC-1 (MD parameters against OpenMM's bonds and angles).
+"""Build the committed structures of AC-1 and AC-1a (MD bonds and angles against OpenMM's).
 
-Source: `crates/proxide-tmalign/tests/data/lysozyme_1lyz_A.pdb` (hen lysozyme, chain A, heavy atoms
-and a few hydrogens, one N-terminus and one C-terminus, all 20 amino acids, four disulfides).
+Every output has all hydrogens, placed by OpenMM's Modeller with `amber14/protein.ff14SB.xml`.
+Disulfide cysteines are CYX and histidines carry their variant name in the file, so a reader
+needs no variant list.
 
-Outputs, all with every hydrogen that the bundled OpenMM force field places:
+AC-1 (well-formed structures; the test is `tests/validation/test_ac1_bonds_angles_openmm.py`):
 
-* `tests/data/ac1/lysozyme_1lyz_all_h.pdb`: the whole chain. His15 is HIE; the eight cysteines
-  that form the four disulfides are CYX (SG to SG within 2.5 Angstrom).
-* `tests/data/ac1/lysozyme_1lyz_hid.pdb` and `lysozyme_1lyz_hip.pdb`: the same chain with His15
-  as HID and as HIP. Together with the first file these cover HID, HIE and HIP.
+* `tests/data/ac1/1crn_all_h.pdb`: crambin 1CRN, heavy atoms from `crates/proxide-io/tests/data`,
+  with its disulfides as CYX. Gives the disulfide and the chain ends.
+* `tests/data/ac1/1ubq_his_hid.pdb`, `1ubq_his_hie.pdb`, `1ubq_his_hip.pdb`: ubiquitin
+  (`tests/data/1UBQ_protonated.pdb`), its His68 as HID, HIE and HIP. Together with ubiquitin
+  itself and `triosephosphate_1ypi_A_protonated.pdb` they cover all 20 amino acids.
 
-Hydrogens are placed by OpenMM's Modeller with `amber14/protein.ff14SB.xml`; the files carry
-the residue names of the protonation state, so a reader needs no variant list.
+AC-1a (strained geometry; strict xfail until debt 4681 is fixed):
+
+* `tests/data/ac1/lysozyme_1lyz_all_h.pdb`: hen lysozyme, chain A from
+  `crates/proxide-tmalign/tests/data/lysozyme_1lyz_A.pdb`; His15 as HIE, the four disulfides as
+  CYX.
 
 Usage: python scripts/validation/make_ac1_structures.py [--outdir DIR]
 """
@@ -29,50 +34,13 @@ import numpy as np
 logger = logging.getLogger("make_ac1_structures")
 
 REPO = Path(__file__).resolve().parents[2]
-SOURCE = REPO / "crates" / "proxide-tmalign" / "tests" / "data" / "lysozyme_1lyz_A.pdb"
 FORCE_FIELD = (
   REPO / "src" / "proxide" / "assets" / "openmm_bundled" / "amber14" / "protein.ff14SB.xml"
 )
+CRAMBIN = REPO / "crates" / "proxide-io" / "tests" / "data" / "1CRN.pdb"
+UBIQUITIN = REPO / "tests" / "data" / "1UBQ_protonated.pdb"
+LYSOZYME = REPO / "crates" / "proxide-tmalign" / "tests" / "data" / "lysozyme_1lyz_A.pdb"
 DISULFIDE_CUTOFF_NM = 0.25
-
-
-def _protonate(topology, positions, residue_names: dict[int, str], disulfides=()):
-  """Rename residues by number, drop the hydrogens, let OpenMM place them, then make CYX.
-
-  Cysteines in a disulfide are placed as CYS first (OpenMM places HG), then the HG of each is
-  removed and the residue renamed CYX. The PDB file has no SSBOND or CONECT records, so OpenMM
-  would not see the bond itself.
-  """
-  from openmm import app
-
-  modeller = app.Modeller(topology, positions)
-  # OpenMM places hydrogens for a histidine by its variant, not by a name it does not know.
-  variants = [residue_names.get(int(residue.id)) for residue in modeller.topology.residues()]
-  hydrogens = [
-    atom
-    for atom in modeller.topology.atoms()
-    if atom.element is not None and atom.element.symbol == "H"
-  ]
-  modeller.delete(hydrogens)
-  forcefield = app.ForceField(str(FORCE_FIELD))
-  modeller.addHydrogens(forcefield, variants=variants)
-
-  cyx_ids = {number for pair in disulfides for number in pair}
-  for residue in modeller.topology.residues():
-    if int(residue.id) in residue_names:
-      residue.name = residue_names[int(residue.id)]
-  drop = [
-    atom
-    for atom in modeller.topology.atoms()
-    if int(atom.residue.id) in cyx_ids and atom.name == "HG"
-  ]
-  modeller.delete(drop)
-  for residue in modeller.topology.residues():
-    if int(residue.id) in cyx_ids:
-      residue.name = "CYX"
-  return modeller
-
-
 PROTEIN_RESIDUES = {
   "ALA",
   "ARG",
@@ -101,6 +69,61 @@ PROTEIN_RESIDUES = {
 }
 
 
+def _disulfide_pairs(topology, positions) -> set[tuple[int, int]]:
+  """Residue-number pairs whose SG atoms lie within the disulfide cutoff of each other."""
+  from openmm import unit
+
+  # OpenMM ships no type stubs, so the unit name is not visible to ty.
+  nanometer = unit.nanometer  # ty: ignore[unresolved-attribute]  # OpenMM ships no stubs
+  sulfur = [
+    (int(atom.residue.id), np.asarray(positions[atom.index].value_in_unit(nanometer)))
+    for atom in topology.atoms()
+    if atom.name == "SG" and atom.residue.name in ("CYS", "CYX")
+  ]
+  found: set[tuple[int, int]] = set()
+  for a in range(len(sulfur)):
+    for b in range(a + 1, len(sulfur)):
+      if np.linalg.norm(sulfur[a][1] - sulfur[b][1]) < DISULFIDE_CUTOFF_NM:
+        found.add((sulfur[a][0], sulfur[b][0]))
+  return found
+
+
+def _protonate(topology, positions, variants: dict[int, str], disulfides=()):
+  """Drop the hydrogens, let OpenMM place them, then make the disulfide cysteines CYX.
+
+  `variants` maps a residue number to its histidine variant (HID, HIE or HIP). Cysteines in a
+  disulfide are placed as CYS first (OpenMM places HG), then HG is removed and the residue is
+  renamed CYX. The PDB files have no SSBOND or CONECT records, so OpenMM would not see the bond.
+  """
+  from openmm import app
+
+  modeller = app.Modeller(topology, positions)
+  residue_variants = [variants.get(int(residue.id)) for residue in modeller.topology.residues()]
+  hydrogens = [
+    atom
+    for atom in modeller.topology.atoms()
+    if atom.element is not None and atom.element.symbol == "H"
+  ]
+  modeller.delete(hydrogens)
+  forcefield = app.ForceField(str(FORCE_FIELD))
+  modeller.addHydrogens(forcefield, variants=residue_variants)
+
+  cyx_ids = {number for pair in disulfides for number in pair}
+  drop = [
+    atom
+    for atom in modeller.topology.atoms()
+    if int(atom.residue.id) in cyx_ids and atom.name == "HG"
+  ]
+  modeller.delete(drop)
+  # addHydrogens places the variant's hydrogens but keeps the name HIS; name the residue here.
+  for residue in modeller.topology.residues():
+    if int(residue.id) in variants:
+      residue.name = variants[int(residue.id)]
+    if int(residue.id) in cyx_ids:
+      residue.name = "CYX"
+  return modeller
+
+
 def _write_pdb(modeller, path: Path) -> None:
   """Write ATOM records for the amino acids. OpenMM writes HETATM for residue names it does not
   know as standard (CYX, HID, HIE, HIP); a protein residue is an ATOM record."""
@@ -116,21 +139,8 @@ def _write_pdb(modeller, path: Path) -> None:
   path.write_text("".join(lines))
 
 
-def _disulfide_pairs(topology, positions) -> set[tuple[int, int]]:
-  """Residue-number pairs whose SG atoms lie within the disulfide cutoff of each other."""
-  from openmm import unit
-
-  sulfur = [
-    (int(atom.residue.id), np.asarray(positions[atom.index].value_in_unit(unit.nanometer)))
-    for atom in topology.atoms()
-    if atom.name == "SG" and atom.residue.name in ("CYS", "CYX")
-  ]
-  found: set[tuple[int, int]] = set()
-  for a in range(len(sulfur)):
-    for b in range(a + 1, len(sulfur)):
-      if np.linalg.norm(sulfur[a][1] - sulfur[b][1]) < DISULFIDE_CUTOFF_NM:
-        found.add((sulfur[a][0], sulfur[b][0]))
-  return found
+def _his_numbers(topology) -> list[int]:
+  return sorted({int(r.id) for r in topology.residues() if r.name == "HIS"})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,21 +154,29 @@ def main(argv: list[str] | None = None) -> int:
   from openmm import app
 
   args.outdir.mkdir(parents=True, exist_ok=True)
-  pdb = app.PDBFile(str(SOURCE))
-  pairs = sorted(_disulfide_pairs(pdb.topology, pdb.positions))
-  logger.info("disulfide pairs: %s", pairs)
-  his15 = {15: "HIE"}  # keyed by residue number
 
-  full = _protonate(pdb.topology, pdb.positions, his15, disulfides=pairs)
-  out = args.outdir / "lysozyme_1lyz_all_h.pdb"
-  _write_pdb(full, out)
-  logger.info("wrote %s", out)
+  crambin = app.PDBFile(str(CRAMBIN))
+  pairs = sorted(_disulfide_pairs(crambin.topology, crambin.positions))
+  logger.info("crambin disulfide pairs: %s", pairs)
+  _write_pdb(
+    _protonate(crambin.topology, crambin.positions, {}, disulfides=pairs),
+    args.outdir / "1crn_all_h.pdb",
+  )
 
-  for variant in ("HID", "HIP"):
-    protonated = _protonate(pdb.topology, pdb.positions, {15: variant}, disulfides=pairs)
-    out = args.outdir / f"lysozyme_1lyz_{variant.lower()}.pdb"
-    _write_pdb(protonated, out)
-    logger.info("wrote %s", out)
+  ubiquitin = app.PDBFile(str(UBIQUITIN))
+  his = _his_numbers(ubiquitin.topology)
+  logger.info("ubiquitin histidines: %s", his)
+  for variant in ("HID", "HIE", "HIP"):
+    modeller = _protonate(
+      ubiquitin.topology, ubiquitin.positions, {number: variant for number in his}
+    )
+    _write_pdb(modeller, args.outdir / f"1ubq_his_{variant.lower()}.pdb")
+
+  lysozyme = app.PDBFile(str(LYSOZYME))
+  pairs = sorted(_disulfide_pairs(lysozyme.topology, lysozyme.positions))
+  logger.info("lysozyme disulfide pairs: %s", pairs)
+  full = _protonate(lysozyme.topology, lysozyme.positions, {15: "HIE"}, disulfides=pairs)
+  _write_pdb(full, args.outdir / "lysozyme_1lyz_all_h.pdb")
   return 0
 
 

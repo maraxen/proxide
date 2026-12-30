@@ -32,6 +32,7 @@ they exist only in source builds that opt in.
 - `scripts/validation/md_param_baseline.py` and `tests/data/md_param_baseline_v0.3.2.npz`: the MD
   parameters of three named structures with `protein.ff14SB.xml` and `protein.ff19SB.xml`,
   recorded at the 0.3.2 tag and compared bit for bit by a test.
+- `tests/data/ac1/` and `scripts/validation/make_ac1_structures.py`: well-formed structures with all hydrogens (1CRN with its disulfides, HID, HIE and HIP copies of 1UBQ). A test checks that their bonds and angles equal OpenMM's for `amber14` ff14SB and ff15ipq. Strained lysozyme 1LYZ is a strict xfail until debt 4681 is fixed.
 
 ### Known problems
 
