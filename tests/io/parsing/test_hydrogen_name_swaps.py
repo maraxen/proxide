@@ -83,8 +83,7 @@ def test_crossed_equivalent_names_on_heavy_only_residues_are_not_listed(
             if name in swap:
                 line = _with_name(line, swap[name])
         edited.append(line)
-    if not seen:
-        pytest.skip(f"no {resn} in {structure}")
+    assert seen, f"no {resn} in {structure}: the case tests nothing"
     protein = _parse(_write(edited, tmp_path / f"{structure}_{resn}_{group}.pdb"))
     assert protein.unmatched_template_residues == (), protein.unmatched_template_residues
 

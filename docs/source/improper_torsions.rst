@@ -30,12 +30,6 @@ hydrogens) get the index OpenMM gives them, whatever order the file lists them i
 copies of 1UBQ, 1CRN and triosephosphate isomerase (``protein.ff14SB.xml``), every improper term
 agrees with OpenMM's by atom name, and the energies agree within 1e-3 kJ/mol.
 
-The agreement is not total when equivalent heavy-atom names are crossed on a complete-hydrogen
-residue. OpenMM then follows the template names for the ring impropers of PHE (CD1 bonded to CE1),
-while proxide follows the bonds in the file (CD1 bonded to CE2). Both assignments are valid ring
-automorphisms, and the impropers differ between the two programs. The test for this is marked as
-an expected failure.
-
 A residue whose graph match fails keeps the name-based index. It is listed in
 ``Protein.unmatched_template_residues`` with a reason:
 
@@ -48,7 +42,7 @@ A residue whose graph match fails keeps the name-based index. It is listed in
 - hydrogen bonds: when some hydrogens are absent, a present hydrogen that does not have exactly
   one bond to a heavy atom, or one that is bonded to a heavy atom other than the one its template
   hydrogen of the same name is bonded to. For example, HB2 bonded to CG where the template bonds
-  HB2 to CB is reported. The two heavy atoms are compared by their template index, and a
+  HB2 to CB is reported. The two heavy atoms are compared by name first. A
   difference is not reported when the two atoms are interchangeable in the template: when colour
   refinement over the whole template graph (starting from element and external-bond count) gives
   them the same colour. Interchangeable atoms are, for example, the two LEU methyls, the two ARG
