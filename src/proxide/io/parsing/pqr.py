@@ -16,6 +16,7 @@ from jaxtyping import ArrayLike
 
 from proxide import _proxider
 from proxide.core.atomic_system import AtomicSystem
+from proxide.io.parsing._add_hydrogens import refuse_add_hydrogens, refuses_add_hydrogens
 from proxide.io.parsing.registry import ParsingError, register_parser
 
 logger = logging.getLogger(__name__)
@@ -114,6 +115,7 @@ def _convert_rust_pqr_to_system(
 
 
 @register_parser(["pqr"])
+@refuses_add_hydrogens
 def load_pqr(
   file_path: str | pathlib.Path | IO[str],
   chain_id: str | Sequence[str] | None = None,
@@ -136,15 +138,18 @@ def load_pqr(
       populate_physics: Unused (PQR already has physics params)
       force_field_name: Unused
       return_type: Ignored - PQR always returns AtomicSystem
-      **kwargs: Additional arguments (ignored)
+      **kwargs: Additional arguments. ``add_hydrogens=True`` raises ``ValueError``; other
+          arguments are ignored.
 
   Yields:
       AtomicSystem objects with charges and radii
 
   Raises:
+      ValueError: If ``add_hydrogens=True`` (the Rust placement is switched off).
       ParsingError: If parsing fails
 
   """
+  refuse_add_hydrogens(kwargs.get("add_hydrogens", False))
   # Handle file-like objects
   if hasattr(file_path, "read"):
     msg = "PQR Rust parser requires file path, not file-like object"

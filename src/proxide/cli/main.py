@@ -208,7 +208,13 @@ def info(
 def convert(
   input: str = typer.Argument(..., help="Input file path"),
   output: str = typer.Argument(..., help="Output file path"),
-  add_hydrogens: bool = typer.Option(False, "--add-hydrogens", "-a", help="Add missing hydrogens"),
+  add_hydrogens: bool = typer.Option(
+    False,
+    "--add-hydrogens",
+    "-a",
+    help="Refused: the Rust hydrogen placement is wrong and switched off. "
+    "Use OpenMM's Modeller.addHydrogens, then leave this off.",
+  ),
   infer_bonds: bool = typer.Option(True, "--infer-bonds", "-i", help="Infer bond connectivity"),
   force_field: str | None = typer.Option(
     None, "--force-field", "-f", help="Force field for parameterization"

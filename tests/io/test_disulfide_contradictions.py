@@ -97,10 +97,11 @@ def _contradiction_warnings(record) -> list[str]:
 
 @pytest.mark.parametrize("terminal", TERMINAL_NAMES)
 def test_c_terminal_disulfide_survives_full_to_atom14_round_trip(tmp_path, terminal):
-  # Each residue carries a C-terminal carboxyl named `terminal`. Full names the pair CYX
-  # (add_hydrogens on); the reparse must still recognise CYX, not turn it into UNK.
+  # Each residue carries a C-terminal carboxyl named `terminal`. Full names the pair CYX;
+  # the reparse must still recognise CYX, not turn it into UNK. Hydrogen placement is
+  # switched off, so the input is parsed without it.
   src = _cys_pair_pdb(tmp_path / "in.pdb", terminal=terminal)
-  protein = parse_structure(str(src), OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=True))
+  protein = parse_structure(str(src), OutputSpec(coord_format=CoordFormat.Full, add_hydrogens=False))
   out = write_pdb(protein, tmp_path / "out.pdb")
   reparsed = parse_structure(str(out), OutputSpec(coord_format=CoordFormat.Atom14))
   assert list(np.asarray(reparsed.aatype)) == [CYS_INDEX, CYS_INDEX]

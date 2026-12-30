@@ -78,10 +78,9 @@ class TestProxideIssues(unittest.TestCase):
 
     def test_full_coordinates(self):
         # Check full_coordinates
-        gen = dispatch.parse_input(self.tmp_pdb.name, add_hydrogens=True)
+        # add_hydrogens=True is refused; full_coordinates must still be set without placement.
+        gen = dispatch.parse_input(self.tmp_pdb.name, add_hydrogens=False)
         obj = next(gen)
-        # Even with hydrogens=True, if PDB has none, it might add them or not depending on tool.
-        # But full_coordinates should be present.
         self.assertIsNotNone(obj.full_coordinates, "full_coordinates should be populated")
 
 if __name__ == "__main__":
