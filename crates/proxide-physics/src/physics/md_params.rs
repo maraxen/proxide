@@ -2488,6 +2488,31 @@ mod tests {
     }
 
     #[test]
+    fn a_geometry_matched_hydrogen_without_a_charge_is_listed() {
+        // The template's H1 is bonded to CA and has no charge. The structure's HX1 has another
+        // name, so it is not matched by name and only the geometry pass can place it, next to CA.
+        // Removing the push in that pass leaves the list empty.
+        let mut ff = ff_with_template(&["N", "CA", "H1"]);
+        let last = ff.residue_templates.len() - 1;
+        ff.residue_templates[last].atoms[2].charge = None;
+        ff.residue_templates[last].bonds = vec![("CA".to_string(), "H1".to_string())];
+        ff.build_indices();
+        let s = structure_of(vec![
+            atom("N", "XXX", 1, 0.0),
+            atom("CA", "XXX", 1, 1.5),
+            atom("HX1", "XXX", 1, 2.6),
+        ]);
+        let params = run(&s, &[(1, 2)], &ff);
+        assert!(
+            !params.unparameterized_atoms.contains(&2),
+            "the geometry pass should place HX1: {:?}",
+            params.unparameterized_atoms
+        );
+        assert_eq!(params.missing_charge_atoms, vec![2]);
+        assert_eq!(params.charges[2], 0.0);
+    }
+
+    #[test]
     fn sp_fr4_missing_nonbonded_is_listed() {
         let mut ff = ff_with_template(&["N", "CA"]);
         let last = ff.residue_templates.len() - 1;
