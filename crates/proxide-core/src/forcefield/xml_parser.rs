@@ -409,6 +409,9 @@ fn parse_bonded_geometry_in<R: std::io::BufRead>(
 struct Findings {
     found: Vec<(usize, Problem)>,
     scales: Option<(f32, f32)>,
+    /// Uncharged <Atom> entries of sections without UseAttributeFromResidue: (position, entry).
+    /// Whether they are refused depends on the whole file, so it is decided after the sections.
+    uncharged_without_residue: Vec<(usize, String)>,
 }
 
 impl Findings {
@@ -435,8 +438,9 @@ const HARMLESS_CHILDREN: &[(&str, &str)] = &[
 ];
 
 /// Children that say a parameter comes from the residue template. Harmless only when `name` is
-/// `charge`: proxide takes the charge from the residue templates and reads no other attribute
-/// that way (GBSA radii and scales come from the `Atom` entries of the `GBSAOBCForce`).
+/// `charge`: proxide reads the charge of a `NonbondedForce` from its `Atom` entries and the template
+/// (see `parse_nonbonded`), and reads no other attribute that way. GBSA radii and scales come from
+/// the `Atom` entries of the `GBSAOBCForce`; its own charges are not read.
 const CHARGE_FROM_RESIDUE: &[(&str, &str)] = &[
     ("NonbondedForce", "UseAttributeFromResidue"),
     ("GBSAOBCForce", "UseAttributeFromResidue"),
@@ -579,11 +583,35 @@ fn parse_sections_body(
         buf.clear();
     }
 
-    let Findings { mut found, .. } = findings;
+    let Findings {
+        mut found,
+        uncharged_without_residue,
+        ..
+    } = findings;
+    // OpenMM's registerAtom raises "No value specified for charge" for an entry without a charge
+    // unless the charge comes from the residue. That is refused only when the file gives a charge
+    // somewhere: where no entry gives one, the residue template is the only source, and the
+    // atom with no charge in its template is listed as missing (see resolve_nonbonded_charges).
+    if ff.nonbonded_params.iter().any(|p| p.charge.is_some()) {
+        for (at, entry) in uncharged_without_residue {
+            found.push((
+                at,
+                Problem::Malformed {
+                    element: "NonbondedForce".to_string(),
+                    attribute: "charge".to_string(),
+                    detail: format!(
+                        "<Atom {entry}> has no charge, while other <Atom> entries in this file give one, and <UseAttributeFromResidue name=\"charge\"/> is absent; OpenMM refuses this"
+                    ),
+                },
+            ));
+        }
+    }
     // Stable: problems found at the same position keep their order
     found.sort_by_key(|(at, _)| *at);
     let problems = found.into_iter().map(|(_, p)| p).collect();
 
+    // After every section is read: an <Atom> charge in <NonbondedForce> overrides the template's
+    ff.resolve_nonbonded_charges();
     ff.build_indices();
     Ok((ff, problems))
 }
@@ -1508,24 +1536,65 @@ fn parse_nonbonded<R: std::io::BufRead>(
         ff.coulomb14scale = coulomb;
     }
 
+    // Where an <Atom> gives a charge, and where UseAttributeFromResidue says the charge comes
+    // from the residue. OpenMM refuses a section that has both.
+    let mut atom_charge_at: Option<usize> = None;
+    let mut residue_charge_at: Option<usize> = None;
+    let mut uncharged_entries: Vec<(usize, String)> = Vec::new();
     let mut buf = Vec::new();
     loop {
         let at = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Atom" => {
-                // Try "type" first, fall back to "class"
-                let atom_type = get_attr_opt(e, b"type")
-                    .or_else(|| get_attr_opt(e, b"class"))
-                    .ok_or_else(|| bad(e, "type or class", "missing required attribute"));
-                // Charge is optional (may be defined per-residue)
+                // OpenMM names a type or a class, never both (`_findAtomTypes`), and refuses both.
+                let type_name = get_attr_opt(e, b"type");
+                let class_name = get_attr_opt(e, b"class");
+                let by_class = class_name.is_some() && type_name.is_none();
+                let atom_type = match (type_name, class_name) {
+                    (Some(_), Some(_)) => Err(bad(
+                        e,
+                        "type",
+                        "names both a type and a class; OpenMM refuses this",
+                    )),
+                    // OpenMM registers every type under the empty class, so an empty name means
+                    // every type. proxide does not support that, and refuses it.
+                    (Some(name), None) if name.is_empty() => Err(bad(
+                        e,
+                        "type",
+                        "is empty; OpenMM applies an empty type to every type, and proxide refuses this",
+                    )),
+                    (None, Some(name)) if name.is_empty() => Err(bad(
+                        e,
+                        "class",
+                        "is empty; OpenMM applies an empty class to every type, and proxide refuses this",
+                    )),
+                    (Some(name), None) | (None, Some(name)) => Ok(name),
+                    (None, None) => Err(bad(e, "type or class", "missing required attribute")),
+                };
+                // Absent means this entry gives no charge; the residue template's charge applies
+                // when this is the winning entry for its name (see resolve_nonbonded_charges)
                 let charge = get_attr_f32_opt(e, b"charge");
+                if matches!(charge, Ok(Some(_))) {
+                    atom_charge_at.get_or_insert(at);
+                }
+                if matches!(charge, Ok(None)) {
+                    if let Ok(name) = &atom_type {
+                        let entry = if by_class {
+                            format!("class=\"{name}\"")
+                        } else {
+                            format!("type=\"{name}\"")
+                        };
+                        uncharged_entries.push((at, entry));
+                    }
+                }
                 let sigma = get_attr_f32(e, b"sigma");
                 let epsilon = get_attr_f32(e, b"epsilon");
                 match (atom_type, charge, sigma, epsilon) {
                     (Ok(atom_type), Ok(charge), Ok(sigma), Ok(epsilon)) => {
                         ff.nonbonded_params.push(NonbondedParam {
                             atom_type,
-                            charge: charge.unwrap_or(0.0),
+                            by_class,
+                            charge,
                             sigma,
                             epsilon,
                         });
@@ -1564,6 +1633,13 @@ fn parse_nonbonded<R: std::io::BufRead>(
                     ),
                 }
             }
+            Ok(Event::Start(ref e))
+                if e.name().as_ref() == b"UseAttributeFromResidue"
+                    && get_attr_opt(e, b"name").as_deref() == Some("charge") =>
+            {
+                residue_charge_at.get_or_insert(at);
+                skip_rest(reader)?;
+            }
             Ok(Event::Start(ref e)) => {
                 unknown_child(reader, findings, at, "NonbondedForce", e)?;
             }
@@ -1573,6 +1649,20 @@ fn parse_nonbonded<R: std::io::BufRead>(
             _ => {}
         }
         buf.clear();
+    }
+
+    if residue_charge_at.is_none() {
+        findings.uncharged_without_residue.extend(uncharged_entries);
+    }
+    if let (Some(atom_at), Some(_)) = (atom_charge_at, residue_charge_at) {
+        findings.push(
+            atom_at,
+            Problem::Malformed {
+                element: "NonbondedForce".to_string(),
+                attribute: "charge".to_string(),
+                detail: "given both by an <Atom> entry and by <UseAttributeFromResidue name=\"charge\"/>; OpenMM refuses this".to_string(),
+            },
+        );
     }
 
     Ok(())
@@ -2209,5 +2299,394 @@ mod tests {
                 if attribute == "ordering" && detail.contains("charmm")),
             "{problems:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod nonbonded_charge_tests {
+    //! OpenMM's charge rule for `<NonbondedForce>` (`_AtomTypeParameters.registerAtom`): the last
+    //! entry in document order that names the atom's type or class gives its charge, and the
+    //! residue template's charge is used when no entry gives one.
+
+    use super::*;
+
+    /// Two atom types of class CA and CB, residue RES with X (type A) and Y (type B).
+    fn document(template: (&str, &str), nonbonded: &str, use_residue_charge: bool) -> String {
+        let residue_charge = if use_residue_charge {
+            "<UseAttributeFromResidue name=\"charge\"/>"
+        } else {
+            ""
+        };
+        format!(
+            r#"<?xml version="1.0"?>
+            <ForceField>
+              <AtomTypes>
+                <Type name="A" class="CA" element="C" mass="12.011"/>
+                <Type name="B" class="CB" element="C" mass="12.011"/>
+              </AtomTypes>
+              <Residues>
+                <Residue name="RES">
+                  <Atom name="X" type="A" {}/>
+                  <Atom name="Y" type="B" {}/>
+                  <Bond atomName1="X" atomName2="Y"/>
+                </Residue>
+              </Residues>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                {residue_charge}
+                {nonbonded}
+              </NonbondedForce>
+            </ForceField>"#,
+            template.0, template.1
+        )
+    }
+
+    fn charge_of(ff: &ForceField, atom: &str) -> Option<f32> {
+        let residue = ff.get_residue("RES").expect("RES template");
+        residue
+            .atoms
+            .iter()
+            .find(|a| a.name == atom)
+            .expect("atom")
+            .charge
+    }
+
+    fn parse(xml: &str) -> ForceField {
+        parse_xml_reader(xml.as_bytes(), "test".to_string()).expect("parses")
+    }
+
+    #[test]
+    fn type_entry_gives_the_template_atom_its_charge() {
+        let xml = document(
+            ("", ""),
+            r#"<Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        let ff = parse(&xml);
+        assert_eq!(charge_of(&ff, "X"), Some(0.11));
+        assert_eq!(charge_of(&ff, "Y"), Some(-0.22));
+    }
+
+    #[test]
+    fn class_entry_applies_to_every_type_of_the_class() {
+        let xml = document(
+            ("", ""),
+            r#"<Atom class="CA" charge="0.31" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert_eq!(charge_of(&parse(&xml), "X"), Some(0.31));
+    }
+
+    #[test]
+    fn the_last_entry_in_document_order_wins_between_type_and_class() {
+        let class_then_type = document(
+            ("", ""),
+            r#"<Atom class="CA" charge="0.31" sigma="0.3" epsilon="0.5"/>
+               <Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert_eq!(charge_of(&parse(&class_then_type), "X"), Some(0.11));
+
+        let type_then_class = document(
+            ("", ""),
+            r#"<Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+               <Atom class="CA" charge="0.31" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert_eq!(charge_of(&parse(&type_then_class), "X"), Some(0.31));
+    }
+
+    #[test]
+    fn an_entry_charge_overrides_the_template_charge() {
+        let xml = document(
+            ("charge=\"0.5\"", "charge=\"-0.6\""),
+            r#"<Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert_eq!(charge_of(&parse(&xml), "X"), Some(0.11));
+    }
+
+    #[test]
+    fn the_template_charge_is_used_when_use_attribute_from_residue_says_so() {
+        let xml = document(
+            ("charge=\"0.5\"", "charge=\"-0.6\""),
+            r#"<Atom type="A" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" sigma="0.3" epsilon="0.5"/>"#,
+            true,
+        );
+        let ff = parse(&xml);
+        assert_eq!(charge_of(&ff, "X"), Some(0.5));
+        assert_eq!(charge_of(&ff, "Y"), Some(-0.6));
+    }
+
+    #[test]
+    fn no_charge_in_either_place_stays_absent() {
+        // The template has no charge, and the section takes the charge from it: no entry or
+        // template supplies one, so the atom has no charge (absent, not 0.0).
+        let xml = document(
+            ("", "charge=\"-0.6\""),
+            r#"<Atom type="A" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" sigma="0.3" epsilon="0.5"/>"#,
+            true,
+        );
+        let ff = parse(&xml);
+        assert_eq!(charge_of(&ff, "X"), None);
+        assert_eq!(charge_of(&ff, "Y"), Some(-0.6));
+    }
+
+    /// Both settings of `allow_unread_elements`: a Malformed problem is refused under each.
+    fn parse_both(xml: &str) -> [Result<ForceField, ParseError>; 2] {
+        [false, true].map(|allow| {
+            parse_xml_reader_with(
+                xml.as_bytes(),
+                "test".to_string(),
+                ParseOptions {
+                    allow_unread_elements: allow,
+                },
+            )
+        })
+    }
+
+    #[test]
+    fn an_uncharged_entry_without_use_attribute_is_refused_when_the_file_gives_charges() {
+        // OpenMM raises "No value specified for charge" here. Other entries in this file give
+        // charges, so the template is not the only source, and proxide refuses too.
+        let cases = [
+            // one section: A charged, then A uncharged
+            document(
+                ("charge=\"0.5\"", "charge=\"-0.6\""),
+                r#"<Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                   <Atom type="A" sigma="0.3" epsilon="0.5"/>
+                   <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+                false,
+            ),
+            // class then type: CA charged, type A uncharged
+            document(
+                ("charge=\"0.5\"", "charge=\"-0.6\""),
+                r#"<Atom class="CA" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                   <Atom type="A" sigma="0.3" epsilon="0.5"/>
+                   <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+                false,
+            ),
+            // type then class: A charged, CA uncharged
+            document(
+                ("charge=\"0.5\"", "charge=\"-0.6\""),
+                r#"<Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                   <Atom class="CA" sigma="0.3" epsilon="0.5"/>
+                   <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+                false,
+            ),
+        ];
+        for xml in cases {
+            for result in parse_both(&xml) {
+                let err = result.expect_err("refused under both settings");
+                let text = err.to_string();
+                assert!(text.contains("UseAttributeFromResidue"), "{text}");
+                assert!(text.contains("NonbondedForce"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_uncharged_entry_in_a_second_section_without_use_attribute_is_refused() {
+        // Section 1 gives A a charge; section 2 names A without one and has no
+        // UseAttributeFromResidue. The file gives charges, so the refusal applies.
+        let xml = r#"<?xml version="1.0"?>
+            <ForceField>
+              <AtomTypes>
+                <Type name="A" class="CA" element="C" mass="12.011"/>
+                <Type name="B" class="CB" element="C" mass="12.011"/>
+              </AtomTypes>
+              <Residues>
+                <Residue name="RES">
+                  <Atom name="X" type="A" charge="0.5"/>
+                  <Atom name="Y" type="B" charge="-0.6"/>
+                  <Bond atomName1="X" atomName2="Y"/>
+                </Residue>
+              </Residues>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <Atom type="A" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+            </ForceField>"#;
+        for result in parse_both(xml) {
+            let text = result.expect_err("refused under both settings").to_string();
+            assert!(text.contains("UseAttributeFromResidue"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_with_no_charge_on_any_entry_takes_the_template_charge() {
+        // Every entry is uncharged and no section takes the charge from the residue: the
+        // template is the only source for these atoms. OpenMM refuses this file; proxide
+        // accepts it, as a known difference.
+        let xml = document(
+            ("charge=\"0.5\"", "charge=\"-0.6\""),
+            r#"<Atom type="A" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        for result in parse_both(&xml) {
+            let ff = result.expect("accepted under both settings");
+            assert_eq!(charge_of(&ff, "X"), Some(0.5));
+            assert_eq!(charge_of(&ff, "Y"), Some(-0.6));
+        }
+    }
+
+    #[test]
+    fn an_uncharged_entry_with_use_attribute_is_valid_after_a_charged_section() {
+        // Section 2 takes the charge from the residue, so its uncharged entries are valid
+        // even though section 1 gives charges for the same names.
+        let xml = r#"<?xml version="1.0"?>
+            <ForceField>
+              <AtomTypes>
+                <Type name="A" class="CA" element="C" mass="12.011"/>
+                <Type name="B" class="CB" element="C" mass="12.011"/>
+              </AtomTypes>
+              <Residues>
+                <Residue name="RES">
+                  <Atom name="X" type="A" charge="0.5"/>
+                  <Atom name="Y" type="B" charge="-0.6"/>
+                  <Bond atomName1="X" atomName2="Y"/>
+                </Residue>
+              </Residues>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <UseAttributeFromResidue name="charge"/>
+                <Atom type="A" sigma="0.3" epsilon="0.5"/>
+                <Atom type="B" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+            </ForceField>"#;
+        for result in parse_both(xml) {
+            let ff = result.expect("valid under both settings");
+            assert_eq!(charge_of(&ff, "X"), Some(0.5));
+            assert_eq!(charge_of(&ff, "Y"), Some(-0.6));
+        }
+    }
+
+    #[test]
+    fn an_uncharged_last_entry_gives_way_to_the_template() {
+        // Section 1 gives A and B charges. Section 2 takes the charge from the template, so its
+        // entries name A and B without one. OpenMM keeps the last entry, which has no charge,
+        // and uses the template: 0.5 and -0.6. The earlier 0.11 and -0.22 must not survive.
+        let xml = r#"<?xml version="1.0"?>
+            <ForceField>
+              <AtomTypes>
+                <Type name="A" class="CA" element="C" mass="12.011"/>
+                <Type name="B" class="CB" element="C" mass="12.011"/>
+              </AtomTypes>
+              <Residues>
+                <Residue name="RES">
+                  <Atom name="X" type="A" charge="0.5"/>
+                  <Atom name="Y" type="B" charge="-0.6"/>
+                  <Bond atomName1="X" atomName2="Y"/>
+                </Residue>
+              </Residues>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <UseAttributeFromResidue name="charge"/>
+                <Atom type="A" sigma="0.3" epsilon="0.5"/>
+                <Atom type="B" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+            </ForceField>"#;
+        let ff = parse(xml);
+        assert_eq!(charge_of(&ff, "X"), Some(0.5));
+        assert_eq!(charge_of(&ff, "Y"), Some(-0.6));
+    }
+
+    #[test]
+    fn a_later_entry_for_the_same_name_overrides_an_earlier_one() {
+        // Same type twice in one section, and again across two sections: the last one wins.
+        let one_section = document(
+            ("", ""),
+            r#"<Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+               <Atom type="A" charge="0.31" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert_eq!(charge_of(&parse(&one_section), "X"), Some(0.31));
+
+        let two_sections = r#"<?xml version="1.0"?>
+            <ForceField>
+              <AtomTypes>
+                <Type name="A" class="CA" element="C" mass="12.011"/>
+                <Type name="B" class="CB" element="C" mass="12.011"/>
+              </AtomTypes>
+              <Residues>
+                <Residue name="RES">
+                  <Atom name="X" type="A"/>
+                  <Atom name="Y" type="B"/>
+                  <Bond atomName1="X" atomName2="Y"/>
+                </Residue>
+              </Residues>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <Atom type="A" charge="0.11" sigma="0.3" epsilon="0.5"/>
+                <Atom type="B" charge="-0.22" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+              <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">
+                <Atom type="A" charge="0.31" sigma="0.3" epsilon="0.5"/>
+              </NonbondedForce>
+            </ForceField>"#;
+        let ff = parse(two_sections);
+        assert_eq!(charge_of(&ff, "X"), Some(0.31));
+        assert_eq!(charge_of(&ff, "Y"), Some(-0.22));
+    }
+
+    #[test]
+    fn an_empty_type_or_class_is_refused() {
+        // OpenMM registers every type under the empty class '' (forcefield.py line 462), so an
+        // empty type or class means every type. proxide does not support that and refuses it.
+        for atom in [
+            r#"<Atom type="" charge="0.1" sigma="0.3" epsilon="0.5"/>"#,
+            r#"<Atom class="" charge="0.1" sigma="0.3" epsilon="0.5"/>"#,
+        ] {
+            let xml = document(("", ""), atom, false);
+            assert!(
+                parse_xml_reader(xml.as_bytes(), "test".to_string()).is_err(),
+                "{atom} should be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_real_zero_is_a_value() {
+        let xml = document(
+            ("", ""),
+            r#"<Atom type="A" charge="0.0" sigma="0.3" epsilon="0.5"/>
+               <Atom type="B" charge="0.0" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert_eq!(charge_of(&parse(&xml), "X"), Some(0.0));
+    }
+
+    #[test]
+    fn an_atom_naming_both_a_type_and_a_class_is_refused() {
+        let xml = document(
+            ("", ""),
+            r#"<Atom type="A" class="CA" charge="0.1" sigma="0.3" epsilon="0.5"/>"#,
+            false,
+        );
+        assert!(parse_xml_reader(xml.as_bytes(), "test".to_string()).is_err());
+    }
+
+    #[test]
+    fn a_charge_in_atom_and_use_attribute_from_residue_is_refused() {
+        let xml = document(
+            ("charge=\"0.5\"", "charge=\"-0.6\""),
+            r#"<Atom type="A" charge="0.1" sigma="0.3" epsilon="0.5"/>"#,
+            true,
+        );
+        assert!(parse_xml_reader(xml.as_bytes(), "test".to_string()).is_err());
     }
 }

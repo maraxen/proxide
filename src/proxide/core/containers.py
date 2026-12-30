@@ -88,6 +88,29 @@ def _describe_missing_residue(protein: Any, res_idx: int) -> str:
   return f"{names[res_idx]}{number}{chain} (0-based index {res_idx})"
 
 
+def _raise_missing_charge_atoms(protein: Any, missing: Any) -> None:
+  """Raise, naming the first few atoms that have no partial charge, and the total."""
+  indices = [int(i) for i in np.asarray(missing).ravel()]
+  names = protein.atom_names
+  res_of = protein.atom_res_index
+  res_names = protein.residue_names
+  shown = []
+  for i in indices[:5]:
+    name = str(names[i]).strip() if names is not None and i < len(names) else f"#{i}"
+    res = ""
+    if res_of is not None and res_names is not None and i < len(res_of):
+      r = int(res_of[i])
+      if r < len(res_names):
+        res = f" in {res_names[r]} (residue {r})"
+    shown.append(f"atom {name}{res}")
+  raise ValueError(
+    f"Protein.to_openmm_system: {len(indices)} atoms have no partial charge in the force field "
+    f"(missing_charge_atoms), e.g. {'; '.join(shown)}. The force field gives no charge for "
+    "their type or class in <NonbondedForce>, and the residue template gives none either; "
+    "refusing to export them with a zero charge."
+  )
+
+
 def _raise_missing_template_atoms(protein: Any, missing: tuple[tuple[int, str], ...]) -> None:
   """Raise, naming the first few template atoms that the structure lacks, and the total."""
   shown = [
@@ -425,7 +448,9 @@ class Protein:
       openmm.System.
 
     Raises:
-      ValueError: no force-field parameters, unparameterized atoms, Urey-Bradley
+      ValueError: no force-field parameters, unparameterized atoms, atoms with no partial
+        charge (missing_charge_atoms), an unknown missing-charge status (missing_charge_atoms is
+        None, as when the Protein was not parameterized by proxide), Urey-Bradley
         terms or virtual sites present, a scale argument given, or a partial or
         missing array the export needs.
 
@@ -480,6 +505,18 @@ class Protein:
         f"Protein.to_openmm_system: unparameterized_atoms is not empty ({n_bad} atoms); "
         "refusing to export atoms without parameters"
       )
+    # Missing charges. Unknown (None) is refused, as for the template list below: a Protein
+    # that did not come from the parameterizer, or lost its list in an operation, cannot show
+    # that every charge is present. No charge in the force field (neither the winning
+    # <NonbondedForce> entry nor the template) holds 0.0 in the charge array, a stand-in.
+    if self.missing_charge_atoms is None:
+      raise ValueError(
+        "Protein.to_openmm_system: missing-charge status is unknown (the Protein was not "
+        "parameterized by proxide, or lost its missing_charge_atoms list); re-parse with "
+        "parameterize_md=True to check for missing charges"
+      )
+    if len(self.missing_charge_atoms):
+      _raise_missing_charge_atoms(self, self.missing_charge_atoms)
     # Missing template atoms. Unknown (None) is refused, not read as "none missing": a
     # Protein that did not come from the parameterizer, or from an older file, cannot show
     # that its residues are complete. The export does not fill absent atoms; it refuses.

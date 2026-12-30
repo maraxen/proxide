@@ -163,10 +163,9 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
     if t_name:
       type_to_class[t_name] = t_class if t_class else t_name
 
-  # Pre-process nonbonded params for fast lookup by type/class
-  # Note: Using class if available, else type. In XML, often type or class is used.
-  # We map type -> (sigma, epsilon)
-  # And we map charge: (residue, atom) -> charge (priority) or type -> charge
+  # Pre-process nonbonded params for fast lookup by type/class: sigma and epsilon by the
+  # entry's type name (or class name). The charges are already on the template atoms: the Rust
+  # parser resolves them from <NonbondedForce> (OpenMM's rule) before they reach this function.
 
   nb_by_type = {}
   for nb in ff_data.nonbonded_params:
@@ -185,9 +184,10 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   radii_list = []
   scales_list = []
 
-  # Atoms with no Lennard-Jones entry by type or by class. They are collected
-  # and raised after the loop, never filled with a default.
+  # Atoms with no Lennard-Jones entry by type or by class, and atoms with no charge in either
+  # place. They are collected and raised after the loop, never filled with a default.
   unmatched_lj: list[tuple[str, str, str, str]] = []
+  unmatched_charge: list[tuple[str, str, str]] = []
 
   idx = 0
   # Sort templates for deterministic order
@@ -212,9 +212,10 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       class_name = type_to_class.get(atom_type, atom_type)
       atom_class_map[f"{res_name}_{atom_name}"] = class_name
 
-      # Look up params
-      # Charge: atom.charge (from residue def) usually takes precedence
-      charge = atom.get("charge", 0.0)
+      # Charge: the resolved charge of the atom. None means no place in the file gives one.
+      charge = atom.get("charge")
+      if charge is None:
+        unmatched_charge.append((res_name, atom_name, atom_type))
 
       # VdW: the entry for the atom's type, then for its class. An atom with
       # neither has no value in the file, so it is an error, not a default.
@@ -224,9 +225,6 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       if nb is not None:
         sigma = nb["sigma"]
         epsilon = nb["epsilon"]
-        # If charge not in atom, check nb? usually nb charge is 0 or global
-        if "charge" not in atom and "charge" in nb:
-          charge = nb["charge"]
       else:
         unmatched_lj.append((res_name, atom_name, atom_type, class_name))
         sigma = None
@@ -248,6 +246,17 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       scales_list.append(scale)
 
       idx += 1
+
+  if unmatched_charge:
+    shown = unmatched_charge[:_UNMATCHED_LJ_SHOWN]
+    residues = {res for res, _, _ in unmatched_charge}
+    listed = ", ".join(f"{res}:{name} (type {typ})" for res, name, typ in shown)
+    raise ValueError(
+      f"{source_file}: no partial charge in <NonbondedForce> (by type or by class) or in the "
+      f"residue template for {len(unmatched_charge)} atoms in {len(residues)} residues. "
+      f"First {len(shown)}: {listed}. "
+      f"{len(unmatched_charge) - len(shown)} more atoms not listed."
+    )
 
   if unmatched_lj:
     shown = unmatched_lj[:_UNMATCHED_LJ_SHOWN]

@@ -139,10 +139,20 @@ pub struct ImproperTorsionParam {
 /// Nonbonded (Lennard-Jones) parameters per atom type
 #[derive(Debug, Clone)]
 pub struct NonbondedParam {
-    /// Atom type this applies to
+    /// The type name, or the class name when `by_class` is set (OpenMM's `<Atom type=..>` or
+    /// `<Atom class=..>`)
     pub atom_type: String,
-    /// Charge in elementary charge units
-    pub charge: f32,
+    /// True when the entry names a class: it applies to every type of that class
+    pub by_class: bool,
+    /// Charge in elementary charge units, absent when the entry gives none.
+    ///
+    /// Rule (OpenMM's `registerAtom`/`getAtomParameters`): the last entry for a name decides, and
+    /// its charge is used when it has one, else the residue template's. An entry without a charge
+    /// is valid in a section with `<UseAttributeFromResidue name="charge"/>`, also after a charged
+    /// section. In a section without it, the parser refuses the entry when any entry in the file
+    /// gives a charge (OpenMM refuses it always); when none does, the template is the only source,
+    /// and the parser accepts the file. That last case is a known difference: OpenMM refuses it.
+    pub charge: Option<f32>,
     /// LJ sigma parameter in nm
     pub sigma: f32,
     /// LJ epsilon parameter in kJ/mol
@@ -279,6 +289,64 @@ impl ForceField {
             atom_type_map: HashMap::new(),
             residue_map: HashMap::new(),
             unread_elements: None,
+        }
+    }
+
+    /// Give each residue-template atom the charge OpenMM gives it.
+    ///
+    /// OpenMM's `NonbondedGenerator` (openmm/app/forcefield.py, `_AtomTypeParameters.registerAtom`)
+    /// writes every `<NonbondedForce><Atom>` entry into `paramsForType[t]` for each type `t` it
+    /// names, in document order, so the last matching entry wins whether it names a type or a
+    /// class. `getAtomParameters` then takes that entry's charge, and falls back to the residue
+    /// template's charge only when the entry has none. A template atom keeps its own charge when
+    /// no entry gives one, and is `None` when neither place does.
+    ///
+    /// The parser refuses, before this runs, an uncharged entry in a section without
+    /// `UseAttributeFromResidue` when the file gives a charge elsewhere. An all-uncharged file
+    /// without `UseAttributeFromResidue` is accepted here, taking the template's charges; OpenMM
+    /// refuses that file, a known difference.
+    pub fn resolve_nonbonded_charges(&mut self) {
+        let ForceField {
+            atom_types,
+            nonbonded_params,
+            residue_templates,
+            ..
+        } = self;
+        let classes: HashMap<&str, &str> = atom_types
+            .iter()
+            .map(|t| (t.name.as_str(), t.class.as_str()))
+            .collect();
+        // (document index, charge) of the last entry for each name, charged or not. OpenMM keeps
+        // the last entry and reads its charge if it has one; an entry without one leaves the
+        // template's charge in place (`getAtomParameters`), so it is not skipped here.
+        let mut by_type: HashMap<&str, (usize, Option<f32>)> = HashMap::new();
+        let mut by_class: HashMap<&str, (usize, Option<f32>)> = HashMap::new();
+        for (index, entry) in nonbonded_params.iter().enumerate() {
+            let table = if entry.by_class {
+                &mut by_class
+            } else {
+                &mut by_type
+            };
+            table.insert(entry.atom_type.as_str(), (index, entry.charge));
+        }
+        for template in residue_templates.iter_mut() {
+            for atom in template.atoms.iter_mut() {
+                // A type missing from AtomTypes is its own class, as in md_params
+                let class = classes
+                    .get(atom.atom_type.as_str())
+                    .copied()
+                    .unwrap_or(atom.atom_type.as_str());
+                let winner = match (by_type.get(atom.atom_type.as_str()), by_class.get(class)) {
+                    (Some(t), Some(c)) => Some(if t.0 > c.0 { t } else { c }),
+                    (Some(t), None) => Some(t),
+                    (None, Some(c)) => Some(c),
+                    (None, None) => None,
+                };
+                // The winning entry's charge, or the template's when the winner has none
+                if let Some(&(_, Some(charge))) = winner {
+                    atom.charge = Some(charge);
+                }
+            }
         }
     }
 

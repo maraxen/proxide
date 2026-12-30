@@ -36,6 +36,12 @@ pub enum ParamError {
     )]
     UnparameterizedAtoms(usize),
 
+    #[error(
+        "{0} atom(s) have no partial charge in the force field (strict mode); see the \
+         `missing_charge_atoms` report for indices"
+    )]
+    MissingCharges(usize),
+
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
         term: &'static str,
@@ -151,7 +157,11 @@ pub struct MDParameters {
     // --- Gap reports ---
     // Each list names a place where an array above holds 0.0 only because
     // there was nothing to put there. None of them changes a numeric output.
-    /// Atoms matched to a template atom that carries no partial charge.
+    /// Atoms matched to a template atom for which no place in the force field gives a charge. The
+    /// charge is the last `<NonbondedForce>` entry's (by type or by class) when that entry has
+    /// one, else the template's (OpenMM's rule); an atom with neither has no charge. Its entry in
+    /// `charges` is 0.0 and means nothing; strict mode refuses the structure instead. A real 0.0
+    /// is a charge and is not listed.
     pub missing_charge_atoms: Vec<usize>,
     /// Atoms matched to a template atom with no nonbonded entry for its type
     /// or class.
@@ -205,11 +215,13 @@ pub struct ParamOptions {
     /// zeroed) rather than erroring, so a typo degrades gracefully into a
     /// visible report instead of a hard failure mid-pipeline.
     pub water_model: String,
-    /// If true, return `Err(ParamError::UnparameterizedAtoms)` when the
-    /// resulting `unparameterized_atoms` report is non-empty, instead of
-    /// returning `Ok` with zeroed values for those atoms. Note: `strict` does
-    /// not govern invariant violations such as out-of-range topology indices,
-    /// which always error regardless of this flag.
+    /// If true, return an error instead of `Ok` with zeroed values for the
+    /// gaps the call reports: `Err(ParamError::UnparameterizedAtoms)` when
+    /// `unparameterized_atoms` is non-empty, and `Err(ParamError::MissingCharges)`
+    /// when `missing_charge_atoms` is non-empty (checked after the first). Note:
+    /// `strict` does not govern invariant violations such as out-of-range topology
+    /// indices, which always error regardless of this flag. The missing-LJ list
+    /// (`missing_nonbonded_atoms`) is not refused here; see debt 4599.
     pub strict: bool,
 }
 
@@ -763,6 +775,22 @@ pub fn parameterize_structure(
             return Err(ParamError::UnparameterizedAtoms(
                 unparameterized_atoms.len(),
             ));
+        }
+    }
+
+    // An atom with no charge, neither from the winning <NonbondedForce> entry nor from its
+    // template, holds 0.0 in the charge array and is listed in missing_charge_atoms. Strict mode
+    // refuses that too. The charges were resolved when the force field was parsed (OpenMM's
+    // rule), so this reads the resolved value.
+    if !missing_charge_atoms.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} atom(s) have no partial charge in the force field \
+             (the charge array holds 0.0 for them) -- see MDParameters::missing_charge_atoms",
+            missing_charge_atoms.len(),
+            n_atoms
+        );
+        if options.strict {
+            return Err(ParamError::MissingCharges(missing_charge_atoms.len()));
         }
     }
 
@@ -1457,19 +1485,22 @@ mod tests {
         // Add nonbonded params
         ff.nonbonded_params.push(NonbondedParam {
             atom_type: "N".to_string(),
-            charge: 0.0,
+            by_class: false,
+            charge: None,
             sigma: 0.325,
             epsilon: 0.711,
         });
         ff.nonbonded_params.push(NonbondedParam {
             atom_type: "CX".to_string(),
-            charge: 0.0,
+            by_class: false,
+            charge: None,
             sigma: 0.339,
             epsilon: 0.457,
         });
         ff.nonbonded_params.push(NonbondedParam {
             atom_type: "C".to_string(),
-            charge: 0.0,
+            by_class: false,
+            charge: None,
             sigma: 0.339,
             epsilon: 0.359,
         });
@@ -2526,6 +2557,40 @@ mod tests {
         assert_eq!(params.missing_charge_atoms, vec![1]);
         assert!(params.missing_nonbonded_atoms.is_empty());
         assert_eq!(params.charges[1], 0.0);
+    }
+
+    #[test]
+    fn a_geometry_matched_hydrogen_without_a_charge_is_listed() {
+        // The template's H1 is bonded to CA and has no charge. The structure's HX1 has another
+        // name, so it is not matched by name and only the geometry pass can place it, next to CA.
+        // Removing the push in that pass leaves the list empty.
+        let mut ff = ff_with_template(&["N", "CA", "H1"]);
+        let last = ff.residue_templates.len() - 1;
+        // The pass takes an atom's element from its type, so H1 needs a hydrogen type
+        ff.atom_types.push(proxide_core::forcefield::AtomType {
+            name: "HT".to_string(),
+            class: "HT".to_string(),
+            element: "H".to_string(),
+            mass: 1.008,
+            charge: None,
+        });
+        ff.residue_templates[last].atoms[2].atom_type = "HT".to_string();
+        ff.residue_templates[last].atoms[2].charge = None;
+        ff.residue_templates[last].bonds = vec![("CA".to_string(), "H1".to_string())];
+        ff.build_indices();
+        let s = structure_of(vec![
+            atom("N", "XXX", 1, 0.0),
+            atom("CA", "XXX", 1, 1.5),
+            atom("HX1", "XXX", 1, 2.6),
+        ]);
+        let params = run(&s, &[(1, 2)], &ff);
+        assert!(
+            !params.unparameterized_atoms.contains(&2),
+            "the geometry pass should place HX1: {:?}",
+            params.unparameterized_atoms
+        );
+        assert_eq!(params.missing_charge_atoms, vec![2]);
+        assert_eq!(params.charges[2], 0.0);
     }
 
     #[test]
