@@ -125,6 +125,27 @@ def check_gaff2_def_is_not_bundled() -> None:
     raise AssertionError("ATOMTYPE_GFF2.DEF is present in a distributed build")
 
 
+HYDRIDE_NOTICE = Path("assets") / "licences" / "HYDRIDE-NOTICE.txt"
+HYDRIDE_MARKERS = (
+  "BSD 3-Clause License",
+  "Copyright 2020-2021, The 'Hydride' contributors",
+  "Redistributions in binary form",
+  "POSSIBILITY OF SUCH DAMAGE",
+)
+
+
+def check_hydride_notice_is_shipped() -> None:
+  """Fail if the installed package lacks the BSD notice for the hydride-derived fragments."""
+  notice = Path(proxide.__file__).resolve().parent / HYDRIDE_NOTICE
+  if not notice.is_file():
+    raise AssertionError(f"hydride notice missing from this build: {notice}")
+  text = notice.read_text(encoding="utf-8")
+  missing = [marker for marker in HYDRIDE_MARKERS if marker not in text]
+  if missing:
+    raise AssertionError(f"hydride notice at {notice} lacks {missing}")
+  log.info("hydride notice present: %s", notice)
+
+
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--xtc", type=Path, required=True, help="XTC fixture to read")
@@ -139,6 +160,7 @@ def main() -> None:
     check_malformed_input_raises(workdir)
   check_xtc_read(args.xtc.resolve())
   check_gaff2_def_is_not_bundled()
+  check_hydride_notice_is_shipped()
   log.info("all checks passed")
 
 

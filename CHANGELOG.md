@@ -12,6 +12,7 @@ they exist only in source builds that opt in.
 ## [Unreleased]
 
 ### Added
+- Wheels, the sdist and the `proxide_rs` crate ship the BSD-3-Clause notice for the hydride-derived `fragments.bin` (`src/proxide/assets/licences/HYDRIDE-NOTICE.txt`).
 - `project_to_mpnn_batch` accepts `modified_residue_typing` (`"parent_residue"`, the default, or `"unknown"`). It previously always typed MSE as MET, even for callers who asked `parse_structure` for `"unknown"`.
 - `proxide_fixer` (not yet published): `SystemPrep::run()` returns a `PreparedSystem` with the final structure, per-atom parameters, template bonds, angles, dihedrals, impropers, 1-4 pairs, the lists of everything that is missing, and a per-step report. A value proxide does not know is `None`, never zero. `is_complete()` says whether anything is missing, and `require_complete` turns that into an error.
 - `proxide-physics`: `MDParameters` lists atoms with no charge from the force field or no nonbonded entry, bonds and angles with no parameters, unmatched proper dihedrals, missing template atoms and chain ends that no terminal template covers. `terminal_template_name` is public.
