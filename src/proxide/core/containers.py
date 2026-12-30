@@ -362,8 +362,8 @@ class Protein:
   # gap or open end), the graph index is kept and the reason says so. Two more
   # cases are listed. "bonds taken from the template by atom name": the distances do not fit the
   # template, so check the atom names and positions. "is not bonded to it": a heavy atom is within
-  # bonding distance of another residue, by a clash or a crosslink that no rule bonds. None means unknown; () means
-  # every residue with a template matched fully.
+  # bonding distance of another residue, by a clash or a crosslink that no rule bonds.
+  # None means unknown; () means every residue with a template matched fully.
   unmatched_template_residues: tuple[tuple[int, str, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )

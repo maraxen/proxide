@@ -27,9 +27,12 @@ they exist only in source builds that opt in.
 - `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
 - **With `parameterize_md=True`, bonds follow the residue templates, not distances alone** (debt
   4681). This affects the bonds, angles, dihedrals and 1-4 pairs of strained structures. False bonds
-  from close contacts are gone, and a stretched bond inside a residue is kept.
+  from close contacts are gone, and a stretched bond
+  inside a residue is kept if the template names both atoms.
   - A residue whose distance bonds fit its template keeps them. Any other residue gets the
     template's bonds, by atom name, and is listed in `unmatched_template_residues` with the reason.
+    When equivalent atoms have swapped names (CD1 and CD2 of PHE), the residue still fits: it keeps
+    its real bonds and is not listed. OpenMM bonds such atoms by name.
   - Consecutive residues of a chain are linked when C to N is under 2.01 Å, or O3' to P under
     2.4 Å (gemmi's limits). A chain gap stays open and both residues are listed, as before.
     OpenMM links them at any distance.

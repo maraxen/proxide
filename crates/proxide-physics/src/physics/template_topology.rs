@@ -340,7 +340,8 @@ pub fn template_bonds(
 ///
 /// The residues that [`template_bonds`] gives a reason for are added to
 /// `unmatched_template_residues`. Where [`parameterize_structure`] lists the residue as well, its
-/// reason stands if it is the same fault, and both are kept if they differ.
+/// reason stands if it is the same fault, without the note that the bonds came by atom name. Both
+/// are kept if they differ.
 pub fn parameterize_with_template_bonds(
     processed: &ProcessedStructure,
     ff: &ForceField,
@@ -909,6 +910,39 @@ mod tests {
                 format!("atom C2 is at the place of template atom C1{BY_NAME}")
             )]
         );
+    }
+
+    #[test]
+    fn a_chain_gap_and_a_misplaced_atom_are_both_reported() {
+        // Residue 1 has its C on the far side of N, and residue 2 is 20 Å away.
+        let mut atoms = xxx_residue(1, 0.0);
+        (atoms[2].x, atoms[2].y) = (-1.2, 0.0);
+        atoms.extend(xxx_residue(2, 20.0));
+        let params = parameterize_with_template_bonds(
+            &structure_of(atoms),
+            &ff_with(vec![xxx()]),
+            &ParamOptions::default(),
+        )
+        .unwrap();
+        let [(0, _, first), (1, _, second)] = &params.unmatched_template_residues[..] else {
+            panic!("{:?}", params.unmatched_template_residues);
+        };
+        assert!(
+            first.contains("chain gap") && first.ends_with(BY_NAME),
+            "{first}"
+        );
+        assert_eq!(second, "external bonds ignored: chain gap or open end");
+    }
+
+    #[test]
+    fn no_link_is_made_to_a_residue_without_a_template() {
+        // C to N is 1.95 Å: under the link limit, over the distance limit of 1.91 Å.
+        let mut atoms = linked_pair(1.95, "A");
+        assert!(has_bond(&run(atoms.clone(), vec![xxx()]).0, 2, 3));
+        for a in &mut atoms[3..] {
+            a.res_name = "ZZZ".to_string();
+        }
+        assert!(!has_bond(&run(atoms, vec![xxx()]).0, 2, 3));
     }
 
     /// Water molecules with O at each position, as HETATM records.
