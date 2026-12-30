@@ -489,9 +489,17 @@ class Protein:
         f"Protein.to_openmm_system: unparameterized_atoms is not empty ({n_bad} atoms); "
         "refusing to export atoms without parameters"
       )
-    # No charge in the force field's <NonbondedForce> entries or its template: the charge
-    # array holds 0.0 for these atoms, which is a stand-in, not a charge.
-    if self.missing_charge_atoms is not None and len(self.missing_charge_atoms):
+    # Missing charges. Unknown (None) is refused, as for the template list below: a Protein
+    # that did not come from the parameterizer, or lost its list in an operation, cannot show
+    # that every charge is present. No charge in the force field (neither the winning
+    # <NonbondedForce> entry nor the template) holds 0.0 in the charge array, a stand-in.
+    if self.missing_charge_atoms is None:
+      raise ValueError(
+        "Protein.to_openmm_system: missing-charge status is unknown (the Protein was not "
+        "parameterized by proxide, or lost its missing_charge_atoms list); re-parse with "
+        "parameterize_md=True to check for missing charges"
+      )
+    if len(self.missing_charge_atoms):
       _raise_missing_charge_atoms(self, self.missing_charge_atoms)
     # Missing template atoms. Unknown (None) is refused, not read as "none missing": a
     # Protein that did not come from the parameterizer, or from an older file, cannot show

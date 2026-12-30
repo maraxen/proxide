@@ -179,6 +179,22 @@ def _proxide_charges(path: Path) -> dict[str, float | None]:
       True,
       id="use-attribute-from-residue-template-wins",
     ),
+    pytest.param(
+      _nb_entry("type", "A", 0.11)
+      + _nb_entry("type", "A", 0.31)
+      + _nb_entry("type", "B", -0.22),
+      (None, None),
+      False,
+      id="same-type-twice-last-wins",
+    ),
+    pytest.param(
+      _nb_entry("class", "CA", 0.11)
+      + _nb_entry("class", "CA", 0.31)
+      + _nb_entry("type", "B", -0.22),
+      (None, None),
+      False,
+      id="same-class-twice-last-wins",
+    ),
   ],
 )
 def test_charges_follow_openmm_precedence(nb_lines, template, residue_charge, tmp_path):
@@ -420,6 +436,7 @@ def test_missing_charge_is_listed_strict_raises_and_export_refuses(tmp_path, pro
     protein.to_openmm_system()
 
 
+@requires_optional("openmm", extra="openmm")
 def test_real_zero_in_file_is_not_listed_as_missing(tmp_path, protonated_crambin):
   """amber99sb with the type 1 charge written as 0.0: a value, so not listed."""
   from proxide import CoordFormat, OutputSpec, parse_structure
@@ -501,3 +518,164 @@ def test_geometry_matched_hydrogens_get_openmm_charges(tmp_path, protonated_cram
   np.testing.assert_allclose(
     np.asarray(protein.charges)[assigned], ref_charges[assigned], atol=1e-6
   )
+
+
+# --- Round 2: uncharged winners, refusals, the geometry pass and the export -----------------
+
+
+def _two_section_xml(path: Path, *, template: tuple[str, str], first: str, second: str) -> Path:
+  """RES with X (type A) and Y (type B), and two <NonbondedForce> sections, in that order."""
+  xml = (
+    "<ForceField>\n"
+    "  <AtomTypes>\n"
+    '    <Type name="A" class="CA" element="C" mass="12.011"/>\n'
+    '    <Type name="B" class="CB" element="C" mass="12.011"/>\n'
+    "  </AtomTypes>\n"
+    "  <Residues>\n"
+    '    <Residue name="RES">\n'
+    f'      <Atom name="X" type="A" {template[0]}/>\n'
+    f'      <Atom name="Y" type="B" {template[1]}/>\n'
+    '      <Bond atomName1="X" atomName2="Y"/>\n'
+    "    </Residue>\n"
+    "  </Residues>\n"
+    '  <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">\n'
+    + first
+    + "  </NonbondedForce>\n"
+    '  <NonbondedForce coulomb14scale="0.833333" lj14scale="0.5">\n'
+    + second
+    + "  </NonbondedForce>\n"
+    "</ForceField>\n"
+  )
+  path.write_text(xml)
+  return path
+
+
+@requires_optional("openmm", extra="openmm")
+def test_uncharged_last_entry_falls_back_to_the_template_as_openmm_does(tmp_path):
+  """Section 2 has no charge for A or B, so the template gives 0.5 and -0.6, as in OpenMM.
+
+  The earlier section's 0.11 and -0.22 must not survive the uncharged winner.
+  """
+  from openmm import app
+
+  path = _two_section_xml(
+    tmp_path / "uncharged_winner.xml",
+    template=('charge="0.5"', 'charge="-0.6"'),
+    first=_nb_entry("type", "A", 0.11) + _nb_entry("type", "B", -0.22),
+    second='    <UseAttributeFromResidue name="charge"/>\n'
+    + _sigma_only("type", "A")
+    + _sigma_only("type", "B"),
+  )
+  reference = _openmm_residue_charges(app.ForceField(str(path)), "RES")
+  assert reference == pytest.approx({"X": 0.5, "Y": -0.6})
+  ours = _proxide_charges(path)
+  assert ours["X"] == pytest.approx(0.5, abs=1e-6)
+  assert ours["Y"] == pytest.approx(-0.6, abs=1e-6)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_uncharged_entry_without_use_attribute_takes_the_template_charge(tmp_path):
+  """A known difference from OpenMM, pinned so that a change to it shows up here.
+
+  OpenMM's registerAtom raises "No value specified for charge" for this file. proxide does not
+  refuse it: an atom with no charge in its template is listed as missing (requirement 4), and
+  refusing the file would hide that list. The winning entry has no charge, so the template's
+  charge applies: X (type A, no charge in its entry) takes the template's 0.5, and Y keeps the
+  -0.22 from its entry.
+  """
+  from openmm import app
+
+  path = _write_xml(
+    tmp_path / "uncharged_no_uaf.xml",
+    nb_lines=_sigma_only("type", "A") + _nb_entry("type", "B", -0.22),
+    template=(0.5, -0.6),
+    residue_charge=False,
+  )
+  with pytest.raises(ValueError, match="charge"):
+    app.ForceField(str(path))
+  ours = _proxide_charges(path)
+  assert ours["X"] == pytest.approx(0.5, abs=1e-6)
+  assert ours["Y"] == pytest.approx(-0.22, abs=1e-6)
+
+
+def test_empty_type_or_class_is_refused_not_read_as_every_type(tmp_path):
+  """OpenMM reads type="" or class="" as every type. proxide refuses the file instead."""
+  for kind, key in (("type", ""), ("class", "")):
+    path = _write_xml(
+      tmp_path / f"blank_{kind}.xml",
+      nb_lines=f'    <Atom {kind}="{key}" charge="0.77" sigma="0.3" epsilon="0.5"/>\n'
+      + _nb_entry("type", "B", -0.22),
+      template=(None, None),
+      residue_charge=False,
+    )
+    with pytest.raises(Exception, match="is empty"):
+      _proxide_charges(path)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_geometry_matched_hydrogen_without_a_charge_is_listed(tmp_path, protonated_crambin):
+  """A hydrogen matched only by geometry, whose type has no charge, is listed as missing.
+
+  The type-1 charge is stripped (as in the missing-charge test) and the hydrogens are renamed,
+  so no hydrogen matches by name: the only way the listing can name one is the geometry pass.
+  """
+  from proxide import CoordFormat, OutputSpec, parse_structure
+
+  stripped, n = re.subn(
+    r'(<Atom type="1"[^>]*?) charge="[^"]*"', r"\1", _amber99sb_text()
+  )
+  assert n == 1
+  ff_path = tmp_path / "amber99sb_no_type1_geometry.xml"
+  ff_path.write_text(stripped)
+
+  src = Path(protonated_crambin("amber99sb"))
+  count = 0
+  renamed = []
+  for line in src.read_text().splitlines(keepends=True):
+    if line.startswith("ATOM") and line[76:78].strip() == "H":
+      count += 1
+      renamed.append(line[:12] + f"Q{count:03d}".ljust(4) + line[16:])
+    else:
+      renamed.append(line)
+  out = tmp_path / "renamed_geometry.pdb"
+  out.write_text("".join(renamed))
+
+  protein = parse_structure(
+    str(out),
+    OutputSpec(
+      coord_format=CoordFormat.Full,
+      parameterize_md=True,
+      force_field=str(ff_path),
+      add_hydrogens=False,
+      strict_parameterization=False,
+    ),
+    use_jax=False,
+  )
+  missing = set(int(i) for i in (protein.missing_charge_atoms or ()))
+  assert missing, "a geometry-matched hydrogen without a charge was not listed"
+  unassigned = set(np.asarray(protein.unparameterized_atoms, dtype=int).tolist())
+  assert not (missing & unassigned)
+  assert np.all(np.asarray(protein.charges)[sorted(missing)] == 0.0)
+
+
+@requires_optional("openmm", extra="openmm")
+def test_export_refuses_an_unknown_missing_charge_list(protonated_crambin):
+  """missing_charge_atoms=None is unknown, and the export refuses it as it does the template list."""
+  from proxide import CoordFormat, OutputSpec, parse_structure
+  from proxide.physics.force_fields.loader import resolve_force_field_path
+
+  protein = parse_structure(
+    str(protonated_crambin("amber99sb")),
+    OutputSpec(
+      coord_format=CoordFormat.Full,
+      parameterize_md=True,
+      force_field=str(resolve_force_field_path("openmm_bundled/amber99sb")),
+      add_hydrogens=False,
+      strict_parameterization=True,
+    ),
+    use_jax=False,
+  )
+  assert protein.missing_charge_atoms is not None
+  unknown = protein.replace(missing_charge_atoms=None)
+  with pytest.raises(ValueError, match="unknown"):
+    unknown.to_openmm_system()
