@@ -282,6 +282,76 @@ fn bond_pairs(g: &Graph) -> HashMap<(&str, usize), i64> {
     c
 }
 
+/// The reason two graphs of equal size differ in their counts. Called only when they differ.
+fn count_mismatch(residue: &Graph, template: &Graph) -> TemplateMatchError {
+    if element_counts(residue) != element_counts(template) {
+        return TemplateMatchError::NoMatch("element counts differ from the template".into());
+    }
+    if bond_pairs(residue) != bond_pairs(template) {
+        let half = |g: &Graph| g.bonds.iter().map(Vec::len).sum::<usize>() / 2;
+        return TemplateMatchError::NoMatch(format!(
+            "an atom has a different number of bonds than its template atom \
+             (residue has {} bonds, template has {})",
+            half(residue),
+            half(template)
+        ));
+    }
+    TemplateMatchError::NoMatch(
+        "an atom has a different number of external bonds than its template atom".into(),
+    )
+}
+
+/// Rank each key among the distinct keys (sorted), so equal keys get equal labels.
+fn relabel<K: Ord + Clone>(keys: &[K]) -> Vec<usize> {
+    let mut sorted = keys.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    keys.iter()
+        .map(|k| {
+            sorted
+                .binary_search(k)
+                .expect("every key is in the sorted list")
+        })
+        .collect()
+}
+
+/// Number of distinct colours.
+fn colour_count(colour: &[usize]) -> usize {
+    let mut c = colour.to_vec();
+    c.sort_unstable();
+    c.dedup();
+    c.len()
+}
+
+/// Colour refinement over the whole template graph. The start colour is the element and the
+/// external-bond count. Each round, an atom's colour becomes its colour with the sorted colours of
+/// its neighbours, until the number of colours stops growing. Atoms with equal final colour are
+/// interchangeable in the template, so a hydrogen moved between them is not a different template.
+pub fn symmetry_classes(g: &Graph) -> Vec<usize> {
+    let n = g.elements.len();
+    let start: Vec<(String, usize)> = (0..n)
+        .map(|i| (g.elements[i].clone(), g.external[i]))
+        .collect();
+    let mut colour = relabel(&start);
+    let mut count = colour_count(&colour);
+    loop {
+        let keys: Vec<(usize, Vec<usize>)> = (0..n)
+            .map(|i| {
+                let mut neighbours: Vec<usize> = g.bonds[i].iter().map(|&j| colour[j]).collect();
+                neighbours.sort_unstable();
+                (colour[i], neighbours)
+            })
+            .collect();
+        let next = relabel(&keys);
+        let next_count = colour_count(&next);
+        if next_count == count {
+            return colour;
+        }
+        colour = next;
+        count = next_count;
+    }
+}
+
 /// Match two graphs. Returns, for each residue atom, the template atom index. `ignore_external`
 /// drops the external-bond counts from the comparison, as OpenMM's `ignoreExternalBonds` does.
 fn match_graphs(
@@ -296,20 +366,6 @@ fn match_graphs(
             "{} residue atoms, {} template atoms",
             n,
             template.elements.len()
-        )));
-    }
-    if element_counts(residue) != element_counts(template) {
-        return Err(TemplateMatchError::NoMatch(
-            "element counts differ from the template".into(),
-        ));
-    }
-    if bond_pairs(residue) != bond_pairs(template) {
-        let half = |g: &Graph| g.bonds.iter().map(Vec::len).sum::<usize>() / 2;
-        return Err(TemplateMatchError::NoMatch(format!(
-            "an atom has a different number of bonds than its template atom \
-             (residue has {} bonds, template has {})",
-            half(residue),
-            half(template)
         )));
     }
     let ext_r = |i: usize| {
@@ -348,9 +404,7 @@ fn match_graphs(
             .or_insert(0) -= 1;
     }
     if type_count.values().any(|&c| c != 0) {
-        return Err(TemplateMatchError::NoMatch(
-            "an atom has a different number of external bonds than its template atom".into(),
-        ));
+        return Err(count_mismatch(residue, template));
     }
 
     // Candidate template atoms for each residue atom, in template order.
@@ -543,6 +597,7 @@ fn check_hydrogen_bonds(
     tpl: &Graph,
     indices: &[Option<usize>],
 ) -> Result<(), TemplateMatchError> {
+    let mut classes: Option<Vec<usize>> = None;
     // Free template hydrogen slots on each template heavy atom.
     let mut free = vec![0usize; tpl.elements.len()];
     for (t, element) in tpl.elements.iter().enumerate() {
@@ -586,11 +641,16 @@ fn check_hydrogen_bonds(
             } else {
                 tp != t
             };
+            // Only when the names disagree: the template's own symmetry decides whether the
+            // hydrogen may sit on the matched atom instead of its named parent.
             if mismatch {
-                return Err(TemplateMatchError::HydrogenBonds(format!(
-                    "hydrogen {hname} is bonded to {pname}, but its template bonds it to {}",
-                    label(tpl, tp)
-                )));
+                let classes = classes.get_or_insert_with(|| symmetry_classes(tpl));
+                if classes[tp] != classes[t] {
+                    return Err(TemplateMatchError::HydrogenBonds(format!(
+                        "hydrogen {hname} is bonded to {pname}, but its template bonds it to {}",
+                        label(tpl, tp)
+                    )));
+                }
             }
         }
         if free[t] == 0 {
@@ -617,11 +677,20 @@ pub fn match_residue(
     template: &ResidueTemplate,
     ff: &ForceField,
     is_solvent: &[bool],
+    cache: &mut TemplateGraphCache,
 ) -> Result<ResidueMatch, TemplateMatchError> {
     let residue = residue_graph(processed, topology, res, is_solvent);
-    let tpl = template_graph(template, ff)?;
-    match_with_retries(&residue, &tpl)
+    let tpl = cache
+        .entry(template.name.clone())
+        .or_insert_with(|| template_graph(template, ff));
+    match &*tpl {
+        Ok(g) => match_with_retries(&residue, g),
+        Err(e) => Err(e.clone()),
+    }
 }
+
+/// Template graphs by template name, built once for all the residues of a structure.
+pub type TemplateGraphCache = HashMap<String, Result<Graph, TemplateMatchError>>;
 
 /// True when the residue has fewer external bonds than its template on some atom, matched by
 /// name: a chain gap or an open end.
@@ -969,20 +1038,21 @@ mod tests {
 
     #[test]
     fn hydrogen_bonded_to_a_differently_named_heavy_atom_is_reported() {
-        // Template: CB (0) bonded to CG (1) and HB2 (2); CG bonded to HG (3). The residue has HB2
-        // on CG, where HG would be, and no HG. CG has a free template hydrogen slot, so a count of
-        // slots alone accepts it. The name says that HB2 belongs to CB.
+        // Template: CA (0) bonded to CB (1); CB bonded to CG (2) and HB2 (3); CG bonded to HG (4).
+        // CA makes CB and CG different in the template. The residue has HB2 on CG, where HG
+        // would be, and no HG. CG has a free template hydrogen slot, so a count of slots alone
+        // accepts it. The name says that HB2 belongs to CB, and CB and CG are not interchangeable.
         let tpl = named(
-            &["C", "C", "H", "H"],
-            &["CB", "CG", "HB2", "HG"],
-            &[(0, 1), (0, 2), (1, 3)],
-            &[0, 0, 0, 0],
+            &["C", "C", "C", "H", "H"],
+            &["CA", "CB", "CG", "HB2", "HG"],
+            &[(0, 1), (1, 2), (1, 3), (2, 4)],
+            &[0, 0, 0, 0, 0],
         );
         let res = named(
-            &["C", "C", "H"],
-            &["CB", "CG", "HB2"],
-            &[(0, 1), (1, 2)],
-            &[0, 0, 0],
+            &["C", "C", "C", "H"],
+            &["CA", "CB", "CG", "HB2"],
+            &[(0, 1), (1, 2), (2, 3)],
+            &[0, 0, 0, 0],
         );
         match match_with_retries(&res, &tpl) {
             Err(TemplateMatchError::HydrogenBonds(d)) => {
@@ -1085,5 +1155,41 @@ mod tests {
         let reason = err.reason();
         assert!(reason.contains("3 residue atoms"), "{reason}");
         assert!(reason.contains("chain gap or open end"), "{reason}");
+    }
+
+    #[test]
+    fn symmetry_classes_group_atoms_that_the_template_cannot_tell_apart() {
+        // CA (0) bonded to CB (1), CG1 (2) and CG2 (3): the three branches are equal, CA is not.
+        let tpl = named(
+            &["C", "C", "C", "C"],
+            &["CA", "CB", "CG1", "CG2"],
+            &[(0, 1), (0, 2), (0, 3)],
+            &[0, 0, 0, 0],
+        );
+        let c = symmetry_classes(&tpl);
+        assert_eq!(c[1], c[2]);
+        assert_eq!(c[2], c[3]);
+        assert_ne!(c[0], c[1]);
+    }
+
+    #[test]
+    fn hydrogen_on_the_interchangeable_partner_atom_is_not_reported() {
+        // Template: HG11 on CG1 and HG21 on CG2, where CG1 and CG2 are equal branches of CA. The
+        // residue has the two hydrogens crossed: HG11 on CG2 and HG21 on CG1. The template cannot
+        // tell the branches apart, so no hydrogen is named as misbonded.
+        let tpl = named(
+            &["C", "C", "C", "H", "H"],
+            &["CA", "CG1", "CG2", "HG11", "HG21"],
+            &[(0, 1), (0, 2), (1, 3), (2, 4)],
+            &[0, 0, 0, 0, 0],
+        );
+        let res = named(
+            &["C", "C", "C", "H", "H"],
+            &["CA", "CG1", "CG2", "HG11", "HG21"],
+            &[(0, 1), (0, 2), (2, 3), (1, 4)],
+            &[0, 0, 0, 0, 0],
+        );
+        let indices = [Some(0), Some(1), Some(2), None, None];
+        assert!(check_hydrogen_bonds(&res, &tpl, &indices).is_ok());
     }
 }

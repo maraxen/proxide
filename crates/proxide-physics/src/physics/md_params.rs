@@ -327,6 +327,7 @@ pub fn parameterize_structure(
     }
 
     // Process each residue
+    let mut template_graphs = template_match::TemplateGraphCache::new();
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
         // Determine template name (with terminal caps if enabled)
         let chain_id = &res_info.chain_id;
@@ -401,6 +402,7 @@ pub fn parameterize_structure(
             template,
             ff,
             &is_solvent,
+            &mut template_graphs,
         ) {
             Ok(m) => {
                 if m.external_ignored {
