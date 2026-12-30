@@ -516,16 +516,13 @@ def test_geometry_matched_hydrogens_get_openmm_charges(tmp_path, protonated_cram
     ),
     use_jax=False,
   )
-  # The geometry pass leaves some renamed hydrogens unassigned: a gap of its own, listed in
-  # unparameterized_atoms. Every other atom must carry OpenMM's charge.
-  unassigned = set(np.asarray(protein.unparameterized_atoms, dtype=int).tolist())
-  assert unassigned, "the renamed structure should leave some hydrogens unassigned"
-  assigned = np.array([i for i in range(len(ref_charges)) if i not in unassigned])
-  assert assigned.size > 600
-  assert not tuple(protein.missing_charge_atoms or ()), "a renamed hydrogen lost its charge"
-  np.testing.assert_allclose(
-    np.asarray(protein.charges)[assigned], ref_charges[assigned], atol=1e-6
-  )
+  # Every renamed hydrogen is placed, the N-terminal ones included (debt 4469), so every atom
+  # must carry OpenMM's charge.
+  assert np.asarray(protein.unparameterized_atoms, dtype=int).tolist() == []
+  assert protein.missing_charge_atoms is not None
+  assert len(protein.missing_charge_atoms) == 0, "a renamed hydrogen lost its charge"
+  assert len(ref_charges) > 600
+  np.testing.assert_allclose(np.asarray(protein.charges), ref_charges, atol=1e-6)
 
 
 # --- Round 2: uncharged winners, refusals, the geometry pass and the export -----------------
@@ -642,9 +639,7 @@ def test_geometry_matched_hydrogen_without_a_charge_is_listed(tmp_path, protonat
   """Hydrogens matched only by geometry, with no charge, are listed as missing.
 
   No entry gives a charge, and the hydrogens are renamed, so no hydrogen matches by name: the
-  only way they can be placed is the geometry pass. Each hydrogen that pass places must be
-  listed. Some renamed hydrogens stay unplaced (the N-terminal H1 to H3 among them), with or
-  without charges, so they are not expected in the list.
+  only way they can be placed is the geometry pass. All of them are placed and must be listed.
   """
   from proxide import CoordFormat, OutputSpec, parse_structure
 
@@ -679,9 +674,8 @@ def test_geometry_matched_hydrogen_without_a_charge_is_listed(tmp_path, protonat
   renamed_hydrogens = {i for i, n in enumerate(names) if n.startswith("Q")}
   assert len(renamed_hydrogens) == count > 100
   unassigned = set(np.asarray(protein.unparameterized_atoms, dtype=int).tolist())
-  placed = renamed_hydrogens - unassigned
-  assert len(placed) > 100, "the geometry pass placed too few renamed hydrogens for this test"
-  assert placed <= missing, "a geometry-matched hydrogen was not listed as missing"
+  assert not renamed_hydrogens & unassigned, "a renamed hydrogen was not placed"
+  assert renamed_hydrogens <= missing, "a geometry-matched hydrogen was not listed as missing"
   assert np.all(np.asarray(protein.charges)[sorted(missing)] == 0.0)
 
 
