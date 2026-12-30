@@ -950,11 +950,9 @@ fn process_models(
                 strict: spec.strict_parameterization,
             };
 
-            let topology = geometry::topology::generate_topology(
-                bytemuck::cast_slice(&processed.raw_atoms.coords),
-                &processed.raw_atoms.elements,
-                1.3, // default bond tolerance
-            );
+            // Bonds come from the residue templates, not from distances (FR-6a, debt 4681).
+            let topology =
+                physics::template_topology::build_topology(&processed, &ff, &param_options);
 
             let params = physics::md_params::parameterize_structure(
                 &processed,

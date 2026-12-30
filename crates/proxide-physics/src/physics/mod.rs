@@ -12,6 +12,7 @@ pub mod gbsa;
 pub mod improper;
 pub mod md_params;
 pub mod template_match;
+pub mod template_topology;
 pub mod vdw;
 pub mod water;
 
