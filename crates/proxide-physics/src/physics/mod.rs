@@ -15,6 +15,7 @@ pub mod template_match;
 pub mod template_topology;
 pub mod vdw;
 pub mod water;
+pub mod water_template;
 
 // Re-export public items for external use
 #[allow(unused_imports)]

@@ -192,7 +192,7 @@ impl PyOutputSpec {
         error_mode = PyErrorMode::Warn,
         enable_caching = false,
         unit_system = PyUnitSystem::Amber,
-        water_model = "TIP3P".to_string(),
+        water_model = None,
         strict_parameterization = false,
         modified_residue_typing = "parent_residue".to_string(),
         allow_unread_elements = false
@@ -228,7 +228,7 @@ impl PyOutputSpec {
         error_mode: PyErrorMode,
         enable_caching: bool,
         unit_system: PyUnitSystem,
-        water_model: String,
+        water_model: Option<String>,
         strict_parameterization: bool,
         modified_residue_typing: String,
         allow_unread_elements: bool,
@@ -450,7 +450,7 @@ impl PyOutputSpec {
 
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
     #[getter]
-    fn get_water_model(&self) -> String {
+    fn get_water_model(&self) -> Option<String> {
         self.inner.water_model.clone()
     }
     #[getter]
@@ -466,7 +466,7 @@ impl PyOutputSpec {
     }
 
     #[setter]
-    fn set_water_model(&mut self, val: String) {
+    fn set_water_model(&mut self, val: Option<String>) {
         self.inner.water_model = val;
     }
 

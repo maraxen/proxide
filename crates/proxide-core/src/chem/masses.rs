@@ -149,6 +149,14 @@ pub fn is_hydrogen(element: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("T")
 }
 
+/// Return `true` when `element` marks a massless site: the element is absent (an empty string),
+/// or it is `"EP"`, the label `parm7` gives an extra point (AMBER's ATOMIC_NUMBER 0 or -1).
+/// Any other element, including one proxide does not know, is a real atom, not a massless site.
+pub fn is_massless_element(element: &str) -> bool {
+    let trimmed = element.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("EP")
+}
+
 /// Check whether `(stripped_atom_name, atom_base, res_name, is_hetatm)` identifies
 /// a monoatomic ion whose element could otherwise collide with protein atom names
 /// (e.g. `HETATM ... CA CA` -> `"Ca"` vs protein `ATOM ... CA ALA` -> `"C"`).

@@ -48,6 +48,51 @@ they exist only in source builds that opt in.
   molecules are listed but not refused, because water parameters come from the water model.
   Without strict mode they are all listed in `missing_bond_params` and `missing_angle_params`, as
   before.
+- **Water takes the force field file's own water parameters when the file has a water template.**
+  Before, HETATM water got the built-in TIP3P model (or the `water_model` you set), even when the
+  file defined another water, so a file with SPC/E or TIP4P-Ew gave TIP3P without saying so. Now
+  it takes the file's values. ATOM-record water already took them when its residue name was the
+  name of the template, and a complete one still gets the same values; now it takes them under
+  every water name. A partial ATOM-record water (some of its atoms missing or extra) used to get
+  values for the atoms that matched; it is now unparameterized as a whole. The water
+  template is found by its shape, not its name: one O, two H and otherwise only massless sites. It
+  serves the residue names HOH, WAT, TIP3, SOL, DOD, D2O and HDO. Its charges, Lennard-Jones
+  values, atom types and classes are used. This affects structures with water parameterized against one of the 25 loadable water files under
+  `src/proxide/assets` (for example `amber14/tip3p.xml`, `amber19/spce.xml`, `water/tip4pew_standard.xml`).
+  - To keep the built-in water, parameterize against a file with no water template, such as
+    `protein.ff14SB.xml`. Its HETATM water still gets the built-in model, as before.
+  - `water_model` now defaults to `None` (it was `"TIP3P"`). `None` means the file's template when
+    it has one, and TIP3P otherwise. Setting `water_model` while the file has a water template and
+    the structure has water raises, and the message names both. Remove one of them.
+  - An unknown `water_model` name raises when the structure has water. Before, it only logged a
+    warning.
+  - A water template with a site proxide cannot identify raises when the structure has water: its
+    atom type is not in the file, or it has mass and no element. Before, HETATM water silently got
+    the built-in TIP3P values, in strict mode too. A residue template with a water name (such as
+    HOH) that is not one O, two H and massless sites raises in the same way. No shipped
+    force field that loads has either. A template with another name, such as SPCE, and a missing or
+    extra H cannot be told from another molecule, so it does not count as water.
+  - Two water templates in one file that differ in a site's name, atom type or charge raise when
+    the structure has water. Two that do not differ are not a conflict. No shipped file has two.
+  - A water template with a site that has mass but no element besides its O and two H
+    (`swm4ndp.xml`'s OD) raises when the structure has water. That file already
+    refuses to load by default.
+  - A water whose atoms do not fit its template (for example three atoms against the four sites of
+    TIP4P-Ew) is listed in `unparameterized_atoms`. Strict mode raises. No other model is used for it.
+  - ATOM-record water with a water template is parameterized from it. Without one, it is handled as
+    before.
+  - A massless site never gets a bond. Strict mode still lists water bonds and angles without
+    parameters, and does not refuse them.
+  - A site is massless only when its element is absent or is `EP` (parm7's extra point). Any other
+    element, including `NA` in a water, is a real atom: the water is listed in
+    `unparameterized_atoms` and the atom gets no massless-site values. The built-in TIP4P-Ew
+    model uses the same rule.
+  - Structure files with massless sites cannot be read at present. PDB, mmCIF and PQR refuse an
+    atom named `M` (or `EP`, `EPW`) with no element: "unknown element symbol". So a structure
+    file with a four- or five-site water, such as one from `amber19/opc.xml` or `tip4pew.xml`,
+    gives unparameterized water (its atoms do not fit the template's sites) and it is listed in
+    `unparameterized_atoms`. Complete four-site water is checked against OpenMM in Rust unit tests
+    built in memory. Formats tested: PDB, mmCIF, PQR. parm7 and mdtraj were not tested.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
   not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal
