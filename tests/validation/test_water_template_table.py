@@ -25,6 +25,7 @@ import pytest
 
 from proxide import UnitSystem, _proxider
 from proxide.io.parsing.backend import OutputSpec
+from tests._optional import require_optional
 
 ASSETS_DIR = Path(__file__).parents[2] / "src" / "proxide" / "assets"
 FF14SB = ASSETS_DIR / "protein.ff14SB.xml"
@@ -119,7 +120,7 @@ def _pdb(path: Path, res_name: str, sites: list[tuple[str, str]]) -> None:
 
 def _openmm_nonbonded(path: Path, res_name: str, sites: list[tuple[str, str]]) -> np.ndarray:
     """Charge (e), sigma (nm) and epsilon (kJ/mol) per site, from OpenMM for the same file."""
-    openmm = pytest.importorskip("openmm")
+    openmm = require_optional("openmm", extra="openmm")
     from openmm import app, unit
 
     elements = {"O": app.element.oxygen, "H": app.element.hydrogen}
@@ -330,6 +331,7 @@ def _two_waters_pdb(path: Path, record: str, name: str) -> None:
 
 def _openmm_water_terms(path: Path, pdb: Path):
     """Bonds and angles of OpenMM for the structure, keyed by atom index pairs and triples."""
+    require_optional("openmm", extra="openmm")
     from openmm import HarmonicAngleForce, HarmonicBondForce, app, unit
 
     system = app.ForceField(str(path)).createSystem(
