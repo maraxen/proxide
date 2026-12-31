@@ -102,18 +102,11 @@ def _sites(path: Path, n_sites: int) -> tuple[str, list[tuple[str, str]]]:
     return name, atoms
 
 
-# A massless site has no element, and PDB cannot write one (an empty element column is read from
-# the atom name, and "M" is not an element). Proxide counts such a site as any atom that is
-# neither O nor H, so helium stands in for it in the structure written here.
-MASSLESS_STAND_IN = "He"
-
-
 def _pdb(path: Path, res_name: str, sites: list[tuple[str, str]]) -> None:
-    """A structure of one HETATM water with the given (name, element) sites."""
+    """A structure of one HETATM water with the given (name, element) sites. Only sites with an
+    element are written: PDB cannot carry a massless site (see test_pdb_refuses_a_massless_site)."""
     lines = []
     for i, (name, element) in enumerate(sites, start=1):
-        if element == "":
-            element = MASSLESS_STAND_IN
         lines.append(
             f"HETATM{i:5d} {name:<4s} HOH W   1    "
             f"{0.5 * i:8.3f}{0.25:8.3f}{0.0:8.3f}  1.00 20.00          {element:>2s}"
@@ -225,22 +218,21 @@ def test_file_gives_its_expected_result(tmp_path, rel, res_name, n_sites, expect
     with pytest.raises(ValueError, match="could not be parameterized"):
         _parse(pdb, path, strict_parameterization=True)
 
-    # A complete water, every site included, takes the file's values.
-    for solvent in SOLVENT_NAMES:
-        pdb = tmp_path / f"complete-{solvent}.pdb"
-        _pdb(pdb, solvent, atoms)
-        result = _parse(pdb, path, strict_parameterization=True)
-        assert list(result["unparameterized_atoms"]) == []
-        expected_values = _openmm_nonbonded(path, template_name, atoms)
-        _assert_matches_openmm(result, expected_values, list(range(len(atoms))))
+    # A complete water with a massless site cannot be read from PDB, so its values are checked in
+    # Rust (complete_*_from_the_file_gives_openmm_values_on_every_site). Here a sodium in the
+    # water, with a known element, must not take the massless site's values.
+    sodium = tmp_path / "sodium.pdb"
+    _pdb(sodium, "HOH", three + [("NA", "NA")])
+    result = _parse(sodium, path)
+    assert list(result["unparameterized_atoms"]) == [0, 1, 2, 3]
 
 
 def test_swm4ndp_template_with_a_massful_site_is_refused_when_the_structure_has_water(tmp_path):
     """swm4ndp's site OD has mass. It is refused only once the file is read past its Drude force."""
     path = ASSETS_DIR / "openmm_bundled" / "swm4ndp.xml"
-    _, atoms = _sites(path, 5)
     pdb = tmp_path / "swm4ndp.pdb"
-    _pdb(pdb, "HOH", atoms)
+    # Three sites with an element: PDB cannot carry swm4ndp's massless M or OD site.
+    _pdb(pdb, "HOH", [("O", "O"), ("H1", "H"), ("H2", "H")])
     with pytest.raises(ValueError, match=r"OD.*HOH|HOH.*OD"):
         _proxider.parse_structure(
             str(pdb),
@@ -294,3 +286,22 @@ END
     for key in ("charges", "sigmas", "epsilons"):
         np.testing.assert_array_equal(np.asarray(b[key])[:5], np.asarray(a[key])[:5], err_msg=key)
     np.testing.assert_allclose(np.asarray(b["charges"])[5], -0.834, atol=1e-3)
+
+
+def test_sodium_in_a_water_takes_the_builtin_tip4pew_virtual_site_never(tmp_path):
+    """Through the built-in model: with water_model TIP4PEW, a sodium in the water is not the
+    virtual site, and the whole water is listed."""
+    pdb = tmp_path / "sodium_builtin.pdb"
+    _pdb(pdb, "HOH", [("O", "O"), ("H1", "H"), ("H2", "H"), ("NA", "NA")])
+    result = _parse(pdb, FF14SB, water_model="TIP4PEW")
+    assert list(result["unparameterized_atoms"]) == [0, 1, 2, 3]
+
+
+def test_pdb_refuses_a_massless_site(tmp_path):
+    """Readers: PDB has no massless-site element. A blank element column is read from the atom
+    name, and M, EP and EPW are not elements, so the file is refused, and the water with it."""
+    for name, element in (("M", ""), ("EP", ""), ("M", "M"), ("M", "EP")):
+        pdb = tmp_path / f"massless-{name}-{element or 'blank'}.pdb"
+        _pdb(pdb, "HOH", [("O", "O"), ("H1", "H"), ("H2", "H"), (name, element)])
+        with pytest.raises(ValueError, match="unknown element"):
+            _parse(pdb, ASSETS_DIR / "openmm_bundled" / "amber14" / "tip4pew.xml")
