@@ -66,116 +66,63 @@ pub fn is_own_water_residue(info: &ResidueInfo, own_water: bool) -> bool {
     own_water && is_water_name(&info.res_name)
 }
 
-/// How one site of a template is classified for the water shape.
-enum Kind {
-    Oxygen,
-    Hydrogen,
-    Massless,
-    /// Known element other than O or H, with mass: a massful site.
-    Massful(String),
-    /// Atom type missing from the file, or mass with no element: proxide cannot identify it.
-    Undetermined(String),
-}
-
 fn shape(template: &ResidueTemplate, ff: &ForceField) -> Shape {
-    let mut kinds: Vec<(&str, Kind)> = Vec::with_capacity(template.atoms.len());
-    let mut n_oxygen = 0usize;
-    let mut n_hydrogen = 0usize;
-    let mut missing_type = false;
-    for atom in &template.atoms {
-        let kind = match ff.get_atom_type(&atom.atom_type) {
-            None => {
-                missing_type = true;
-                Kind::Undetermined(atom.atom_type.clone())
-            }
-            Some(at) => {
-                let element = at.element.trim().to_uppercase();
-                if element.is_empty() && at.mass > 0.0 {
-                    Kind::Undetermined(atom.atom_type.clone())
-                } else if element == "O" {
-                    n_oxygen += 1;
-                    Kind::Oxygen
-                } else if is_hydrogen(&element) {
-                    n_hydrogen += 1;
-                    Kind::Hydrogen
-                } else if at.mass > 0.0 {
-                    Kind::Massful(atom.name.clone())
-                } else {
-                    Kind::Massless
-                }
-            }
+    let mut sites = Vec::with_capacity(template.atoms.len());
+    let (mut n_oxygen, mut n_hydrogen) = (0usize, 0usize);
+    // The first site whose type the file lacks, and the first with mass but no element.
+    let mut unknown_type: Option<(String, String)> = None;
+    let mut mass_without_element: Option<(String, String)> = None;
+    for (template_index, atom) in template.atoms.iter().enumerate() {
+        let site = || (atom.name.clone(), atom.atom_type.clone());
+        let Some(at) = ff.get_atom_type(&atom.atom_type) else {
+            unknown_type.get_or_insert_with(site);
+            continue;
         };
-        kinds.push((atom.name.as_str(), kind));
-    }
-    let undetermined = kinds.iter().find_map(|(name, kind)| match kind {
-        Kind::Undetermined(atom_type) => Some(((*name).to_string(), atom_type.clone())),
-        _ => None,
-    });
-    let determined_water = n_oxygen == 1 && n_hydrogen == 2;
-    match undetermined {
-        // Oxygen and both hydrogens are known: the template is a water by composition. Its
-        // other sites are massless, or massful (an element-less massful site included).
-        Some(_) if determined_water && !missing_type => massful_shape(template, &kinds),
-        None => {
-            if determined_water {
-                massful_shape(template, &kinds)
-            } else {
-                Shape::NotWater
-            }
-        }
-        // A site that cannot be identified: the template could be a water if the rest fits one.
-        Some((site, atom_type)) => {
-            let known_massful = kinds
-                .iter()
-                .any(|(_, kind)| matches!(kind, Kind::Massful(_)));
-            // With no known O or H, only the name can say that it is a water.
-            let resembles_water = n_oxygen + n_hydrogen > 0 || is_water_name(&template.name);
-            if resembles_water
-                && template.atoms.len() >= 3
-                && n_oxygen <= 1
-                && n_hydrogen <= 2
-                && !known_massful
-            {
-                Shape::Undetermined { site, atom_type }
-            } else {
-                Shape::NotWater
-            }
-        }
-    }
-}
-
-/// The water or massful shape of a template with one O and two known H.
-fn massful_shape(template: &ResidueTemplate, kinds: &[(&str, Kind)]) -> Shape {
-    let massful = kinds.iter().find_map(|(_, kind)| match kind {
-        Kind::Massful(name) => Some(name.clone()),
-        _ => None,
-    });
-    if let Some(name) = massful {
-        return Shape::MassSite(name);
-    }
-    // An element-less massful site (for example swm4ndp's OD) is a massful site, not a water site.
-    if let Some((name, _)) = kinds.iter().find_map(|(name, kind)| match kind {
-        Kind::Undetermined(atom_type) => Some(((*name).to_string(), atom_type.clone())),
-        _ => None,
-    }) {
-        return Shape::MassSite(name);
-    }
-    let sites = template
-        .atoms
-        .iter()
-        .enumerate()
-        .map(|(template_index, atom)| WaterSite {
+        let element = at.element.trim();
+        let role = if element.eq_ignore_ascii_case("O") {
+            n_oxygen += 1;
+            SiteRole::Oxygen
+        } else if is_hydrogen(element) {
+            n_hydrogen += 1;
+            SiteRole::Hydrogen
+        } else if at.mass <= 0.0 {
+            SiteRole::Massless
+        } else if element.is_empty() {
+            mass_without_element.get_or_insert_with(site);
+            continue;
+        } else {
+            // An atom of another element: some other molecule, whatever its O and H count.
+            return Shape::NotWater;
+        };
+        sites.push(WaterSite {
             template_index,
             atom_type: atom.atom_type.clone(),
             charge: atom.charge,
-            role: match kinds[template_index].1 {
-                Kind::Oxygen => SiteRole::Oxygen,
-                Kind::Hydrogen => SiteRole::Hydrogen,
-                _ => SiteRole::Massless,
-            },
-        })
-        .collect();
-    Shape::Water(sites)
+            role,
+        });
+    }
+    let whole_water = n_oxygen == 1 && n_hydrogen == 2;
+    match (unknown_type, mass_without_element) {
+        (None, None) if whole_water => Shape::Water(sites),
+        // The O and both H are known, so the site with mass is an extra one (swm4ndp's OD).
+        (None, Some((site, _))) if whole_water => Shape::MassSite(site),
+        (None, None) => Shape::NotWater,
+        (unknown, massful) => {
+            // With no known O or H, only the name can say that it is a water.
+            let resembles_water = n_oxygen + n_hydrogen > 0 || is_water_name(&template.name);
+            match unknown.or(massful) {
+                Some((site, atom_type))
+                    if resembles_water
+                        && template.atoms.len() >= 3
+                        && n_oxygen <= 1
+                        && n_hydrogen <= 2 =>
+                {
+                    Shape::Undetermined { site, atom_type }
+                }
+                _ => Shape::NotWater,
+            }
+        }
+    }
 }
 
 /// The sites of `template` when it is a water template, else an empty list.
@@ -360,7 +307,7 @@ pub fn water_molecules(processed: &ProcessedStructure, own_water: bool) -> Vec<V
 
 #[cfg(test)]
 mod tests {
-    use super::{shape, water_sites, Shape, SiteRole};
+    use super::{water_sites, water_template, SiteRole};
     use crate::physics::md_params::{parameterize_structure, ParamError, ParamOptions};
     use crate::physics::template_topology::{parameterize_with_template_bonds, template_bonds};
     use proxide_core::forcefield::{
@@ -1046,27 +993,50 @@ mod tests {
         found
     }
 
-    /// No loadable file under the assets has a template that proxide cannot identify as a water
-    /// site: the undetermined-site refusal changes nothing for a shipped file.
+    /// Water beside every shipped file that loads: the file's water, or none, and never an error.
+    /// A protein force field without water (such as protein.ff03ua.xml, whose united-atom alanine
+    /// has one O and two H) must keep working for a solvated structure.
     #[test]
-    fn no_shipped_water_template_has_an_undetermined_site() {
-        let root = assets_dir();
+    fn no_shipped_force_field_refuses_a_structure_with_water() {
+        // OpenMM's residue and hydrogen definitions: HOH without atoms, and no parameters.
+        let not_force_fields = ["hydrogens.xml", "residues.xml"];
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
         let mut files = Vec::new();
-        xml_files_under(&root, &mut files);
+        xml_files_under(&assets_dir(), &mut files);
+        let (mut with_water, mut without) = (0, 0);
         for file in files {
+            let name = file.file_name().unwrap().to_str().unwrap();
             let Ok(ff) = proxide_core::forcefield::parse_forcefield_xml(file.to_str().unwrap())
             else {
                 continue;
             };
-            for template in &ff.residue_templates {
-                assert!(
-                    !matches!(shape(template, &ff), Shape::Undetermined { .. }),
-                    "{}: template {} has an undetermined site",
-                    file.display(),
-                    template.name
-                );
+            if not_force_fields.contains(&name) {
+                assert!(ff.atom_types.is_empty(), "{name}");
+                continue;
+            }
+            match water_template(&processed, &ff) {
+                Ok(Some(_)) => with_water += 1,
+                Ok(None) => without += 1,
+                Err(e) => panic!("{}: {e}", file.display()),
             }
         }
+        assert_eq!(with_water, 25);
+        assert!(without > 0);
+    }
+
+    #[test]
+    fn a_molecule_with_one_oxygen_two_hydrogens_and_a_carbon_is_not_a_water() {
+        // Formaldehyde has the O and H count of water.
+        let carbon = Site {
+            name: "C",
+            element: "C",
+            mass: 12.011,
+            charge: 0.0,
+        };
+        let ff = water_ff(&[("FOR", &[O, H1, H2, carbon])]);
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_eq!(params.atom_types[0], "TIP3P-O");
     }
 
     /// Fails when a larger water file is in the assets without a row, when a row names a file or

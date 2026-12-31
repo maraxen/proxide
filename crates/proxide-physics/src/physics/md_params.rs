@@ -124,8 +124,8 @@ pub enum ParamError {
     },
 
     #[error(
-        "water template {template} in force field {force_field} has a site with mass ({site}) \
-         besides one O and two H; its water cannot be placed, and the structure has water"
+        "water template {template} in force field {force_field} has a site with mass and no \
+         element ({site}) besides one O and two H; its water cannot be placed, and the structure has water"
     )]
     WaterTemplateMassSite {
         force_field: String,

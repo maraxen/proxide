@@ -69,16 +69,18 @@ they exist only in source builds that opt in.
   - A water template with a site proxide cannot identify raises when the structure has water: its
     atom type is not in the file, or it has mass and no element. Before, HETATM water silently got
     the built-in TIP3P values, in strict mode too. A residue template with a water name (such as
-    HOH) that is not one O, two H and massless sites raises in the same way. No shipped file that
-    loads has either.
+    HOH) that is not one O, two H and massless sites raises in the same way. No shipped
+    force field that loads has either. A template with another name, such as SPCE, and a missing or
+    extra H cannot be told from another molecule, so it does not count as water.
   - Two water templates in one file that differ in a site's name, atom type or charge raise when
     the structure has water. Two that do not differ are not a conflict. No shipped file has two.
-  - A water template with a site that has mass besides its O and two H (`swm4ndp.xml`'s OD)
-    raises when the structure has water. The file already refuses to load by default.
+  - A water template with a site that has mass but no element besides its O and two H
+    (`swm4ndp.xml`'s OD) raises when the structure has water. That file already
+    refuses to load by default.
   - A water whose atoms do not fit its template (for example three atoms against the four sites of
     TIP4P-Ew) is listed in `unparameterized_atoms`. Strict mode raises. No other model is used for it.
-  - ATOM-record water with a water template is parameterized from it. Without one, ATOM-record water
-    stays unparameterized, as before.
+  - ATOM-record water with a water template is parameterized from it. Without one, it is handled as
+    before.
   - A massless site never gets a bond. Strict mode still lists water bonds and angles without
     parameters, and does not refuse them.
   - A site is massless only when its element is absent or is `EP` (parm7's extra point). Any other
