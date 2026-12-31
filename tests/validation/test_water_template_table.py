@@ -3,7 +3,8 @@
 The table lists every shipped file that has a water template, found by composition (one O,
 two H and otherwise only massless sites). Its expected result is one of:
 
-- ``refused``: ``load_forcefield`` raises. These are the files the parser refused at 2dabad4.
+- ``refused: <reason>``: ``load_forcefield`` raises a ValueError whose message contains the reason
+  and names the file. These are the files the parser refused at 2dabad4.
 - ``parameterized``: three sites. A three-atom water takes the file's charge, sigma and epsilon
   on each site, and those equal OpenMM's.
 - ``unparameterized``: more than three sites. A three-atom water is listed in
@@ -15,6 +16,7 @@ Values are compared in OpenMM's units (nm, kJ/mol) with ``UnitSystem.OpenMM``.
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -30,8 +32,8 @@ SOLVENT_NAMES = ("HOH", "WAT")
 
 # (path under ASSETS_DIR, template residue name, number of sites, expected result)
 TABLE: list[tuple[str, str, int, str]] = [
-    ("charmm/waters_ions_default.xml", "TIP3", 3, "refused"),
-    ("charmm/waters_ions_tip3p_pme_b.xml", "TP3B", 3, "refused"),
+    ("charmm/waters_ions_default.xml", "TIP3", 3, "refused: is not implemented"),
+    ("charmm/waters_ions_tip3p_pme_b.xml", "TP3B", 3, "refused: is not implemented"),
     ("openmm_bundled/amber14/opc.xml", "HOH", 4, "unparameterized"),
     ("openmm_bundled/amber14/opc3.xml", "HOH", 3, "parameterized"),
     ("openmm_bundled/amber14/spce.xml", "HOH", 3, "parameterized"),
@@ -46,33 +48,33 @@ TABLE: list[tuple[str, str, int, str]] = [
     ("openmm_bundled/amber19/tip3pfb.xml", "HOH", 3, "parameterized"),
     ("openmm_bundled/amber19/tip4pew.xml", "HOH", 4, "unparameterized"),
     ("openmm_bundled/amber19/tip4pfb.xml", "HOH", 4, "unparameterized"),
-    ("openmm_bundled/amoeba2009.xml", "HOH", 3, "refused"),
-    ("openmm_bundled/amoeba2013.xml", "HOH", 3, "refused"),
-    ("openmm_bundled/amoeba2018.xml", "HOH", 3, "refused"),
-    ("openmm_bundled/charmm36/spce.xml", "SPCE", 3, "refused"),
-    ("openmm_bundled/charmm36/tip3p-pme-b.xml", "TP3B", 3, "refused"),
-    ("openmm_bundled/charmm36/tip3p-pme-f.xml", "TP3F", 3, "refused"),
-    ("openmm_bundled/charmm36/tip4p2005.xml", "TP45", 4, "refused"),
-    ("openmm_bundled/charmm36/tip4pew.xml", "TP4E", 4, "refused"),
-    ("openmm_bundled/charmm36/tip5p.xml", "TIP5", 5, "refused"),
-    ("openmm_bundled/charmm36/tip5pew.xml", "TP5E", 5, "refused"),
-    ("openmm_bundled/charmm36/water.xml", "TIP3", 3, "refused"),
-    ("openmm_bundled/charmm36_2024/spce.xml", "SPCE", 3, "refused"),
-    ("openmm_bundled/charmm36_2024/tip3p-pme-b.xml", "TP3B", 3, "refused"),
-    ("openmm_bundled/charmm36_2024/tip3p-pme-f.xml", "TP3F", 3, "refused"),
-    ("openmm_bundled/charmm36_2024/tip4p2005.xml", "TP45", 4, "refused"),
-    ("openmm_bundled/charmm36_2024/tip4pew.xml", "TP4E", 4, "refused"),
-    ("openmm_bundled/charmm36_2024/tip5p.xml", "TIP5", 5, "refused"),
-    ("openmm_bundled/charmm36_2024/tip5pew.xml", "TP5E", 5, "refused"),
-    ("openmm_bundled/charmm36_2024/water.xml", "TIP3", 3, "refused"),
-    ("openmm_bundled/charmm_polar_2013.xml", "SWM4", 5, "refused"),
-    ("openmm_bundled/charmm_polar_2019.xml", "SWM4", 5, "refused"),
-    ("openmm_bundled/charmm_polar_2023.xml", "SWM4", 5, "refused"),
-    ("openmm_bundled/iamoeba.xml", "HOH", 3, "refused"),
+    ("openmm_bundled/amoeba2009.xml", "HOH", 3, "refused: is not implemented"),
+    ("openmm_bundled/amoeba2013.xml", "HOH", 3, "refused: is not implemented"),
+    ("openmm_bundled/amoeba2018.xml", "HOH", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/spce.xml", "SPCE", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/tip3p-pme-b.xml", "TP3B", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/tip3p-pme-f.xml", "TP3F", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/tip4p2005.xml", "TP45", 4, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/tip4pew.xml", "TP4E", 4, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/tip5p.xml", "TIP5", 5, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/tip5pew.xml", "TP5E", 5, "refused: is not implemented"),
+    ("openmm_bundled/charmm36/water.xml", "TIP3", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/spce.xml", "SPCE", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/tip3p-pme-b.xml", "TP3B", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/tip3p-pme-f.xml", "TP3F", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/tip4p2005.xml", "TP45", 4, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/tip4pew.xml", "TP4E", 4, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/tip5p.xml", "TIP5", 5, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/tip5pew.xml", "TP5E", 5, "refused: is not implemented"),
+    ("openmm_bundled/charmm36_2024/water.xml", "TIP3", 3, "refused: is not implemented"),
+    ("openmm_bundled/charmm_polar_2013.xml", "SWM4", 5, "refused: is not read"),
+    ("openmm_bundled/charmm_polar_2019.xml", "SWM4", 5, "refused: is not implemented"),
+    ("openmm_bundled/charmm_polar_2023.xml", "SWM4", 5, "refused: is not implemented"),
+    ("openmm_bundled/iamoeba.xml", "HOH", 3, "refused: is not implemented"),
     ("openmm_bundled/opc.xml", "HOH", 4, "unparameterized"),
     ("openmm_bundled/opc3.xml", "HOH", 3, "parameterized"),
     ("openmm_bundled/spce.xml", "HOH", 3, "parameterized"),
-    ("openmm_bundled/swm4ndp.xml", "HOH", 5, "refused"),
+    ("openmm_bundled/swm4ndp.xml", "HOH", 5, "refused: is not read"),
     ("openmm_bundled/tip3p.xml", "HOH", 3, "parameterized"),
     ("openmm_bundled/tip3pfb.xml", "HOH", 3, "parameterized"),
     ("openmm_bundled/tip4pew.xml", "HOH", 4, "unparameterized"),
@@ -185,9 +187,12 @@ def test_table_lists_every_shipped_water_template():
 @pytest.mark.parametrize(("rel", "res_name", "n_sites", "expected"), TABLE, ids=[r[0] for r in TABLE])
 def test_file_gives_its_expected_result(tmp_path, rel, res_name, n_sites, expected):
     path = ASSETS_DIR / rel
-    if expected == "refused":
-        with pytest.raises(ValueError):
+    if expected.startswith("refused"):
+        # The refusal names the file and the reason the table gives (`refused: <reason>`).
+        reason = expected.split(": ", 1)[1]
+        with pytest.raises(ValueError, match=re.escape(reason)) as info:
             _proxider.load_forcefield(str(path))
+        assert rel.rsplit("/", 1)[-1] in str(info.value), str(info.value)
         return
 
     template_name, atoms = _sites(path, n_sites)
@@ -247,6 +252,7 @@ def test_water_model_with_a_file_template_is_refused_and_both_names_are_given(tm
     _pdb(pdb, "HOH", atoms)
     with pytest.raises(ValueError, match="water_model") as info:
         _parse(pdb, path, water_model="TIP3P")
+    assert "tip3p" in str(info.value), str(info.value)
     assert "HOH" in str(info.value)
     assert "remove one" in str(info.value)
 
@@ -305,3 +311,79 @@ def test_pdb_refuses_a_massless_site(tmp_path):
         _pdb(pdb, "HOH", [("O", "O"), ("H1", "H"), ("H2", "H"), (name, element)])
         with pytest.raises(ValueError, match="unknown element"):
             _parse(pdb, ASSETS_DIR / "openmm_bundled" / "amber14" / "tip4pew.xml")
+
+
+def _two_waters_pdb(path: Path, record: str) -> None:
+    """Two complete three-site waters (O, H1, H2), 5 Å apart, written as `record` (HETATM or ATOM)."""
+    lines = []
+    serial = 0
+    for resseq, origin in ((1, 0.0), (2, 5.0)):
+        for name, element, dx, dy in (("O", "O", 0.0, 0.0), ("H1", "H", 0.9572, 0.0), ("H2", "H", -0.2397, 0.9266)):
+            serial += 1
+            lines.append(
+                f"{record:<6s}{serial:5d} {name:<4s} HOH W{resseq:4d}    "
+                f"{origin + dx:8.3f}{dy:8.3f}{0.0:8.3f}  1.00  0.00          {element:>2s}"
+            )
+    lines.append("END")
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _openmm_water_terms(path: Path, pdb: Path):
+    """Bonds and angles of OpenMM for the structure, keyed by atom index pairs and triples."""
+    from openmm import HarmonicAngleForce, HarmonicBondForce, app, unit
+
+    system = app.ForceField(str(path)).createSystem(
+        app.PDBFile(str(pdb)).topology,
+        nonbondedMethod=app.NoCutoff,
+        constraints=None,
+        rigidWater=False,
+        removeCMMotion=False,
+    )
+    bonds, angles = {}, {}
+    for force in system.getForces():
+        if isinstance(force, HarmonicBondForce):
+            for n in range(force.getNumBonds()):
+                i, j, length, k = force.getBondParameters(n)
+                key = (min(i, j), max(i, j))
+                bonds[key] = (
+                    length.value_in_unit(unit.nanometer),
+                    k.value_in_unit(unit.kilojoule_per_mole / unit.nanometer**2),
+                )
+        if isinstance(force, HarmonicAngleForce):
+            for n in range(force.getNumAngles()):
+                i, j, k, theta, kk = force.getAngleParameters(n)
+                key = (min(i, k), j, max(i, k))
+                angles[key] = (
+                    theta.value_in_unit(unit.radian),
+                    kk.value_in_unit(unit.kilojoule_per_mole / unit.radian**2),
+                )
+    return bonds, angles
+
+
+@pytest.mark.parametrize("record", ["HETATM", "ATOM"])
+def test_three_site_water_bonds_and_angles_equal_openmm(tmp_path, record):
+    """The water's bonds and angles from the file's template equal OpenMM's, for water written as
+    HETATM and as ATOM records (rigidWater=False, constraints=None, as in test_ac1)."""
+    path = ASSETS_DIR / "openmm_bundled" / "amber14" / "tip3p.xml"
+    pdb = tmp_path / f"two_waters_{record}.pdb"
+    _two_waters_pdb(pdb, record)
+    result = _parse(pdb, path)
+    assert list(result["unparameterized_atoms"]) == []
+    assert len(result["missing_bond_params"]) == 0
+    assert len(result["missing_angle_params"]) == 0
+
+    omm_bonds, omm_angles = _openmm_water_terms(path, pdb)
+    ours_bonds = {}
+    for n, (i, j) in enumerate(np.asarray(result["bonds"])):
+        ours_bonds[(min(int(i), int(j)), max(int(i), int(j)))] = result["bond_params"][n]
+    ours_angles = {}
+    for n, (i, j, k) in enumerate(np.asarray(result["angles"])):
+        ours_angles[(min(int(i), int(k)), int(j), max(int(i), int(k)))] = result["angle_params"][n]
+
+    assert set(ours_bonds) == set(omm_bonds), (sorted(ours_bonds), sorted(omm_bonds))
+    assert set(ours_angles) == set(omm_angles), (sorted(ours_angles), sorted(omm_angles))
+    assert len(omm_bonds) == 4 and len(omm_angles) == 2
+    for key, (length, k) in omm_bonds.items():
+        np.testing.assert_allclose(ours_bonds[key][:2], [length, k], rtol=1e-5, err_msg=str(key))
+    for key, (theta, k) in omm_angles.items():
+        np.testing.assert_allclose(ours_angles[key][:2], [theta, k], rtol=1e-5, err_msg=str(key))
