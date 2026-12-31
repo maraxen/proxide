@@ -357,6 +357,7 @@ pub fn parse_pqr_reader<R: BufRead>(reader: R) -> Result<RawAtomData, Box<dyn st
     // PQR lines carry the ATOM/HETATM record type, read by `parse_pqr_line`
     // (`record_type == "HETATM"`), so `is_hetatm` comes from the file.
     raw_data.hetero_from_records = true;
+    raw_data.file_order = true;
     let mut seen_model = false;
     let mut pending_ter = false;
     let mut seen_atom = false;

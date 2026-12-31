@@ -40,6 +40,8 @@ pub fn parse_pdb_from_reader<R: BufRead>(
     // Every PDB ATOM/HETATM record carries its record type, so `is_hetatm` is
     // the file's own flag (writer spec D1).
     raw_data.hetero_from_records = true;
+    // Atoms are added in file order, so residue file ranks follow the file.
+    raw_data.file_order = true;
     let mut model_ids: Vec<usize> = Vec::with_capacity(records.len());
 
     for rec in records {

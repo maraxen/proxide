@@ -41,6 +41,9 @@ pub struct ResidueInfo {
     pub insertion_code: char,
     pub start_atom: usize, // Index of first atom
     pub num_atoms: usize,  // Number of atoms in this residue
+    /// Position of this residue in the file, from 0, among all residues of the model
+    /// (waters, ligands and ions count). `None` when the atoms have no file order.
+    pub file_rank: Option<usize>,
 }
 
 /// Residue type used for the model-facing arrays (`aatype`, one-hot) when a
@@ -160,6 +163,9 @@ impl ProcessedStructure {
 
         // Build residue ID to atom indices mapping
         let mut residue_atoms: HashMap<ResidueId, Vec<usize>> = HashMap::new();
+        // File rank of every residue, waters, ligands and ions included, numbered at its
+        // first atom. Empty unless the atoms come from a file in file order (see `file_order`).
+        let mut file_rank_of: HashMap<ResidueId, usize> = HashMap::new();
 
         for i in 0..raw_atoms.num_atoms {
             let res_id = ResidueId {
@@ -168,6 +174,10 @@ impl ProcessedStructure {
                 insertion_code: raw_atoms.insertion_codes[i],
             };
 
+            if raw_atoms.file_order && !residue_atoms.contains_key(&res_id) {
+                let rank = file_rank_of.len();
+                file_rank_of.insert(res_id.clone(), rank);
+            }
             residue_atoms.entry(res_id).or_default().push(i);
         }
 
@@ -290,6 +300,7 @@ impl ProcessedStructure {
                     insertion_code: res_id.insertion_code,
                     start_atom,
                     num_atoms: atom_indices.len(),
+                    file_rank: file_rank_of.get(res_id).copied(),
                 });
                 if has_any_ter {
                     let (lo, hi) = atom_indices
@@ -603,9 +614,75 @@ impl ProcessedStructure {
             return Ok(self);
         }
 
+        let ranks = self.file_ranks_by_key();
         let filtered = self.raw_atoms.filter_atoms(|i| keep_mask[i]);
-        Self::from_raw_with_config(filtered, config)
+        let mut out = Self::from_raw_with_config(filtered, config)?;
+        out.carry_file_ranks(&ranks)?;
+        Ok(out)
     }
+
+    /// File rank of every protein residue, keyed by (chain, residue number, insertion code).
+    /// Used to carry ranks across a step that rebuilds the structure from its atoms, since
+    /// the rebuild numbers residues from the new atom order and removed waters would leave gaps.
+    pub fn file_ranks_by_key(&self) -> HashMap<(String, i32, char), Option<usize>> {
+        self.residue_info
+            .iter()
+            .map(|r| {
+                (
+                    (r.chain_id.clone(), r.res_id, r.insertion_code),
+                    r.file_rank,
+                )
+            })
+            .collect()
+    }
+
+    /// Set each protein residue's file rank from `ranks`. A residue with no entry is an
+    /// error: it would otherwise be given a rank it was never assigned.
+    pub fn carry_file_ranks(
+        &mut self,
+        ranks: &HashMap<(String, i32, char), Option<usize>>,
+    ) -> Result<(), String> {
+        for info in self.residue_info.iter_mut() {
+            let key = (info.chain_id.clone(), info.res_id, info.insertion_code);
+            match ranks.get(&key) {
+                Some(rank) => info.file_rank = *rank,
+                None => {
+                    return Err(format!(
+                        "residue {} {}{} has no file rank in the structure it was rebuilt from",
+                        info.chain_id, info.res_id, info.insertion_code
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// File rank of each residue of `structure`, in residue order, for the formatted output.
+///
+/// `None` unless the structure came from a file in file order, and then one rank per
+/// residue. A rank that does not fit in `i32` is an error, not a truncated value.
+pub fn residue_file_ranks(structure: &ProcessedStructure) -> Result<Option<Vec<i32>>, String> {
+    if !structure.raw_atoms.file_order {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(structure.residue_info.len());
+    for info in &structure.residue_info {
+        let Some(rank) = info.file_rank else {
+            return Err(format!(
+                "residue {} {}{} has no file rank although its atoms are in file order",
+                info.chain_id, info.res_id, info.insertion_code
+            ));
+        };
+        let rank = i32::try_from(rank).map_err(|_| {
+            format!(
+                "file rank {rank} of residue {} does not fit in i32",
+                info.res_id
+            )
+        })?;
+        out.push(rank);
+    }
+    Ok(Some(out))
 }
 
 /// Rebuild ProcessedStructure and Bonds by sorting atoms to ensure contiguous residues.
@@ -657,11 +734,13 @@ pub fn rebuild_topology(
         .enumerate()
         .map(|(r, info)| (info.start_atom, r))
         .collect();
+    let old_ranks = structure.file_ranks_by_key();
     let old_molecule_type = structure.molecule_type;
     let old_raw = structure.raw_atoms;
     let mut new_raw = RawAtomData::with_capacity(n);
     // A permutation keeps every atom, so the flag's provenance carries over.
     new_raw.hetero_from_records = old_raw.hetero_from_records;
+    new_raw.file_order = old_raw.file_order;
 
     for (new_idx, &old_idx) in indices.iter().enumerate() {
         let ter = match first_atom_to_res.get(&old_idx) {
@@ -684,8 +763,10 @@ pub fn rebuild_topology(
         }
     }
 
-    // 5. Build new ProcessedStructure
-    let new_structure = ProcessedStructure::from_raw_with_config(new_raw, config)?;
+    // 5. Build new ProcessedStructure, keeping each residue's file rank: the sort above
+    // renumbers residues by their new order, which is not the file order.
+    let mut new_structure = ProcessedStructure::from_raw_with_config(new_raw, config)?;
+    new_structure.carry_file_ranks(&old_ranks)?;
 
     Ok((new_structure, new_bonds))
 }
@@ -1732,5 +1813,143 @@ mod atom_residue_rows_tests {
         let rows = p.atom_residue_rows();
         assert_eq!(rows, vec![Some(0), None]);
         assert_rows_match_keys(&p, &rows);
+    }
+}
+
+#[cfg(test)]
+mod file_rank_tests {
+    //! Residue file rank (FR-13, FR-14). Expected ranks are written by hand from the atom order.
+    use super::*;
+    use crate::spec::OutputSpec;
+    use crate::structure::AtomRecord;
+
+    fn rec(name: &str, res: &str, chain: &str, seq: i32, icode: char, hetatm: bool) -> AtomRecord {
+        AtomRecord {
+            serial: 0,
+            atom_name: name.to_string(),
+            alt_loc: ' ',
+            res_name: res.to_string(),
+            chain_id: chain.to_string(),
+            res_seq: seq,
+            i_code: icode,
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            occupancy: 1.0,
+            temp_factor: 20.0,
+            element: name.chars().next().unwrap().to_string(),
+            charge: None,
+            radius: None,
+            is_hetatm: hetatm,
+        }
+    }
+
+    fn raw_of(recs: Vec<AtomRecord>, file_order: bool) -> RawAtomData {
+        let mut raw = RawAtomData::with_capacity(recs.len());
+        raw.file_order = file_order;
+        for r in recs {
+            raw.add_atom(r);
+        }
+        raw
+    }
+
+    /// (residue number, insertion code, file rank) of each protein residue, in returned order.
+    fn ranks(p: &ProcessedStructure) -> Vec<(i32, char, Option<usize>)> {
+        p.residue_info
+            .iter()
+            .map(|r| (r.res_id, r.insertion_code, r.file_rank))
+            .collect()
+    }
+
+    #[test]
+    fn rank_is_file_position_of_first_atom_and_water_counts() {
+        // File: residue 5, water 100, residue 6, then a second block of residue 5.
+        let recs = vec![
+            rec("N", "ALA", "A", 5, ' ', false),
+            rec("O", "HOH", "A", 100, ' ', true),
+            rec("N", "ALA", "A", 6, ' ', false),
+            rec("CA", "ALA", "A", 5, ' ', false),
+        ];
+        let p = ProcessedStructure::from_raw(raw_of(recs, true)).unwrap();
+        // Returned sorted: 5 then 6. Ranks: 5 -> 0, water -> 1, 6 -> 2.
+        assert_eq!(ranks(&p), vec![(5, ' ', Some(0)), (6, ' ', Some(2))]);
+    }
+
+    #[test]
+    fn insertion_codes_are_separate_residues_with_their_own_rank() {
+        // File: 112B, 112A, 112. Returned sorted: 112 (blank), 112A, 112B.
+        let recs = vec![
+            rec("N", "ALA", "A", 112, 'B', false),
+            rec("N", "ALA", "A", 112, 'A', false),
+            rec("N", "ALA", "A", 112, ' ', false),
+        ];
+        let p = ProcessedStructure::from_raw(raw_of(recs, true)).unwrap();
+        assert_eq!(
+            ranks(&p),
+            vec![
+                (112, ' ', Some(2)),
+                (112, 'A', Some(1)),
+                (112, 'B', Some(0))
+            ]
+        );
+    }
+
+    #[test]
+    fn no_file_order_gives_no_rank() {
+        let recs = vec![
+            rec("N", "ALA", "A", 2, ' ', false),
+            rec("N", "ALA", "A", 1, ' ', false),
+        ];
+        let p = ProcessedStructure::from_raw(raw_of(recs, false)).unwrap();
+        assert_eq!(ranks(&p), vec![(1, ' ', None), (2, ' ', None)]);
+    }
+
+    #[test]
+    fn filter_by_output_spec_keeps_ranks_with_gaps() {
+        // File: residue 1, water 100, residue 2. Removing the water leaves ranks 0 and 2.
+        let recs = vec![
+            rec("N", "ALA", "A", 1, ' ', false),
+            rec("O", "HOH", "A", 100, ' ', true),
+            rec("N", "ALA", "A", 2, ' ', false),
+        ];
+        let p = ProcessedStructure::from_raw(raw_of(recs, true)).unwrap();
+        let spec = OutputSpec {
+            remove_solvent: true,
+            ..Default::default()
+        };
+        let filtered = p
+            .filter_by_output_spec(&spec, ResidueClassificationConfig::default())
+            .unwrap();
+        assert_eq!(filtered.raw_atoms.num_atoms, 2);
+        assert_eq!(ranks(&filtered), vec![(1, ' ', Some(0)), (2, ' ', Some(2))]);
+    }
+
+    #[test]
+    fn rebuild_topology_keeps_each_residue_rank_when_atoms_are_resorted() {
+        // File: residue 2 (N), residue 1 (N), residue 2 (CA). Residue 2 is in two blocks, so
+        // rebuild_topology moves its atoms. Ranks: 2 -> 0, 1 -> 1, and they must stay so.
+        let recs = vec![
+            rec("N", "ALA", "A", 2, ' ', false),
+            rec("N", "ALA", "A", 1, ' ', false),
+            rec("CA", "ALA", "A", 2, ' ', false),
+        ];
+        let p = ProcessedStructure::from_raw(raw_of(recs, true)).unwrap();
+        assert_eq!(ranks(&p), vec![(1, ' ', Some(1)), (2, ' ', Some(0))]);
+        let (rebuilt, _) =
+            rebuild_topology(p, Vec::new(), ResidueClassificationConfig::default()).unwrap();
+        assert_eq!(ranks(&rebuilt), vec![(1, ' ', Some(1)), (2, ' ', Some(0))]);
+    }
+
+    #[test]
+    fn rebuild_topology_without_file_order_stays_none() {
+        let recs = vec![
+            rec("N", "ALA", "A", 2, ' ', false),
+            rec("N", "ALA", "A", 1, ' ', false),
+            rec("CA", "ALA", "A", 2, ' ', false),
+        ];
+        let p = ProcessedStructure::from_raw(raw_of(recs, false)).unwrap();
+        let (rebuilt, _) =
+            rebuild_topology(p, Vec::new(), ResidueClassificationConfig::default()).unwrap();
+        assert_eq!(ranks(&rebuilt), vec![(1, ' ', None), (2, ' ', None)]);
     }
 }

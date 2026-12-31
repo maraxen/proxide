@@ -73,6 +73,12 @@ pub struct RawAtomData {
     /// for every other producer, including parm7, whose flag is a heuristic.
     pub hetero_from_records: bool,
 
+    /// True when these atoms were read from a file and are in the file's order
+    /// (PDB, PQR and mmCIF set it). Residue file ranks (`ResidueInfo::file_rank`)
+    /// are assigned only when it is set; every other producer leaves it false, so
+    /// its residues have no file rank (None) rather than an order it does not have.
+    pub file_order: bool,
+
     /// Per-atom flag (`ter_before.len() == num_atoms`) that is `true` when an
     /// explicit `TER` record preceded this atom in the source file (including
     /// across a `MODEL`/`ENDMDL` boundary when `TER` preceded `ENDMDL`, debt
@@ -104,6 +110,7 @@ impl RawAtomData {
             num_atoms: 0,
             is_hetatm: Vec::new(),
             hetero_from_records: false,
+            file_order: false,
             ter_before: Vec::new(),
         }
     }
@@ -129,6 +136,7 @@ impl RawAtomData {
             num_atoms: 0,
             is_hetatm: Vec::with_capacity(capacity),
             hetero_from_records: false,
+            file_order: false,
             ter_before: Vec::with_capacity(capacity),
         }
     }
@@ -226,7 +234,7 @@ impl RawAtomData {
     }
 
     /// Return a filtered copy keeping only atoms where `predicate(atom_idx)` is `true`,
-    /// preserving `hetero_from_records` and propagating `ter_before` across dropped atoms.
+    /// preserving `hetero_from_records`, `file_order` and propagating `ter_before` across dropped atoms.
     pub fn filter_atoms<F>(&self, predicate: F) -> RawAtomData
     where
         F: FnMut(usize) -> bool,
@@ -235,6 +243,7 @@ impl RawAtomData {
         let kept_count = keep_mask.iter().filter(|&&k| k).count();
         let mut filtered = RawAtomData::with_capacity(kept_count);
         filtered.hetero_from_records = self.hetero_from_records;
+        filtered.file_order = self.file_order;
 
         let mut pending_ter = false;
         for (i, &keep) in keep_mask.iter().enumerate() {

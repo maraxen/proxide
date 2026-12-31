@@ -51,6 +51,7 @@ mod tests {
                 res_id: 1,
                 res_name: "ALA".to_string(),
                 num_atoms: 2,
+                file_rank: None,
                 first_atom_index: 0,
             }],
             ter_positions: Vec::new(),
