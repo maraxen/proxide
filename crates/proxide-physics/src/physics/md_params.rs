@@ -84,6 +84,19 @@ pub enum ParamError {
     },
 
     #[error(
+        "force field {force_field} has a water template ({template}) whose site {site} has atom \
+         type {atom_type}, which proxide cannot identify (the type is not in the file, or it has \
+         mass and no element); the structure has water, so its water cannot be parameterized \
+         from the file"
+    )]
+    WaterTemplateUndetermined {
+        force_field: String,
+        template: String,
+        site: String,
+        atom_type: String,
+    },
+
+    #[error(
         "unknown water_model {0:?}; the supported names are TIP3P, SPCE and TIP4PEW, and the \
          structure has water"
     )]
@@ -780,6 +793,16 @@ pub fn parameterize_structure(
         let oxygen_sites = by_role(super::water_template::SiteRole::Oxygen);
         let hydrogen_sites = by_role(super::water_template::SiteRole::Hydrogen);
         let massless_sites = by_role(super::water_template::SiteRole::Massless);
+        // The residue of each atom, built once: a misfit ATOM water looks its residue up by atom.
+        let mut residue_of_atom: Vec<Option<usize>> =
+            vec![None; processed.raw_atoms.atom_names.len()];
+        for (res_idx, info) in processed.residue_info.iter().enumerate() {
+            for slot in
+                residue_of_atom[info.start_atom..info.start_atom + info.num_atoms].iter_mut()
+            {
+                *slot = Some(res_idx);
+            }
+        }
         for molecule in super::water_template::water_molecules(processed, true) {
             let (mut oxygens, mut hydrogens, mut massless) = (Vec::new(), Vec::new(), Vec::new());
             // An atom with an element that is neither O, H nor a massless marker is not a site.
@@ -802,11 +825,7 @@ pub fn parameterize_structure(
                 && other.is_empty();
             if !fits {
                 // An ATOM-record water is also a residue: its reason is listed there, as before.
-                if let Some(res_idx) = processed.residue_info.iter().position(|info| {
-                    molecule.first().is_some_and(|&a| {
-                        (info.start_atom..info.start_atom + info.num_atoms).contains(&a)
-                    })
-                }) {
+                if let Some(res_idx) = molecule.first().and_then(|&a| residue_of_atom[a]) {
                     let info = &processed.residue_info[res_idx];
                     let reason = super::water_template::misfit_reason(
                         template,
@@ -826,6 +845,8 @@ pub fn parameterize_structure(
                 .chain(hydrogens.iter().zip(&hydrogen_sites))
                 .chain(massless.iter().zip(&massless_sites));
             for (&atom_idx, site) in pairs {
+                // As in the residue-template loop: the file's charge and type are kept even when
+                // the Lennard-Jones values are missing; only those are left at zero and listed.
                 let Some(charge) = site.charge else {
                     missing_charge_atoms.push(atom_idx);
                     continue;
@@ -833,17 +854,17 @@ pub fn parameterize_structure(
                 let atom_class = ff
                     .get_atom_type(&site.atom_type)
                     .map_or_else(|| site.atom_type.clone(), |at| at.class.clone());
-                // Values in the file are already in nm and kJ/mol; no unit conversion applies.
-                let Some(nb) = ff.resolve_nonbonded_lj(&site.atom_type, &atom_class) else {
-                    missing_nonbonded_atoms.push(atom_idx);
-                    continue;
-                };
                 charges[atom_idx] = charge;
-                sigmas[atom_idx] = nb.sigma;
-                epsilons[atom_idx] = nb.epsilon;
                 atom_types[atom_idx] = site.atom_type.clone();
                 atom_classes[atom_idx] = atom_class.clone();
                 atom_template_index[atom_idx] = Some(site.template_index);
+                // Values in the file are already in nm and kJ/mol; no unit conversion applies.
+                if let Some(nb) = ff.resolve_nonbonded_lj(&site.atom_type, &atom_class) {
+                    sigmas[atom_idx] = nb.sigma;
+                    epsilons[atom_idx] = nb.epsilon;
+                } else {
+                    missing_nonbonded_atoms.push(atom_idx);
+                }
                 if has_gbsa {
                     if let Some(gbsa) = gbsa_map
                         .get(&site.atom_type)

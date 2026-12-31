@@ -35,13 +35,15 @@ pub struct WaterSite {
 
 /// The shape of a residue template with respect to water.
 enum Shape {
-    /// Not a water: other than one O and two H, or with an atom type the force field lacks
-    /// (such a template cannot be a water, and no error is raised for it).
+    /// Not a water, and not one proxide can tell apart from one: no error is raised for it.
     NotWater,
     /// One O, two H and only massless sites.
     Water(Vec<WaterSite>),
     /// One O, two H and a site that has mass; carries the name of that site.
     MassSite(String),
+    /// A water with a site proxide cannot identify: its atom type is not in the file, or it has
+    /// mass and no element. Carries the site name and its atom type.
+    Undetermined { site: String, atom_type: String },
 }
 
 /// Is `name` a residue name that counts as water (every name of `SOLVENT_RESIDUE_NAMES`)?
@@ -64,42 +66,108 @@ pub fn is_own_water_residue(info: &ResidueInfo, own_water: bool) -> bool {
     own_water && is_water_name(&info.res_name)
 }
 
+/// How one site of a template is classified for the water shape.
+enum Kind {
+    Oxygen,
+    Hydrogen,
+    Massless,
+    /// Known element other than O or H, with mass: a massful site.
+    Massful(String),
+    /// Atom type missing from the file, or mass with no element: proxide cannot identify it.
+    Undetermined(String),
+}
+
 fn shape(template: &ResidueTemplate, ff: &ForceField) -> Shape {
-    let mut sites = Vec::with_capacity(template.atoms.len());
-    let (mut n_oxygen, mut n_hydrogen) = (0usize, 0usize);
-    let mut massful_extra: Option<String> = None;
-    for (template_index, atom) in template.atoms.iter().enumerate() {
-        let Some(at) = ff.get_atom_type(&atom.atom_type) else {
-            return Shape::NotWater;
-        };
-        let element = at.element.trim().to_uppercase();
-        // Only the oxygen and the hydrogens count as O and H; any other site is massless or
-        // massful, by its atom type's mass.
-        let role = if element == "O" {
-            n_oxygen += 1;
-            SiteRole::Oxygen
-        } else if is_hydrogen(&element) {
-            n_hydrogen += 1;
-            SiteRole::Hydrogen
-        } else {
-            if at.mass > 0.0 && massful_extra.is_none() {
-                massful_extra = Some(atom.name.clone());
+    let mut kinds: Vec<(&str, Kind)> = Vec::with_capacity(template.atoms.len());
+    let mut n_oxygen = 0usize;
+    let mut n_hydrogen = 0usize;
+    let mut missing_type = false;
+    for atom in &template.atoms {
+        let kind = match ff.get_atom_type(&atom.atom_type) {
+            None => {
+                missing_type = true;
+                Kind::Undetermined(atom.atom_type.clone())
             }
-            SiteRole::Massless
+            Some(at) => {
+                let element = at.element.trim().to_uppercase();
+                if element.is_empty() && at.mass > 0.0 {
+                    Kind::Undetermined(atom.atom_type.clone())
+                } else if element == "O" {
+                    n_oxygen += 1;
+                    Kind::Oxygen
+                } else if is_hydrogen(&element) {
+                    n_hydrogen += 1;
+                    Kind::Hydrogen
+                } else if at.mass > 0.0 {
+                    Kind::Massful(atom.name.clone())
+                } else {
+                    Kind::Massless
+                }
+            }
         };
-        sites.push(WaterSite {
+        kinds.push((atom.name.as_str(), kind));
+    }
+    let undetermined = kinds.iter().find_map(|(name, kind)| match kind {
+        Kind::Undetermined(atom_type) => Some(((*name).to_string(), atom_type.clone())),
+        _ => None,
+    });
+    let determined_water = n_oxygen == 1 && n_hydrogen == 2;
+    match undetermined {
+        // Oxygen and both hydrogens are known: the template is a water by composition. Its
+        // other sites are massless, or massful (an element-less massful site included).
+        Some(_) if determined_water && !missing_type => massful_shape(template, &kinds),
+        None => {
+            if determined_water {
+                massful_shape(template, &kinds)
+            } else {
+                Shape::NotWater
+            }
+        }
+        // A site that cannot be identified: the template could be a water if the rest fits one.
+        Some((site, atom_type)) => {
+            let known_massful = kinds
+                .iter()
+                .any(|(_, kind)| matches!(kind, Kind::Massful(_)));
+            if template.atoms.len() >= 3 && n_oxygen <= 1 && n_hydrogen <= 2 && !known_massful {
+                Shape::Undetermined { site, atom_type }
+            } else {
+                Shape::NotWater
+            }
+        }
+    }
+}
+
+/// The water or massful shape of a template with one O and two known H.
+fn massful_shape(template: &ResidueTemplate, kinds: &[(&str, Kind)]) -> Shape {
+    let massful = kinds.iter().find_map(|(_, kind)| match kind {
+        Kind::Massful(name) => Some(name.clone()),
+        _ => None,
+    });
+    if let Some(name) = massful {
+        return Shape::MassSite(name);
+    }
+    // An element-less massful site (for example swm4ndp's OD) is a massful site, not a water site.
+    if let Some((name, _)) = kinds.iter().find_map(|(name, kind)| match kind {
+        Kind::Undetermined(atom_type) => Some(((*name).to_string(), atom_type.clone())),
+        _ => None,
+    }) {
+        return Shape::MassSite(name);
+    }
+    let sites = template
+        .atoms
+        .iter()
+        .enumerate()
+        .map(|(template_index, atom)| WaterSite {
             template_index,
             atom_type: atom.atom_type.clone(),
             charge: atom.charge,
-            role,
-        });
-    }
-    if n_oxygen != 1 || n_hydrogen != 2 {
-        return Shape::NotWater;
-    }
-    if let Some(name) = massful_extra {
-        return Shape::MassSite(name);
-    }
+            role: match kinds[template_index].1 {
+                Kind::Oxygen => SiteRole::Oxygen,
+                Kind::Hydrogen => SiteRole::Hydrogen,
+                _ => SiteRole::Massless,
+            },
+        })
+        .collect();
     Shape::Water(sites)
 }
 
@@ -107,7 +175,7 @@ fn shape(template: &ResidueTemplate, ff: &ForceField) -> Shape {
 pub fn water_sites(template: &ResidueTemplate, ff: &ForceField) -> Vec<WaterSite> {
     match shape(template, ff) {
         Shape::Water(sites) => sites,
-        Shape::NotWater | Shape::MassSite(_) => Vec::new(),
+        Shape::NotWater | Shape::MassSite(_) | Shape::Undetermined { .. } => Vec::new(),
     }
 }
 
@@ -139,6 +207,14 @@ pub fn water_template<'a>(
     for template in &ff.residue_templates {
         match shape(template, ff) {
             Shape::NotWater => {}
+            Shape::Undetermined { site, atom_type } => {
+                return Err(ParamError::WaterTemplateUndetermined {
+                    force_field: ff.name.clone(),
+                    template: template.name.clone(),
+                    site,
+                    atom_type,
+                })
+            }
             Shape::MassSite(site) => {
                 return Err(ParamError::WaterTemplateMassSite {
                     force_field: ff.name.clone(),
@@ -246,6 +322,7 @@ pub fn water_molecules(processed: &ProcessedStructure, own_water: bool) -> Vec<V
 
 #[cfg(test)]
 mod tests {
+    use super::{shape, water_sites, Shape, SiteRole};
     use crate::physics::md_params::{parameterize_structure, ParamError, ParamOptions};
     use crate::physics::template_topology::{parameterize_with_template_bonds, template_bonds};
     use proxide_core::forcefield::{
@@ -752,16 +829,281 @@ mod tests {
         );
     }
 
-    /// OpenMM 8.4 reference values. Command, run from the worktree root with `.venv/bin/python`:
-    /// `openmm.app.ForceField(path)`, one residue named after the template with O-H bonds,
-    /// `createSystem`, then `NonbondedForce.getParticleParameters(i)`. Charge in e, sigma in nm,
-    /// epsilon in kJ/mol. The massless sites are the ones with no element in that file.
+    /// OpenMM 8.4 reference for the complete water of each larger loadable water file (four or
+    /// five sites). Generated by `scripts/validation/water_openmm_table.py`; do not edit by hand.
+    /// Each row: file (under `src/proxide/assets`), template, then per site its name, charge in e,
+    /// sigma in nm and epsilon in kJ/mol.
+    #[allow(clippy::excessive_precision, clippy::type_complexity)]
+    const LARGER_WATER_OPENMM: &[(&str, &str, &[(&str, f32, f32, f32)])] = &[
+        (
+            "openmm_bundled/amber14/opc.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3166552081964338, 0.8903586015920001),
+                ("H1", 0.679142, 0.08908987181403394, 0.0),
+                ("H2", 0.679142, 0.08908987181403394, 0.0),
+                ("M", -1.358284, 0.08908987181403394, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/amber14/tip4pew.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.316435, 0.680946),
+                ("H1", 0.52422, 1.0, 0.0),
+                ("H2", 0.52422, 1.0, 0.0),
+                ("M", -1.04844, 1.0, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/amber14/tip4pfb.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3165552430462, 0.7492790213533),
+                ("H1", 0.5258681106763, 1.0, 0.0),
+                ("H2", 0.5258681106763, 1.0, 0.0),
+                ("M", -1.0517362213526, 1.0, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/amber19/opc.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3166552081964338, 0.8903586015920001),
+                ("H1", 0.679142, 0.08908987181403394, 0.0),
+                ("H2", 0.679142, 0.08908987181403394, 0.0),
+                ("M", -1.358284, 0.08908987181403394, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/amber19/tip4pew.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.316435, 0.680946),
+                ("H1", 0.52422, 1.0, 0.0),
+                ("H2", 0.52422, 1.0, 0.0),
+                ("M", -1.04844, 1.0, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/amber19/tip4pfb.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3165552430462, 0.7492790213533),
+                ("H1", 0.5258681106763, 1.0, 0.0),
+                ("H2", 0.5258681106763, 1.0, 0.0),
+                ("M", -1.0517362213526, 1.0, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/opc.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3166552081964338, 0.8903586015920001),
+                ("H1", 0.679142, 0.08908987181403394, 0.0),
+                ("H2", 0.679142, 0.08908987181403394, 0.0),
+                ("M", -1.358284, 0.08908987181403394, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/tip4pew.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.316435, 0.680946),
+                ("H1", 0.52422, 1.0, 0.0),
+                ("H2", 0.52422, 1.0, 0.0),
+                ("M", -1.04844, 1.0, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/tip4pfb.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3165552430462, 0.7492790213533),
+                ("H1", 0.5258681106763, 1.0, 0.0),
+                ("H2", 0.5258681106763, 1.0, 0.0),
+                ("M", -1.0517362213526, 1.0, 0.0),
+            ],
+        ),
+        (
+            "openmm_bundled/tip5p.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.312, 0.66944),
+                ("H1", 0.241, 1.0, 0.0),
+                ("H2", 0.241, 1.0, 0.0),
+                ("M1", -0.241, 1.0, 0.0),
+                ("M2", -0.241, 1.0, 0.0),
+            ],
+        ),
+        (
+            "water/tip4pew_standard.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.316435, 0.680946),
+                ("H1", 0.52422, 1.0, 0.0),
+                ("H2", 0.52422, 1.0, 0.0),
+                ("M", -1.04844, 1.0, 0.0),
+            ],
+        ),
+        (
+            "water/tip4pfb_standard.xml",
+            "HOH",
+            &[
+                ("O", 0.0, 0.3165552430462, 0.7492790213533),
+                ("H1", 0.5258681106763, 1.0, 0.0),
+                ("H2", 0.5258681106763, 1.0, 0.0),
+                ("M", -1.0517362213526, 1.0, 0.0),
+            ],
+        ),
+    ];
+
     fn shipped_ff(rel: &str) -> ForceField {
         let path = format!(
             "{}/../../src/proxide/assets/{rel}",
             env!("CARGO_MANIFEST_DIR")
         );
         proxide_core::forcefield::parse_forcefield_xml(&path).unwrap()
+    }
+
+    fn assets_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/proxide/assets")
+    }
+
+    fn xml_files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                xml_files_under(&path, out);
+            } else if path.extension().is_some_and(|x| x == "xml") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Every loadable file under the assets whose water template has four or more sites, as
+    /// (path relative to the assets, template name).
+    fn larger_water_templates() -> Vec<(String, String)> {
+        let root = assets_dir();
+        let mut files = Vec::new();
+        xml_files_under(&root, &mut files);
+        files.sort();
+        let mut found = Vec::new();
+        for file in files {
+            let Ok(ff) = proxide_core::forcefield::parse_forcefield_xml(file.to_str().unwrap())
+            else {
+                continue;
+            };
+            let rel = file
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            for template in &ff.residue_templates {
+                if water_sites(template, &ff).len() >= 4 {
+                    found.push((rel.clone(), template.name.clone()));
+                }
+            }
+        }
+        found
+    }
+
+    /// No loadable file under the assets has a template that proxide cannot identify as a water
+    /// site: the undetermined-site refusal changes nothing for a shipped file.
+    #[test]
+    fn no_shipped_water_template_has_an_undetermined_site() {
+        let root = assets_dir();
+        let mut files = Vec::new();
+        xml_files_under(&root, &mut files);
+        for file in files {
+            let Ok(ff) = proxide_core::forcefield::parse_forcefield_xml(file.to_str().unwrap())
+            else {
+                continue;
+            };
+            for template in &ff.residue_templates {
+                assert!(
+                    !matches!(shape(template, &ff), Shape::Undetermined { .. }),
+                    "{}: template {} has an undetermined site",
+                    file.display(),
+                    template.name
+                );
+            }
+        }
+    }
+
+    /// Fails when a larger water file is in the assets without a row, when a row names a file or
+    /// template that is not one, or when a row's sites or values differ from OpenMM's.
+    #[test]
+    fn larger_water_files_match_openmm() {
+        let found = larger_water_templates();
+        let rows: Vec<(String, String)> = LARGER_WATER_OPENMM
+            .iter()
+            .map(|(f, t, _)| (f.to_string(), t.to_string()))
+            .collect();
+        assert_eq!(
+            found, rows,
+            "the larger water files in the assets (left) must be the rows of the OpenMM table \
+             (right), generated by scripts/validation/water_openmm_table.py"
+        );
+        assert_eq!(
+            rows.len(),
+            12,
+            "AC-4 covers all 12 larger loadable water files"
+        );
+
+        for (rel, template, expected) in LARGER_WATER_OPENMM {
+            let ff = shipped_ff(rel);
+            let sites = water_sites(
+                ff.residue_templates
+                    .iter()
+                    .find(|t| t.name == *template)
+                    .unwrap(),
+                &ff,
+            );
+            assert_eq!(sites.len(), expected.len(), "{rel}: site count");
+            let atoms: Vec<AtomRecord> = sites
+                .iter()
+                .enumerate()
+                .map(|(i, site)| {
+                    let element = match site.role {
+                        SiteRole::Oxygen => "O",
+                        SiteRole::Hydrogen => "H",
+                        SiteRole::Massless => "",
+                    };
+                    // Sites 10 Å apart: no distance bonds, so only the template's own bonds apply.
+                    AtomRecord {
+                        is_hetatm: true,
+                        ..atom(
+                            expected[i].0,
+                            element,
+                            template,
+                            1,
+                            [10.0 * i as f32, 0.0, 0.0],
+                        )
+                    }
+                })
+                .collect();
+            let processed = structure_of(atoms);
+            let params =
+                parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+            for (i, (name, charge, sigma, epsilon)) in expected.iter().enumerate() {
+                let site_name = &ff
+                    .residue_templates
+                    .iter()
+                    .find(|t| t.name == *template)
+                    .unwrap()
+                    .atoms[sites[i].template_index]
+                    .name;
+                assert_eq!(site_name, name, "{rel}: site {i} name");
+                assert_close(params.charges[i], *charge, &format!("{rel} {name} charge"));
+                assert_close(params.sigmas[i], *sigma, &format!("{rel} {name} sigma"));
+                assert_close(
+                    params.epsilons[i],
+                    *epsilon,
+                    &format!("{rel} {name} epsilon"),
+                );
+            }
+        }
     }
 
     fn assert_close(got: f32, want: f32, what: &str) {
@@ -771,67 +1113,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn complete_tip4pew_from_the_file_gives_openmm_values_on_every_site() {
-        // amber14/tip4pew.xml: O 0.0 / 0.316435 nm / 0.680946 kJ; H 0.52422 / 1.0 / 0;
-        // M -1.04844 / 1.0 / 0.
-        let ff = shipped_ff("openmm_bundled/amber14/tip4pew.xml");
-        let processed = structure_of(water(FOUR, "HOH", 1, [0.0; 3], true));
-        let p = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
-        assert_close(p.charges[0], 0.0, "O charge");
-        assert_close(p.sigmas[0], 0.316_435, "O sigma");
-        assert_close(p.epsilons[0], 0.680_946, "O epsilon");
-        assert_close(p.charges[1], 0.52422, "H1 charge");
-        assert_close(p.sigmas[1], 1.0, "H1 sigma");
-        assert_close(p.charges[3], -1.04844, "M charge");
-        assert_close(p.sigmas[3], 1.0, "M sigma");
-        assert_close(p.epsilons[3], 0.0, "M epsilon");
-        assert!(p.unparameterized_atoms.is_empty());
-    }
-
-    #[test]
-    fn complete_opc_from_the_file_gives_openmm_values_on_every_site() {
-        // amber19/opc.xml: O 0.0 / 0.3166552081964338 / 0.8903586015920001;
-        // H 0.679142 / 0.08908987181403394 / 0; M -1.358284 / 0.08908987181403394 / 0.
-        let ff = shipped_ff("openmm_bundled/amber19/opc.xml");
-        let processed = structure_of(water(FOUR, "HOH", 1, [0.0; 3], true));
-        let p = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
-        assert_close(p.sigmas[0], 0.316_655_2, "O sigma");
-        assert_close(p.epsilons[0], 0.890_358_6, "O epsilon");
-        assert_close(p.charges[1], 0.679_142, "H1 charge");
-        assert_close(p.sigmas[1], 0.089_089_87, "H1 sigma");
-        assert_close(p.charges[3], -1.358_284, "M charge");
-        assert_close(p.sigmas[3], 0.089_089_87, "M sigma");
-        assert!(p.unparameterized_atoms.is_empty());
-    }
-
-    #[test]
-    fn complete_tip5p_from_the_file_gives_openmm_values_on_every_site() {
-        // openmm_bundled/tip5p.xml: O 0.0 / 0.312 / 0.66944; H 0.241 / 1.0 / 0;
-        // M1 and M2 -0.241 / 1.0 / 0.
-        let ff = shipped_ff("openmm_bundled/tip5p.xml");
-        let processed = structure_of(water(
-            &[
-                O,
-                H1,
-                H2,
-                Site { name: "M1", ..M },
-                Site { name: "M2", ..M },
-            ],
-            "HOH",
-            1,
-            [0.0; 3],
-            true,
-        ));
-        let p = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
-        assert_close(p.sigmas[0], 0.312, "O sigma");
-        assert_close(p.epsilons[0], 0.66944, "O epsilon");
-        assert_close(p.charges[1], 0.241, "H1 charge");
-        assert_close(p.charges[3], -0.241, "M1 charge");
-        assert_close(p.charges[4], -0.241, "M2 charge");
-        assert!(p.unparameterized_atoms.is_empty());
-    }
-
     // ---- helpers ----
 
     /// The topology `parameterize_structure` takes, from the template bonds.
@@ -839,5 +1120,75 @@ mod tests {
         let (pairs, _) = template_bonds(processed, ff, &opts(None, false));
         let bonds = pairs.iter().map(|&[i, j]| Bond::new(i, j)).collect();
         Topology::new(bonds, &processed.raw_atoms.elements)
+    }
+
+    // ---- a water template with a site that proxide cannot identify ----
+
+    fn with_site_type(
+        mut ff: ForceField,
+        template: &str,
+        site: &str,
+        atom_type: &str,
+    ) -> ForceField {
+        let t = ff
+            .residue_templates
+            .iter_mut()
+            .find(|t| t.name == template)
+            .unwrap();
+        t.atoms
+            .iter_mut()
+            .find(|a| a.name == site)
+            .unwrap()
+            .atom_type = atom_type.to_string();
+        ff
+    }
+
+    #[test]
+    fn a_water_template_with_an_unknown_site_type_is_an_error_when_the_structure_has_water() {
+        // The file's HOH template has H1 typed "NOSUCH", which the file does not define. It is a
+        // water in every other respect, so it must not fall back to the built-in TIP3P.
+        let ff = with_site_type(water_ff(&[("HOH", THREE)]), "HOH", "H1", "NOSUCH");
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        for strict in [false, true] {
+            let err = parameterize_with_template_bonds(&processed, &ff, &opts(None, strict))
+                .expect_err("an unidentified site of a water template must be refused");
+            let msg = err.to_string();
+            assert!(msg.contains("HOH"), "{msg}");
+            assert!(msg.contains("H1"), "{msg}");
+            assert!(msg.contains("NOSUCH"), "{msg}");
+        }
+    }
+
+    #[test]
+    fn a_water_template_with_an_unknown_site_type_is_ignored_without_water() {
+        let ff = with_site_type(water_ff(&[("HOH", THREE)]), "HOH", "H1", "NOSUCH");
+        let protein = structure_of(vec![atom("CA", "C", "ALA", 1, [0.0; 3])]);
+        assert!(parameterize_with_template_bonds(&protein, &ff, &opts(None, false)).is_ok());
+    }
+
+    #[test]
+    fn a_water_template_with_an_element_less_massful_site_type_is_an_error_with_water() {
+        // The H1 type has mass but no element, so proxide cannot say whether it is a hydrogen.
+        let mut ff = water_ff(&[("HOH", THREE)]);
+        let at = ff.atom_types.iter_mut().find(|t| t.name == "H1").unwrap();
+        at.element = String::new();
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let err = parameterize_with_template_bonds(&processed, &ff, &opts(None, false))
+            .expect_err("an element-less massful site of a water template must be refused");
+        assert!(err.to_string().contains("H1"), "{err}");
+    }
+
+    // ---- a site whose Lennard-Jones values are missing keeps its charge and type ----
+
+    #[test]
+    fn a_water_site_missing_only_its_lennard_jones_keeps_its_charge_and_type() {
+        let mut ff = water_ff(&[("HOH", THREE)]);
+        ff.nonbonded_params.retain(|p| p.atom_type != "H1");
+        ff.build_indices();
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, false)).unwrap();
+        assert_eq!(params.charges[1], 0.4, "the file's H charge is kept");
+        assert_eq!(params.atom_types[1], "H1", "the file's type is kept");
+        assert!(params.missing_nonbonded_atoms.contains(&1));
     }
 }
