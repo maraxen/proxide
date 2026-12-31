@@ -97,6 +97,17 @@ pub enum ParamError {
     },
 
     #[error(
+        "force field {force_field} has a residue template named like water ({template}) with \
+         {composition}; a water template has one O, two H and otherwise only massless sites; \
+         the structure has water, so correct the template or give it another name"
+    )]
+    WaterTemplateMalformed {
+        force_field: String,
+        template: String,
+        composition: String,
+    },
+
+    #[error(
         "unknown water_model {0:?}; the supported names are TIP3P, SPCE and TIP4PEW, and the \
          structure has water"
     )]
@@ -845,16 +856,15 @@ pub fn parameterize_structure(
                 .chain(hydrogens.iter().zip(&hydrogen_sites))
                 .chain(massless.iter().zip(&massless_sites));
             for (&atom_idx, site) in pairs {
-                // As in the residue-template loop: the file's charge and type are kept even when
-                // the Lennard-Jones values are missing; only those are left at zero and listed.
-                let Some(charge) = site.charge else {
+                // As in the residue-template loop: a missing charge or missing Lennard-Jones
+                // values are left at zero and listed, and the values the file has are kept.
+                if site.charge.is_none() {
                     missing_charge_atoms.push(atom_idx);
-                    continue;
-                };
+                }
                 let atom_class = ff
                     .get_atom_type(&site.atom_type)
                     .map_or_else(|| site.atom_type.clone(), |at| at.class.clone());
-                charges[atom_idx] = charge;
+                charges[atom_idx] = site.charge.unwrap_or(0.0);
                 atom_types[atom_idx] = site.atom_type.clone();
                 atom_classes[atom_idx] = atom_class.clone();
                 atom_template_index[atom_idx] = Some(site.template_index);

@@ -50,14 +50,14 @@ they exist only in source builds that opt in.
   before.
 - **Water takes the force field file's own water parameters when the file has a water template.**
   Before, HETATM water got the built-in TIP3P model (or the `water_model` you set), even when the
-  file defined another water, so a file with SPC/E or TIP4P-Ew gave TIP3P without saying so. ATOM-
-  record water with a water template already took the file's values through the residue templates,
-  and that is unchanged for complete water. Now HETATM water takes the file's values too. A partial
-  ATOM-record water (some of its atoms missing or extra) used to get per-atom values for the atoms
-  that matched; it is now unparameterized as a whole. The water template is found by its
-  shape, not its name: one O, two H and otherwise only massless sites. It serves the residue
-  names HOH, WAT, TIP3, SOL, DOD, D2O and HDO. Its charges, Lennard-Jones values, atom types and classes are used. This affects
-  structures with HETATM water parameterized against one of the 25 loadable water files under
+  file defined another water, so a file with SPC/E or TIP4P-Ew gave TIP3P without saying so. Now
+  it takes the file's values. ATOM-record water already took them when its residue name was the
+  name of the template, and a complete one still gets the same values; now it takes them under
+  every water name. A partial ATOM-record water (some of its atoms missing or extra) used to get
+  values for the atoms that matched; it is now unparameterized as a whole. The water
+  template is found by its shape, not its name: one O, two H and otherwise only massless sites. It
+  serves the residue names HOH, WAT, TIP3, SOL, DOD, D2O and HDO. Its charges, Lennard-Jones
+  values, atom types and classes are used. This affects structures with water parameterized against one of the 25 loadable water files under
   `src/proxide/assets` (for example `amber14/tip3p.xml`, `amber19/spce.xml`, `water/tip4pew_standard.xml`).
   - To keep the built-in water, parameterize against a file with no water template, such as
     `protein.ff14SB.xml`. Its HETATM water still gets the built-in model, as before.
@@ -67,8 +67,10 @@ they exist only in source builds that opt in.
   - An unknown `water_model` name raises when the structure has water. Before, it only logged a
     warning.
   - A water template with a site proxide cannot identify raises when the structure has water: its
-    atom type is not in the file, or it has mass and no element. Before, such a water silently got
-    the built-in TIP3P values, in strict mode too. No shipped file has such a site.
+    atom type is not in the file, or it has mass and no element. Before, HETATM water silently got
+    the built-in TIP3P values, in strict mode too. A residue template with a water name (such as
+    HOH) that is not one O, two H and massless sites raises in the same way. No shipped file that
+    loads has either.
   - Two water templates in one file that differ in a site's name, atom type or charge raise when
     the structure has water. Two that do not differ are not a conflict. No shipped file has two.
   - A water template with a site that has mass besides its O and two H (`swm4ndp.xml`'s OD)

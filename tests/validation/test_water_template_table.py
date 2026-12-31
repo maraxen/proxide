@@ -313,15 +313,15 @@ def test_pdb_refuses_a_massless_site(tmp_path):
             _parse(pdb, ASSETS_DIR / "openmm_bundled" / "amber14" / "tip4pew.xml")
 
 
-def _two_waters_pdb(path: Path, record: str) -> None:
+def _two_waters_pdb(path: Path, record: str, name: str) -> None:
     """Two complete three-site waters (O, H1, H2), 5 Å apart, written as `record` (HETATM or ATOM)."""
     lines = []
     serial = 0
     for resseq, origin in ((1, 0.0), (2, 5.0)):
-        for name, element, dx, dy in (("O", "O", 0.0, 0.0), ("H1", "H", 0.9572, 0.0), ("H2", "H", -0.2397, 0.9266)):
+        for atom, element, dx, dy in (("O", "O", 0.0, 0.0), ("H1", "H", 0.9572, 0.0), ("H2", "H", -0.2397, 0.9266)):
             serial += 1
             lines.append(
-                f"{record:<6s}{serial:5d} {name:<4s} HOH W{resseq:4d}    "
+                f"{record:<6s}{serial:5d} {atom:<4s} {name} W{resseq:4d}    "
                 f"{origin + dx:8.3f}{dy:8.3f}{0.0:8.3f}  1.00  0.00          {element:>2s}"
             )
     lines.append("END")
@@ -361,12 +361,13 @@ def _openmm_water_terms(path: Path, pdb: Path):
 
 
 @pytest.mark.parametrize("record", ["HETATM", "ATOM"])
-def test_three_site_water_bonds_and_angles_equal_openmm(tmp_path, record):
+@pytest.mark.parametrize("name", ["HOH", "WAT"])
+def test_three_site_water_bonds_and_angles_equal_openmm(tmp_path, record, name):
     """The water's bonds and angles from the file's template equal OpenMM's, for water written as
     HETATM and as ATOM records (rigidWater=False, constraints=None, as in test_ac1)."""
     path = ASSETS_DIR / "openmm_bundled" / "amber14" / "tip3p.xml"
     pdb = tmp_path / f"two_waters_{record}.pdb"
-    _two_waters_pdb(pdb, record)
+    _two_waters_pdb(pdb, record, name)
     result = _parse(pdb, path)
     assert list(result["unparameterized_atoms"]) == []
     assert len(result["missing_bond_params"]) == 0
@@ -387,3 +388,20 @@ def test_three_site_water_bonds_and_angles_equal_openmm(tmp_path, record):
         np.testing.assert_allclose(ours_bonds[key][:2], [length, k], rtol=1e-5, err_msg=str(key))
     for key, (theta, k) in omm_angles.items():
         np.testing.assert_allclose(ours_angles[key][:2], [theta, k], rtol=1e-5, err_msg=str(key))
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_a_water_template_without_its_second_hydrogen_does_not_give_the_builtin_water(tmp_path, strict):
+    """A file whose HOH is not a whole water is refused; its water must not become TIP3P."""
+    source = (ASSETS_DIR / "openmm_bundled" / "amber14" / "spce.xml").read_text()
+    lines = source.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines) if '<Residue name="HOH"' in line)
+    end = next(i for i in range(start, len(lines)) if "</Residue>" in lines[i])
+    kept = [line for i, line in enumerate(lines) if not (start < i < end and "H2" in line)]
+    assert len(kept) < len(lines)
+    broken = tmp_path / "broken_spce.xml"
+    broken.write_text("".join(kept))
+    pdb = tmp_path / "water.pdb"
+    _pdb(pdb, "HOH", [("O", "O"), ("H1", "H"), ("H2", "H")])
+    with pytest.raises(ValueError, match=r"broken_spce.*HOH.*1 O, 1 H"):
+        _parse(pdb, broken, strict_parameterization=strict)

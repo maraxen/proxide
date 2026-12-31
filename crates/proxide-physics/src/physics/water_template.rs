@@ -128,7 +128,14 @@ fn shape(template: &ResidueTemplate, ff: &ForceField) -> Shape {
             let known_massful = kinds
                 .iter()
                 .any(|(_, kind)| matches!(kind, Kind::Massful(_)));
-            if template.atoms.len() >= 3 && n_oxygen <= 1 && n_hydrogen <= 2 && !known_massful {
+            // With no known O or H, only the name can say that it is a water.
+            let resembles_water = n_oxygen + n_hydrogen > 0 || is_water_name(&template.name);
+            if resembles_water
+                && template.atoms.len() >= 3
+                && n_oxygen <= 1
+                && n_hydrogen <= 2
+                && !known_massful
+            {
                 Shape::Undetermined { site, atom_type }
             } else {
                 Shape::NotWater
@@ -179,6 +186,23 @@ pub fn water_sites(template: &ResidueTemplate, ff: &ForceField) -> Vec<WaterSite
     }
 }
 
+/// The atoms of a template by element, for the message about one that is not a water.
+fn composition(template: &ResidueTemplate, ff: &ForceField) -> String {
+    let (mut n_oxygen, mut n_hydrogen) = (0usize, 0usize);
+    for atom in &template.atoms {
+        if let Some(at) = ff.get_atom_type(&atom.atom_type) {
+            let element = at.element.trim();
+            if element.eq_ignore_ascii_case("O") {
+                n_oxygen += 1;
+            } else if is_hydrogen(element) {
+                n_hydrogen += 1;
+            }
+        }
+    }
+    let other = template.atoms.len() - n_oxygen - n_hydrogen;
+    format!("{n_oxygen} O, {n_hydrogen} H and {other} other atoms")
+}
+
 /// What a water template gives each site, for comparing two templates: name, type, charge.
 fn signature(template: &ResidueTemplate) -> Vec<(&str, &str, Option<f32>)> {
     let mut sig: Vec<(&str, &str, Option<f32>)> = template
@@ -204,16 +228,30 @@ pub fn water_template<'a>(
         return Ok(None);
     }
     let mut found: Vec<&'a ResidueTemplate> = Vec::new();
+    // A template of another name that could be a water. It matters only without a correct one.
+    let mut undetermined: Option<ParamError> = None;
     for template in &ff.residue_templates {
         match shape(template, ff) {
+            // The file means to define water here, so the built-in model must not replace it.
+            Shape::NotWater if is_water_name(&template.name) => {
+                return Err(ParamError::WaterTemplateMalformed {
+                    force_field: ff.name.clone(),
+                    template: template.name.clone(),
+                    composition: composition(template, ff),
+                })
+            }
             Shape::NotWater => {}
             Shape::Undetermined { site, atom_type } => {
-                return Err(ParamError::WaterTemplateUndetermined {
+                let error = ParamError::WaterTemplateUndetermined {
                     force_field: ff.name.clone(),
                     template: template.name.clone(),
                     site,
                     atom_type,
-                })
+                };
+                if is_water_name(&template.name) {
+                    return Err(error);
+                }
+                undetermined.get_or_insert(error);
             }
             Shape::MassSite(site) => {
                 return Err(ParamError::WaterTemplateMassSite {
@@ -226,7 +264,7 @@ pub fn water_template<'a>(
         }
     }
     let Some(&first) = found.first() else {
-        return Ok(None);
+        return undetermined.map_or(Ok(None), Err);
     };
     for &other in &found[1..] {
         if signature(other) != signature(first) {
@@ -1176,6 +1214,69 @@ mod tests {
         let err = parameterize_with_template_bonds(&processed, &ff, &opts(None, false))
             .expect_err("an element-less massful site of a water template must be refused");
         assert!(err.to_string().contains("H1"), "{err}");
+    }
+
+    // ---- a template named like water that is not a water ----
+
+    #[test]
+    fn a_template_named_like_water_that_is_not_one_is_refused_when_the_structure_has_water() {
+        // H2 is missing; H1 is typed as the oxygen; H1 is there twice.
+        let without_h2 = water_ff(&[("HOH", &[O, H1])]);
+        let two_oxygens = with_site_type(water_ff(&[("HOH", THREE)]), "HOH", "H1", "O");
+        let three_hydrogens = water_ff(&[("HOH", &[O, H1, H1, H2])]);
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let protein = structure_of(vec![atom("CA", "C", "ALA", 1, [0.0; 3])]);
+        for (ff, count) in [
+            (without_h2, "1 O, 1 H"),
+            (two_oxygens, "2 O, 1 H"),
+            (three_hydrogens, "1 O, 3 H"),
+        ] {
+            for strict in [false, true] {
+                let err = parameterize_with_template_bonds(&processed, &ff, &opts(None, strict))
+                    .expect_err("the water must not take the built-in model");
+                let msg = err.to_string();
+                assert!(msg.contains("HOH") && msg.contains(count), "{msg}");
+                assert!(msg.contains("test-water-ff"), "{msg}");
+            }
+            assert!(parameterize_with_template_bonds(&protein, &ff, &opts(None, false)).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_faulty_template_of_another_molecule_does_not_stop_a_correct_water() {
+        let ff = with_site_type(
+            water_ff(&[("HOH", THREE), ("LIG", THREE)]),
+            "LIG",
+            "H1",
+            "NOSUCH",
+        );
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_eq!(params.atom_types, vec!["O", "H1", "H2"]);
+    }
+
+    #[test]
+    fn a_molecule_of_unknown_atoms_is_not_called_a_water() {
+        let mut ff = water_ff(&[("LIG", THREE)]);
+        for site in ["O", "H1", "H2"] {
+            ff = with_site_type(ff, "LIG", site, "NOSUCH");
+        }
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_eq!(params.atom_types[0], "TIP3P-O");
+    }
+
+    #[test]
+    fn a_water_site_missing_only_its_charge_keeps_its_type_and_lennard_jones() {
+        let mut ff = water_ff(&[("HOH", THREE)]);
+        ff.residue_templates[0].atoms[0].charge = None;
+        let processed = structure_of(water(THREE, "HOH", 1, [0.0; 3], true));
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, false)).unwrap();
+        assert_eq!(params.missing_charge_atoms, vec![0]);
+        assert_eq!(params.atom_types[0], "O");
+        assert_eq!(params.sigmas[0], O_SIGMA);
+        assert_eq!(params.epsilons[0], O_EPS);
+        assert!(parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).is_err());
     }
 
     // ---- a site whose Lennard-Jones values are missing keeps its charge and type ----
