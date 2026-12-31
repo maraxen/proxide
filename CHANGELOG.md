@@ -54,10 +54,10 @@ they exist only in source builds that opt in.
   record water with a water template already took the file's values through the residue templates,
   and that is unchanged for complete water. Now HETATM water takes the file's values too. A partial
   ATOM-record water (some of its atoms missing or extra) used to get per-atom values for the atoms
-  that matched; it is now unparameterized as a whole (FR-10). The water template is found by its
-  shape, not its name: one O, two H and otherwise only massless sites. It serves the residue names HOH, WAT, TIP3, SOL, DOD, D2O and
-  HDO. Its charges, Lennard-Jones values, atom types and classes are used. This affects every
-  structure with water parameterized against one of the 25 loadable water files under
+  that matched; it is now unparameterized as a whole. The water template is found by its
+  shape, not its name: one O, two H and otherwise only massless sites. It serves the residue
+  names HOH, WAT, TIP3, SOL, DOD, D2O and HDO. Its charges, Lennard-Jones values, atom types and classes are used. This affects
+  structures with HETATM water parameterized against one of the 25 loadable water files under
   `src/proxide/assets` (for example `amber14/tip3p.xml`, `amber19/spce.xml`, `water/tip4pew_standard.xml`).
   - To keep the built-in water, parameterize against a file with no water template, such as
     `protein.ff14SB.xml`. Its HETATM water still gets the built-in model, as before.
