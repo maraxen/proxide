@@ -431,14 +431,6 @@ CASE_RESIDUE_B_ONLY_CIF = _cif_altloc_text(
 ALTLOC_MODES = ["A", "B", "first", "occupancy", "all"]
 
 
-def _cases():
-  # (case name, file suffix, text, expected rank of each protein residue, keys of residues present per mode)
-  return [
-    ("water", "water", CASE_WATER_B_ONLY_PDB, {1: 0, 2: 2}),
-    ("residue", "residue", CASE_RESIDUE_B_ONLY_PDB, {1: 0, 2: 1, 3: 2}),
-  ]
-
-
 def _protein_ranks(protein, expected: dict) -> dict:
   """Rank of each returned residue whose number is in `expected` (protein residues only)."""
   numbers = [int(n) for n in np.asarray(protein.residue_index)]
@@ -496,3 +488,22 @@ def test_second_model_selected_with_altloc_counts_from_zero_in_that_model(tmp_pa
   # Model 2 is numbered from 0 in its own file order: ALA 1 is position 0 (altloc B, dropped by "A"),
   # so ALA 2 is position 1 in model 2.
   assert _protein_ranks(protein, {1: 0, 2: 1}) == {2: 1}
+
+
+# --- Residues left out by include_hetatm=False, and a batch where only one protein has ranks. ---
+
+
+@pytest.mark.parametrize("coord_format", OUTPUTS)
+def test_hetatm_left_out_still_counts(tmp_path: Path, coord_format) -> None:
+  path = tmp_path / "ligand_between.pdb"
+  ligand = _atom(5, "C1", "LIG", "A", 50, " ", (40.0, 40.0, 40.0), "C", hetatm=True)
+  path.write_text(_ala(1, "A", 1, origin=0.0) + ligand + _ala(6, "A", 2, origin=20.0) + "END\n")
+  protein = parse_structure(str(path), OutputSpec(coord_format=coord_format, include_hetatm=False))
+  assert list(np.asarray(protein.residue_index)) == [1, 2]
+  assert list(np.asarray(protein.residue_file_rank)) == [0, 2]
+
+
+def test_batch_with_one_unknown_rank_has_none(five_residues_pdb: Path) -> None:
+  ranked = parse_structure(str(five_residues_pdb), OutputSpec(coord_format=CoordFormat.Atom37))
+  unranked = ranked.replace(residue_file_rank=None)
+  assert pad_and_collate_proteins([ranked, unranked]).residue_file_rank is None
