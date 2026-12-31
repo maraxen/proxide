@@ -72,6 +72,8 @@ pub fn parse_pdb_from_reader<R: BufRead>(
         return Err("No atoms found in PDB file".into());
     }
 
+    // Numbered here, on every atom of the file, before any altloc or model filter can drop one.
+    raw_data.assign_file_ranks(&model_ids)?;
     Ok((raw_data, model_ids))
 }
 

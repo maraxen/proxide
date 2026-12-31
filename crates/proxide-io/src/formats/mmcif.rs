@@ -1224,7 +1224,8 @@ pub fn parse_mmcif_from_reader_with<R: BufRead>(
     // present, and defaults every row to ATOM when it is absent. Only the
     // present case is a record type.
     state.raw_data.hetero_from_records = state.saw_group_pdb;
-
+    // Numbered here, on every atom of the file, before any altloc or model filter can drop one.
+    state.raw_data.assign_file_ranks(&state.model_ids)?;
     Ok((state.raw_data, state.model_ids))
 }
 

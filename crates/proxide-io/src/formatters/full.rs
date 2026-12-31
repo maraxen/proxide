@@ -19,6 +19,8 @@ const _MAX_ATOMS_PER_RESIDUE: usize = 27;
 /// Formatted structure with all atoms (padded representation)
 #[derive(Debug)]
 pub struct FormattedFull {
+    /// (N_res,) file rank of each residue, or None when the structure has no file order.
+    pub residue_file_rank: Option<Vec<i32>>,
     /// Source B-factor per atom: (N_atoms). Same order as `coordinates`.
     pub b_factors: Vec<f32>,
     /// Source occupancy per atom: (N_atoms).
@@ -135,7 +137,9 @@ impl FullFormatter {
             .map(|row| row.map_or(-1, |r| r as i32))
             .collect();
 
+        let residue_file_rank = proxide_core::processing::residues::residue_file_ranks(processed)?;
         Ok(FormattedFull {
+            residue_file_rank,
             coordinates,
             atom_mask,
             atom_names,

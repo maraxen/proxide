@@ -110,6 +110,9 @@ pub struct CachedStructure {
     /// `(residue_index, res_name)` for UNK-typed residues in Atom37, so cache hits
     /// return the same diagnostic field and warning as the first call.
     pub unk_residues: Option<Vec<(usize, String)>>,
+    /// File rank per residue (see `FormattedAtom37::residue_file_rank`), so a cache hit
+    /// returns the same ranks as the first call.
+    pub residue_file_rank: Option<Vec<i32>>,
 }
 
 /// Per-atom arrays the Full format carries (see `FormattedFull`).
@@ -143,6 +146,7 @@ pub struct CachedStructureArgs {
     pub residue_names: Option<Vec<String>>,
     pub insertion_codes: Option<Vec<String>>,
     pub unk_residues: Option<Vec<(usize, String)>>,
+    pub residue_file_rank: Option<Vec<i32>>,
 }
 
 impl CachedStructure {
@@ -163,6 +167,7 @@ impl CachedStructure {
             residue_names: args.residue_names,
             insertion_codes: args.insertion_codes,
             unk_residues: args.unk_residues,
+            residue_file_rank: args.residue_file_rank,
         }
     }
 }
@@ -271,12 +276,22 @@ pub fn cache_stats() -> (u64, u64, usize) {
 /// automatically. `enable_caching` is the one field left out: it only decides
 /// whether a result is stored, not what the result is.
 pub fn options_key(spec: &OutputSpec) -> String {
+    options_key_for_schema(spec, CACHE_SCHEMA)
+}
+
+/// Version of what a cached entry holds. Bump it whenever the entry gains or changes a
+/// field: an entry keyed under an older schema is never returned, so it cannot be read
+/// as if it had the new field. 2 adds `residue_file_rank`.
+pub const CACHE_SCHEMA: u32 = 2;
+
+/// [`options_key`] for a given schema version.
+pub fn options_key_for_schema(spec: &OutputSpec, schema: u32) -> String {
     let mut keyed = spec.clone();
     keyed.enable_caching = false;
     let keep_hetatm = keyed.keeps_hetatm();
     keyed.include_hetatm = keep_hetatm;
     keyed.remove_hetatm = !keep_hetatm;
-    format!("{keyed:?}")
+    format!("schema={schema};{keyed:?}")
 }
 
 /// Insert a structure into the global cache
@@ -323,7 +338,18 @@ mod tests {
             residue_names: None,
             insertion_codes: None,
             unk_residues: None,
+            residue_file_rank: None,
         })
+    }
+
+    #[test]
+    fn options_key_carries_the_cache_schema() {
+        // An entry keyed under the schema before residue ranks existed must not match
+        // the key the current code writes.
+        let spec = OutputSpec::default();
+        let key = options_key(&spec);
+        assert!(key.starts_with(&format!("schema={CACHE_SCHEMA};")), "{key}");
+        assert_ne!(options_key_for_schema(&spec, 1), key);
     }
 
     fn write_file(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> PathBuf {

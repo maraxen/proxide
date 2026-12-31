@@ -92,8 +92,11 @@ pub fn extract_ca_trace(s: &ProcessedStructure) -> Result<CaTrace, TmAlignError>
 
 /// Parse a PDB file and extract its Cα trace directly.
 pub fn load_pdb_ca_trace<P: AsRef<Path>>(path: P) -> Result<CaTrace, TmAlignError> {
-    let (raw, _) = proxide_io::formats::pdb::parse_pdb_file(path.as_ref())
+    let (mut raw, _) = proxide_io::formats::pdb::parse_pdb_file(path.as_ref())
         .map_err(|e| TmAlignError::Parse(e.to_string()))?;
+    // All models are read together here, and file ranks are counted per model, so one residue
+    // can have several. A trace has no use for them.
+    raw.residue_file_rank = None;
     let processed = ProcessedStructure::from_raw(raw).map_err(TmAlignError::Parse)?;
     extract_ca_trace(&processed)
 }
@@ -136,6 +139,31 @@ mod tests {
         );
 
         path
+    }
+
+    /// Models that list their residues in different orders still load: the loader reads all models
+    /// together, and residue file ranks are counted per model.
+    #[test]
+    fn a_file_whose_models_differ_in_residue_order_loads() {
+        let ca = |n: usize, res: &str, seq: usize| {
+            format!(
+                "ATOM  {n:5}  CA  {res} A{seq:4}    {:8.3}{:8.3}{:8.3}  1.00  0.00           C\n",
+                n as f32, 0.0, 0.0
+            )
+        };
+        let text = format!(
+            "MODEL        1\n{}{}ENDMDL\nMODEL        2\n{}{}ENDMDL\nEND\n",
+            ca(1, "ALA", 1),
+            ca(2, "GLY", 2),
+            ca(1, "GLY", 2),
+            ca(2, "ALA", 1),
+        );
+        let path = std::env::temp_dir().join(format!("tmalign_models_{}.pdb", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let trace = load_pdb_ca_trace(&path);
+        std::fs::remove_file(&path).unwrap();
+        let trace = trace.expect("a file with two models should load");
+        assert_eq!(trace.seq, b"AG");
     }
 
     #[test]

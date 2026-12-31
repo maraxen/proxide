@@ -220,6 +220,13 @@ def validate_hetero(hetero: Any, n_atoms: int) -> np.ndarray:
   return arr
 
 
+def _file_rank(value: Any, convert: Any) -> Any:
+  """The residue file rank from a Rust dict: one int32 per residue, or None when there is none."""
+  if value is None:
+    return None
+  return convert(value, dtype=np.int32)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Protein:
   """Residue-level protein structure representation.
@@ -234,6 +241,9 @@ class Protein:
       NaN tests, to find missing atoms.
     aatype: Amino acid type per residue (0-20). Shape (N_res,).
     residue_index: PDB residue numbering. Shape (N_res,).
+    residue_file_rank: Position of each residue in the file, from 0, among all residues of the first
+      selected model; None without a file order or after a join. Shape (N_res,).
+      write_npz and array_record do not store it: a file written from them reads back with None.
     chain_index: Chain identifier per residue (integer encoded). Shape (N_res,).
     one_hot_sequence: One-hot encoded sequence. Shape (N_res, 21).
     mask: Alpha carbon presence mask (1.0 for valid, 0.0 for padding). Shape (N_res,).
@@ -298,6 +308,12 @@ class Protein:
   # residue_names; it must never reach jnp, vmap or tree_map. Blank is " ". None when the
   # source gave none.
   insertion_codes: list[str] | None = None
+  # File rank of each residue (FR-13): its position in the file among all residues of the first
+  # selected model, counted from 0; waters, ligands and ions count. Ranks are never renumbered
+  # after a selection, so they can have gaps. None for the whole field when the source has no
+  # file order, and for a join of proteins (residues from different sources). Shape (N_res,).
+  # Padded slots hold -1, and only where the mask marks padding.
+  residue_file_rank: Any | None = None
   # Per-atom HETATM flag from the source's record types, Full layout only: a bool array of
   # length N_atoms. None when the parser had no record types (parm7, mdtraj) or for Atom37/14.
   hetero: np.ndarray | None = None
@@ -758,6 +774,7 @@ class Protein:
         one_hot_sequence=convert(np.eye(21)[rust_dict["aatype"]]),
         residue_names=rust_dict.get("residue_names"),
         insertion_codes=insertion_codes,
+        residue_file_rank=_file_rank(rust_dict.get("residue_file_rank"), convert),
         mask=convert(mask_ca, dtype=np.float32),
         residue_index=convert(rust_dict["residue_index"], dtype=np.int32),
         chain_index=convert(rust_dict["chain_index"], dtype=np.int32),
@@ -941,6 +958,7 @@ class Protein:
       b_factors=_slice_if_padded(rust_dict.get("b_factors"), dtype=np.float32),
       occupancies=_slice_if_padded(rust_dict.get("occupancies"), dtype=np.float32),
       insertion_codes=insertion_codes,
+      residue_file_rank=_file_rank(rust_dict.get("residue_file_rank"), convert),
       hetero=hetero,
       charges=_slice_if_padded(rust_dict.get("charges")),
       radii=_slice_if_padded(
