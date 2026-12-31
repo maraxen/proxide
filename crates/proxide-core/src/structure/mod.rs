@@ -327,7 +327,10 @@ impl RawAtomData {
         let kept_count = keep_mask.iter().filter(|&&k| k).count();
         let mut filtered = RawAtomData::with_capacity(kept_count);
         filtered.hetero_from_records = self.hetero_from_records;
-        filtered.residue_file_rank = self.residue_file_rank.as_ref().map(|_| Vec::with_capacity(kept_count));
+        filtered.residue_file_rank = self
+            .residue_file_rank
+            .as_ref()
+            .map(|_| Vec::with_capacity(kept_count));
 
         let mut pending_ter = false;
         for (i, &keep) in keep_mask.iter().enumerate() {
