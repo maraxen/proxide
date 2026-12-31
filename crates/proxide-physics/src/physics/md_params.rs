@@ -72,6 +72,42 @@ pub enum ParamError {
 
     #[error("template {template} is invalid for graph matching: {detail}")]
     InvalidTemplateMatch { template: String, detail: String },
+
+    #[error(
+        "water_model is set to {water_model:?}, but force field {force_field} has a water \
+         template ({template}); remove one of them"
+    )]
+    WaterModelWithTemplate {
+        water_model: String,
+        template: String,
+        force_field: String,
+    },
+
+    #[error(
+        "unknown water_model {0:?}; the supported names are TIP3P, SPCE and TIP4PEW, and the \
+         structure has water"
+    )]
+    UnknownWaterModel(String),
+
+    #[error(
+        "force field {force_field} has two different water templates, {first} and {second}; \
+         the structure has water, so one cannot be chosen"
+    )]
+    WaterTemplateAmbiguous {
+        force_field: String,
+        first: String,
+        second: String,
+    },
+
+    #[error(
+        "water template {template} in force field {force_field} has a site with mass ({site}) \
+         besides one O and two H; its water cannot be placed, and the structure has water"
+    )]
+    WaterTemplateMassSite {
+        force_field: String,
+        template: String,
+        site: String,
+    },
 }
 
 /// How to handle missing residue templates
@@ -274,13 +310,18 @@ pub struct ParamOptions {
     /// e.g. `HOH`/`WAT`/`TIP3`/`SOL`/`DOD`), which are excluded from
     /// `residue_info` and therefore invisible to the residue-template loop
     /// above -- without this, solvent silently keeps charge=sigma=epsilon=0.
-    /// Passed to [`crate::physics::water::get_water_model`]; supported
-    /// names are `"TIP3P"` (default), `"SPCE"`/`"SPC/E"`, `"TIP4PEW"`/
-    /// `"TIP4P-EW"`. An unrecognized name leaves solvent atoms
-    /// unparameterized (reported via `unparameterized_atoms`, not silently
-    /// zeroed) rather than erroring, so a typo degrades gracefully into a
-    /// visible report instead of a hard failure mid-pipeline.
-    pub water_model: String,
+    /// `None` (default): water takes the file's own water template when the
+    /// file has one, and otherwise the built-in `"TIP3P"` model.
+    ///
+    /// `Some(name)`: passed to [`crate::physics::water::get_water_model`];
+    /// supported names are `"TIP3P"`, `"SPCE"`/`"SPC/E"` and `"TIP4PEW"`/
+    /// `"TIP4P-EW"`. It is refused, with the file and template named, when
+    /// the file has a water template and the structure has water
+    /// (`ParamError::WaterModelWithTemplate`); an unknown name is refused
+    /// when the structure has water (`ParamError::UnknownWaterModel`).
+    /// Water that does not fit the model's sites is listed in
+    /// `unparameterized_atoms`; no other model is ever used for it.
+    pub water_model: Option<String>,
     /// If true, return an error instead of `Ok` with zeroed values for the
     /// gaps the call reports: `Err(ParamError::UnparameterizedAtoms)` when
     /// `unparameterized_atoms` is non-empty, and `Err(ParamError::MissingCharges)`
@@ -299,7 +340,7 @@ impl Default for ParamOptions {
         Self {
             auto_terminal_caps: true,
             missing_mode: MissingResidueMode::SkipWarn,
-            water_model: "TIP3P".to_string(),
+            water_model: None,
             strict: false,
         }
     }
@@ -355,6 +396,24 @@ pub fn parameterize_structure(
         }
     }
 
+    // The file's water template, when the structure has water (FR-8), and the refusals of FR-9.
+    let water_template = super::water_template::water_template(processed, ff)?;
+    if super::water_template::structure_has_water(processed) {
+        match (water_template, options.water_model.as_deref()) {
+            (Some(template), Some(name)) => {
+                return Err(ParamError::WaterModelWithTemplate {
+                    water_model: name.to_string(),
+                    template: template.name.clone(),
+                    force_field: ff.name.clone(),
+                })
+            }
+            (None, Some(name)) if crate::physics::water::get_water_model(name, true).is_err() => {
+                return Err(ParamError::UnknownWaterModel(name.to_string()))
+            }
+            _ => {}
+        }
+    }
+
     // Initialize output arrays
     let mut charges = vec![0.0f32; n_atoms];
     let mut sigmas = vec![0.0f32; n_atoms];
@@ -402,13 +461,20 @@ pub fn parameterize_structure(
     let mut unmatched_template_residues: Vec<(usize, String, String)> = Vec::new();
     // Solvent is left out of residue graphs; see `template_match::residue_graph`.
     let mut is_solvent = vec![false; n_atoms];
-    for &idx in &processed.solvent_atoms {
+    for &idx in super::water_template::water_molecules(processed, water_template.is_some())
+        .iter()
+        .flatten()
+    {
         is_solvent[idx] = true;
     }
 
     // Process each residue
     let mut template_graphs = template_match::TemplateGraphCache::new();
     for (res_idx, res_info) in processed.residue_info.iter().enumerate() {
+        // Water of a file's water template is parameterized from the water molecules below.
+        if super::water_template::is_own_water_residue(res_info, water_template.is_some()) {
+            continue;
+        }
         // Determine template name (with terminal caps if enabled)
         let (is_n_term, is_c_term) = chain_ends(processed, res_idx);
         // The template choice is shared with the template topology (`template_topology`).
@@ -697,8 +763,98 @@ pub fn parameterize_structure(
     // water values are converted right here, at assignment time, to match
     // -- getting this wrong would silently replace one wrong answer with a
     // different wrong answer.
-    if !processed.solvent_atoms.is_empty() {
-        match crate::physics::water::get_water_model(&options.water_model, true) {
+    if let Some(template) = water_template {
+        // The file's own water: each molecule takes the template's sites by element, and a
+        // molecule that does not fit (FR-10) is left unparameterized. Nothing is placed or moved.
+        let sites = super::water_template::water_sites(template, ff);
+        let by_role = |role| -> Vec<&super::water_template::WaterSite> {
+            sites.iter().filter(|s| s.role == role).collect()
+        };
+        let oxygen_sites = by_role(super::water_template::SiteRole::Oxygen);
+        let hydrogen_sites = by_role(super::water_template::SiteRole::Hydrogen);
+        let massless_sites = by_role(super::water_template::SiteRole::Massless);
+        for molecule in super::water_template::water_molecules(processed, true) {
+            let (mut oxygens, mut hydrogens, mut massless) = (Vec::new(), Vec::new(), Vec::new());
+            for &atom_idx in &molecule {
+                let element = processed.raw_atoms.elements[atom_idx].trim().to_uppercase();
+                if element == "O" {
+                    oxygens.push(atom_idx);
+                } else if is_hydrogen(&element) {
+                    hydrogens.push(atom_idx);
+                } else {
+                    massless.push(atom_idx);
+                }
+            }
+            let fits = oxygens.len() == oxygen_sites.len()
+                && hydrogens.len() == hydrogen_sites.len()
+                && massless.len() == massless_sites.len();
+            if !fits {
+                // An ATOM-record water is also a residue: its reason is listed there, as before.
+                if let Some(res_idx) = processed.residue_info.iter().position(|info| {
+                    molecule.first().is_some_and(|&a| {
+                        (info.start_atom..info.start_atom + info.num_atoms).contains(&a)
+                    })
+                }) {
+                    let info = &processed.residue_info[res_idx];
+                    let reason = super::water_template::misfit_reason(
+                        template,
+                        &oxygen_sites,
+                        &hydrogen_sites,
+                        &massless_sites,
+                        (oxygens.len(), hydrogens.len(), massless.len()),
+                    );
+                    unmatched_template_residues.push((res_idx, info.res_name.clone(), reason));
+                }
+                continue;
+            }
+            let pairs = oxygens
+                .iter()
+                .zip(&oxygen_sites)
+                .chain(hydrogens.iter().zip(&hydrogen_sites))
+                .chain(massless.iter().zip(&massless_sites));
+            for (&atom_idx, site) in pairs {
+                let Some(charge) = site.charge else {
+                    missing_charge_atoms.push(atom_idx);
+                    continue;
+                };
+                let atom_class = ff
+                    .get_atom_type(&site.atom_type)
+                    .map_or_else(|| site.atom_type.clone(), |at| at.class.clone());
+                // Values in the file are already in nm and kJ/mol; no unit conversion applies.
+                let Some(nb) = ff.resolve_nonbonded_lj(&site.atom_type, &atom_class) else {
+                    missing_nonbonded_atoms.push(atom_idx);
+                    continue;
+                };
+                charges[atom_idx] = charge;
+                sigmas[atom_idx] = nb.sigma;
+                epsilons[atom_idx] = nb.epsilon;
+                atom_types[atom_idx] = site.atom_type.clone();
+                atom_classes[atom_idx] = atom_class.clone();
+                atom_template_index[atom_idx] = Some(site.template_index);
+                if has_gbsa {
+                    if let Some(gbsa) = gbsa_map
+                        .get(&site.atom_type)
+                        .or_else(|| gbsa_map.get(&atom_class))
+                    {
+                        if let Some(ref mut r) = radii {
+                            r[atom_idx] = gbsa.radius;
+                        }
+                        if let Some(ref mut s) = scales {
+                            s[atom_idx] = gbsa.scale;
+                        }
+                    }
+                }
+                touched[atom_idx] = true;
+                num_parameterized += 1;
+            }
+        }
+        missing_charge_atoms.sort_unstable();
+        missing_nonbonded_atoms.sort_unstable();
+    } else if !processed.solvent_atoms.is_empty() {
+        match crate::physics::water::get_water_model(
+            options.water_model.as_deref().unwrap_or("TIP3P"),
+            true,
+        ) {
             Ok(model) => {
                 let mut i = 0;
                 while i < processed.solvent_atoms.len() {
@@ -786,7 +942,7 @@ pub fn parameterize_structure(
             Err(e) => {
                 log::warn!(
                     "Unknown water model '{}' ({e}); {} solvent atom(s) left unparameterized",
-                    options.water_model,
+                    options.water_model.as_deref().unwrap_or("TIP3P"),
                     processed.solvent_atoms.len()
                 );
             }
@@ -2201,7 +2357,7 @@ mod tests {
         // convention used everywhere else in `MDParameters`.
         let ff = make_test_forcefield();
         let structure = make_water_structure();
-        let options = ParamOptions::default(); // water_model defaults to "TIP3P"
+        let options = ParamOptions::default(); // water_model is None: TIP3P when no file template
 
         let coords_slice: &[[f32; 3]] = bytemuck::cast_slice(&structure.raw_atoms.coords);
         let topology = proxide_geometry::geometry::topology::generate_topology(

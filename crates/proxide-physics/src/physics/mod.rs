@@ -13,6 +13,7 @@ pub mod improper;
 pub mod md_params;
 pub mod template_match;
 pub mod template_topology;
+pub mod water_template;
 pub mod vdw;
 pub mod water;
 

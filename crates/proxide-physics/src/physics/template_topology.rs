@@ -79,8 +79,20 @@ pub fn template_bonds(
     for (r, info) in residues.iter().enumerate() {
         residue_of[info.start_atom..info.start_atom + info.num_atoms].fill(Some(r));
     }
+    // Water of the file's own water template is not a residue: it is a solvent molecule below.
+    // A structure whose water template is refused gets that refusal from `parameterize_structure`,
+    // which runs after this function, so an error here reads as "no water template".
+    let own_water = super::water_template::water_template(processed, ff)
+        .map(|t| t.is_some())
+        .unwrap_or(false);
     let templates: Vec<Option<&proxide_core::forcefield::ResidueTemplate>> = (0..residues.len())
-        .map(|r| choose_residue_template(processed, r, ff, options.auto_terminal_caps).template)
+        .map(|r| {
+            if super::water_template::is_own_water_residue(&residues[r], own_water) {
+                None
+            } else {
+                choose_residue_template(processed, r, ff, options.auto_terminal_caps).template
+            }
+        })
         .collect();
 
     // The template atom each atom has by name, as parameterize_structure assigns it.
@@ -98,21 +110,27 @@ pub fn template_bonds(
 
     // Each solvent molecule is one group. Its atoms are bonded only inside it.
     let mut solvent_group: Vec<Option<usize>> = vec![None; n];
-    let mut groups = HashMap::new();
-    for &a in &processed.solvent_atoms {
-        let key = (
-            raw.chain_ids[a].as_str(),
-            raw.res_ids[a],
-            raw.insertion_codes[a],
-        );
-        let next = groups.len();
-        solvent_group[a] = Some(*groups.entry(key).or_insert(next));
+    for (m, molecule) in super::water_template::water_molecules(processed, own_water)
+        .iter()
+        .enumerate()
+    {
+        for &a in molecule {
+            solvent_group[a] = Some(m);
+        }
     }
+
+    // A massless site is any solvent atom that is neither O nor H (a template site with no mass,
+    // which a structure writes with no element or with one of its own). It is never bonded:
+    // it sits at a place, not on an atom. The fit in `water_template` counts it the same way.
+    let massless = |i: usize| {
+        let element = raw.elements[i].trim();
+        !(element.eq_ignore_ascii_case("O") || is_hydrogen(element))
+    };
 
     // May a pair of atoms be bonded by distance?
     let distance_allowed = |i: usize, j: usize| -> bool {
         match (solvent_group[i], solvent_group[j]) {
-            (Some(a), Some(b)) => return a == b,
+            (Some(a), Some(b)) => return a == b && !massless(i) && !massless(j),
             (None, None) => {}
             _ => return false,
         }

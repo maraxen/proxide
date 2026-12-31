@@ -142,10 +142,12 @@ pub struct OutputSpec {
     /// force-field residue templates and are otherwise left at
     /// charge=sigma=epsilon=0.0 -- see
     /// `proxide_physics::physics::water::get_water_model` for supported
-    /// names). Default `"TIP3P"`.
+    /// names). Default `None`: the file's own water template when it has
+    /// one, otherwise the built-in `"TIP3P"`. Setting it while the file has
+    /// a water template and the structure has water is an error.
     ///
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
-    pub water_model: String,
+    pub water_model: Option<String>,
     /// If true, `parameterize_md` returns an error instead of a structure
     /// with zeroed parameters when any atom could not be confidently
     /// parameterized (see `unparameterized_atoms` in the output).
@@ -215,7 +217,7 @@ impl Default for OutputSpec {
             allow_unread_elements: false,
             auto_terminal_caps: true,
             missing_residue_mode: MissingResidueMode::Fail,
-            water_model: "TIP3P".to_string(),
+            water_model: None,
             strict_parameterization: false,
             ph: Some(7.0),
             include_b_factors: false,
