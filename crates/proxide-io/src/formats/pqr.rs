@@ -416,6 +416,8 @@ pub fn parse_pqr_reader<R: BufRead>(reader: R) -> Result<RawAtomData, Box<dyn st
         return Err("No atoms found in PQR file".into());
     }
 
+    // PQR has one model; numbered on every atom before any filter can drop one.
+    raw_data.assign_file_ranks(&[])?;
     Ok(raw_data)
 }
 

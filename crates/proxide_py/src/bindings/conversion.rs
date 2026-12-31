@@ -119,6 +119,12 @@ impl ToPyDict for CachedStructure {
             dict.set_item("hetero", per_atom.hetero.clone())?;
         }
 
+        dict.set_item(
+            "residue_file_rank",
+            self.residue_file_rank
+                .as_ref()
+                .map(|v| PyArray1::from_slice_bound(py, v)),
+        )?;
         Ok(dict)
     }
 }
@@ -148,6 +154,12 @@ impl ToPyDict for FormattedAtom37 {
             PyArray1::from_slice_bound(py, &self.occupancies),
         )?;
         dict.set_item("unk_residues", &self.unk_residues)?;
+        dict.set_item(
+            "residue_file_rank",
+            self.residue_file_rank
+                .as_ref()
+                .map(|v| PyArray1::from_slice_bound(py, v)),
+        )?;
         Ok(dict)
     }
 }
@@ -178,6 +190,12 @@ impl ToPyDict for FormattedAtom14 {
             PyArray1::from_slice_bound(py, &self.occupancies),
         )?;
 
+        dict.set_item(
+            "residue_file_rank",
+            self.residue_file_rank
+                .as_ref()
+                .map(|v| PyArray1::from_slice_bound(py, v)),
+        )?;
         Ok(dict)
     }
 }
@@ -198,6 +216,12 @@ impl ToPyDict for FormattedBackbone {
         dict.set_item(
             "chain_index",
             PyArray1::from_slice_bound(py, &self.chain_index),
+        )?;
+        dict.set_item(
+            "residue_file_rank",
+            self.residue_file_rank
+                .as_ref()
+                .map(|v| PyArray1::from_slice_bound(py, v)),
         )?;
         Ok(dict)
     }
@@ -234,6 +258,12 @@ impl ToPyDict for FormattedFull {
         dict.set_item(
             "occupancies",
             PyArray1::from_slice_bound(py, &self.occupancies),
+        )?;
+        dict.set_item(
+            "residue_file_rank",
+            self.residue_file_rank
+                .as_ref()
+                .map(|v| PyArray1::from_slice_bound(py, v)),
         )?;
         Ok(dict)
     }

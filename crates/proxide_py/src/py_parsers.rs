@@ -1157,6 +1157,7 @@ fn process_models(
                     full_per_atom: None,
                     unique_chain_ids: None,
                     unk_residues: Some(ref_formatted.unk_residues.clone()),
+                    residue_file_rank: ref_formatted.residue_file_rank.clone(),
                 })
             } else {
                 None
@@ -1224,6 +1225,7 @@ fn process_models(
                     // (backlog #5684 / debt #2353).
                     unique_chain_ids: None,
                     unk_residues: None,
+                    residue_file_rank: formatted.residue_file_rank.clone(),
                     full_per_atom: Some(formatters::FullPerAtom {
                         atom_residue_ids: formatted.atom_residue_ids.clone(),
                         atom_residue_rows: formatted.atom_residue_rows.clone(),

@@ -74,6 +74,7 @@ INDEX_FIELD_CLASS: dict[str, str] = {
   "b_factors": "per_atom_or_residue",
   "occupancies": "per_atom_or_residue",
   "insertion_codes": "per_atom_or_residue_strings",
+  "residue_file_rank": "per_residue_rank",
   "hetero": "per_atom_bool",
   "molecule_type": "per_atom_param",
   "atom_types": "per_atom_strings",

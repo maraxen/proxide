@@ -17,6 +17,8 @@ use std::collections::HashMap;
 /// Formatted structure in Atom14 representation
 #[derive(Debug)]
 pub struct FormattedAtom14 {
+    /// (N_res,) file rank of each residue, or None when the structure has no file order.
+    pub residue_file_rank: Option<Vec<i32>>,
     /// Source B-factor per slot: flat (N_res * 14); 0.0 where the slot is unplaced (see atom_mask).
     pub b_factors: Vec<f32>,
     /// Source occupancy per slot: flat (N_res * 14); 0.0 where the slot is unplaced.
@@ -150,7 +152,9 @@ impl Atom14Formatter {
             );
         }
 
+        let residue_file_rank = proxide_core::processing::residues::residue_file_ranks(processed)?;
         Ok(FormattedAtom14 {
+            residue_file_rank,
             coordinates,
             atom_mask,
             aatype,

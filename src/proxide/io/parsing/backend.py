@@ -178,6 +178,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_seq = obj.one_hot_sequence[res_mask] if obj.one_hot_sequence is not None else None
     new_residue_names = _slice_seq(obj.residue_names, res_mask)
     new_dihedrals = _slice_if_len(obj.dihedrals, res_mask, len(res_mask))
+    new_residue_file_rank = _slice_if_len(obj.residue_file_rank, res_mask, len(res_mask))
   else:
     # Fallback when a synthetic Full Protein provides atom_chain_ids
     # with empty or unaligned chain_index.
@@ -189,6 +190,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_seq = obj.one_hot_sequence
     new_residue_names = obj.residue_names
     new_dihedrals = obj.dihedrals
+    new_residue_file_rank = obj.residue_file_rank
 
   if is_full:
     n_atoms = obj.coordinates.shape[0]
@@ -313,6 +315,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     one_hot_sequence=new_seq,
     mask=new_mask,
     residue_index=new_res_idx,
+    residue_file_rank=new_residue_file_rank,
     chain_index=new_chain_idx,
     atom_mask=new_atom_mask,
     full_coordinates=new_full_coords,

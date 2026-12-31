@@ -378,6 +378,7 @@ _FULL_PER_ATOM_FIELDS: tuple[str, ...] = (
 _FULL_PER_RESIDUE_FIELDS: tuple[str, ...] = (
   "aatype",
   "residue_index",
+  "residue_file_rank",
   "chain_index",
   "mask",
   "one_hot_sequence",
@@ -396,6 +397,7 @@ _ATOM37_PER_RESIDUE_FIELDS: tuple[str, ...] = (
   "one_hot_sequence",
   "atom_mask",
   "residue_index",
+  "residue_file_rank",
   "chain_index",
   "dihedrals",
   "mapping",
@@ -847,12 +849,12 @@ def _warn_lost_joined_fields(proteins: Sequence[Protein], joined: Protein) -> No
 
   A field the join fills is never named, and a field is named once however many reasons dropped it.
   """
-  # format, source and numbering are None when the inputs differ: that is the join's documented
-  # result for them (main does not warn about them), so they are not named here.
+  # format, source, numbering and residue_file_rank are None when the inputs differ: that is the
+  # join's documented result for them (main does not warn about them), so they are not named here.
   lost = [
     f.name
     for f in dataclasses.fields(Protein)
-    if f.name not in ("format", "source", "numbering")
+    if f.name not in ("format", "source", "numbering", "residue_file_rank")
     and any(getattr(p, f.name) is not None for p in proteins)
     and getattr(joined, f.name) is None
   ]
@@ -1092,6 +1094,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
         | set(meta)
         | {
           "hetero",
+          "residue_file_rank",
           "unk_residues",
           "unplaced_residues",
           "missing_template_atoms",
@@ -1126,6 +1129,8 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
   joined = batched.replace(
     residue_names=all_names,
     insertion_codes=all_codes,
+    # Residues from different inputs have no common file order: the rank is unknown.
+    residue_file_rank=None,
     chain_ids=all_chain_ids,
     hetero=None,
     unk_residues=_concat_res_pairs("unk_residues"),
@@ -1323,6 +1328,12 @@ def _pad_protein(  # noqa: C901
   padded_one_hot = pad_residue_array(protein.one_hot_sequence)
   padded_atom_mask = pad_residue_array(protein.atom_mask)
   padded_residue_index = pad_residue_array(protein.residue_index)
+  # A padded slot has no file rank: -1 marks it, and the mask already marks it as padding.
+  padded_residue_file_rank = (
+    None
+    if protein.residue_file_rank is None
+    else np.pad(np.asarray(protein.residue_file_rank), (0, pad_len), constant_values=-1)
+  )
   padded_chain_index = pad_residue_array(protein.chain_index)
   padded_dihedrals = pad_residue_array(protein.dihedrals)
   padded_mapping = pad_residue_array(protein.mapping)
@@ -1376,6 +1387,7 @@ def _pad_protein(  # noqa: C901
     one_hot_sequence=padded_one_hot,
     atom_mask=padded_atom_mask,
     residue_index=padded_residue_index,
+    residue_file_rank=padded_residue_file_rank,
     chain_index=padded_chain_index,
     dihedrals=padded_dihedrals,
     mapping=padded_mapping,

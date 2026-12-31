@@ -73,6 +73,13 @@ pub struct RawAtomData {
     /// for every other producer, including parm7, whose flag is a heuristic.
     pub hetero_from_records: bool,
 
+    /// Residue file rank of each atom: the position of its residue in the file, from
+    /// 0, counted within its model (waters, ligands and ions count). Set once by a
+    /// reader, on the complete atom list and before any atom is dropped, by
+    /// [`RawAtomData::assign_file_ranks`]. `None` for a source with no file order, and
+    /// after [`RawAtomData::add_atom`] adds an atom, whose residue rank is not known.
+    pub residue_file_rank: Option<Vec<u32>>,
+
     /// Per-atom flag (`ter_before.len() == num_atoms`) that is `true` when an
     /// explicit `TER` record preceded this atom in the source file (including
     /// across a `MODEL`/`ENDMDL` boundary when `TER` preceded `ENDMDL`, debt
@@ -104,6 +111,7 @@ impl RawAtomData {
             num_atoms: 0,
             is_hetatm: Vec::new(),
             hetero_from_records: false,
+            residue_file_rank: None,
             ter_before: Vec::new(),
         }
     }
@@ -129,6 +137,7 @@ impl RawAtomData {
             num_atoms: 0,
             is_hetatm: Vec::with_capacity(capacity),
             hetero_from_records: false,
+            residue_file_rank: None,
             ter_before: Vec::with_capacity(capacity),
         }
     }
@@ -140,6 +149,12 @@ impl RawAtomData {
 
     /// Add an atom to the structure with an explicit `ter_before` flag.
     pub fn add_atom_with_ter(&mut self, atom: AtomRecord, ter_before: bool) {
+        // An atom of a residue that already has atoms here takes that residue's rank. Any
+        // other atom leaves the field unknown: its residue's file position is not known.
+        let rank = self
+            .residue_file_rank
+            .as_ref()
+            .map(|_| self.existing_residue_rank(&atom.chain_id, atom.res_seq, atom.i_code));
         self.coords.push(atom.x);
         self.coords.push(atom.y);
         self.coords.push(atom.z);
@@ -155,6 +170,16 @@ impl RawAtomData {
         self.occupancy.push(atom.occupancy);
         self.is_hetatm.push(atom.is_hetatm);
         self.ter_before.push(ter_before);
+        let kept = match (rank.flatten(), self.residue_file_rank.as_mut()) {
+            (Some(r), Some(ranks)) => {
+                ranks.push(r);
+                true
+            }
+            _ => false,
+        };
+        if !kept {
+            self.residue_file_rank = None;
+        }
 
         // Handle optional fields
         if let Some(charge) = atom.charge {
@@ -170,6 +195,21 @@ impl RawAtomData {
         }
 
         self.num_atoms += 1;
+    }
+
+    /// The file rank of the residue with this key, from its most recent atom here.
+    ///
+    /// Scans backwards, so the usual case (atoms added next to their residue) is short.
+    fn existing_residue_rank(&self, chain_id: &str, res_seq: i32, i_code: char) -> Option<u32> {
+        let ranks = self.residue_file_rank.as_ref()?;
+        (0..self.num_atoms)
+            .rev()
+            .find(|&i| {
+                self.res_ids[i] == res_seq
+                    && self.insertion_codes[i] == i_code
+                    && self.chain_ids[i] == chain_id
+            })
+            .map(|i| ranks[i])
     }
 
     /// Copy atom `src_idx` from `src` into `self` with an explicit `ter_before` flag.
@@ -192,6 +232,13 @@ impl RawAtomData {
         self.occupancy.push(src.occupancy[src_idx]);
         self.is_hetatm.push(src.is_hetatm[src_idx]);
         self.ter_before.push(ter_before);
+        // A copied atom keeps its residue's rank. Destination without ranks stays without them.
+        let rank = src.residue_file_rank.as_ref().map(|ranks| ranks[src_idx]);
+        match (rank, self.residue_file_rank.as_mut()) {
+            (Some(r), Some(dst)) => dst.push(r),
+            (None, Some(_)) => self.residue_file_rank = None,
+            _ => {}
+        }
 
         if let Some(ref c) = src.charges {
             if !c.is_empty() {
@@ -225,8 +272,53 @@ impl RawAtomData {
         self.num_atoms += 1;
     }
 
+    /// Number each atom's residue by its position in the file, counted within its model.
+    ///
+    /// `model_ids` gives the model of each atom, or is empty for a single model. Call this
+    /// once, on the complete atom list a reader produced, before any atom is dropped. Altloc
+    /// resolution, model selection and output filters then keep the rank of every residue
+    /// they keep, so dropping one residue never moves another's rank. A residue is numbered at
+    /// its first atom; its key is (model, chain, residue number, insertion code).
+    pub fn assign_file_ranks(&mut self, model_ids: &[usize]) -> Result<(), String> {
+        if !model_ids.is_empty() && model_ids.len() != self.num_atoms {
+            return Err(format!(
+                "{} model ids given for {} atoms",
+                model_ids.len(),
+                self.num_atoms
+            ));
+        }
+        let mut next_rank: std::collections::HashMap<usize, u32> = std::collections::HashMap::new();
+        let mut rank_of: std::collections::HashMap<(usize, String, i32, char), u32> =
+            std::collections::HashMap::new();
+        let mut ranks = Vec::with_capacity(self.num_atoms);
+        for i in 0..self.num_atoms {
+            let model = model_ids.get(i).copied().unwrap_or(0);
+            let key = (
+                model,
+                self.chain_ids[i].clone(),
+                self.res_ids[i],
+                self.insertion_codes[i],
+            );
+            let rank = match rank_of.get(&key) {
+                Some(&r) => r,
+                None => {
+                    let counter = next_rank.entry(model).or_insert(0);
+                    let r = *counter;
+                    *counter = counter
+                        .checked_add(1)
+                        .ok_or("more residues than fit in a u32 file rank")?;
+                    rank_of.insert(key, r);
+                    r
+                }
+            };
+            ranks.push(rank);
+        }
+        self.residue_file_rank = Some(ranks);
+        Ok(())
+    }
+
     /// Return a filtered copy keeping only atoms where `predicate(atom_idx)` is `true`,
-    /// preserving `hetero_from_records` and propagating `ter_before` across dropped atoms.
+    /// preserving `hetero_from_records`, the residue file ranks and propagating `ter_before` across dropped atoms.
     pub fn filter_atoms<F>(&self, predicate: F) -> RawAtomData
     where
         F: FnMut(usize) -> bool,
@@ -235,6 +327,10 @@ impl RawAtomData {
         let kept_count = keep_mask.iter().filter(|&&k| k).count();
         let mut filtered = RawAtomData::with_capacity(kept_count);
         filtered.hetero_from_records = self.hetero_from_records;
+        filtered.residue_file_rank = self
+            .residue_file_rank
+            .as_ref()
+            .map(|_| Vec::with_capacity(kept_count));
 
         let mut pending_ter = false;
         for (i, &keep) in keep_mask.iter().enumerate() {
