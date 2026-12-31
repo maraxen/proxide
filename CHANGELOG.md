@@ -73,6 +73,16 @@ they exist only in source builds that opt in.
     stays unparameterized, as before.
   - A massless site never gets a bond. Strict mode still lists water bonds and angles without
     parameters, and does not refuse them.
+  - A site is massless only when its element is absent or is `EP` (parm7's extra point). Any other
+    element, including `NA` in a water, is a real atom: the water is listed in
+    `unparameterized_atoms` and the atom gets no massless-site values. The built-in TIP4P-Ew
+    model uses the same rule.
+  - Structure files with massless sites cannot be read at present. PDB, mmCIF and PQR refuse an
+    atom named `M` (or `EP`, `EPW`) with no element: "unknown element symbol". So a structure
+    file with a four- or five-site water, such as one from `amber19/opc.xml` or `tip4pew.xml`,
+    gives unparameterized water (its atoms do not fit the template's sites) and it is listed in
+    `unparameterized_atoms`. Complete four-site water is checked against OpenMM in Rust unit tests
+    built in memory. Formats tested: PDB, mmCIF, PQR. parm7 and mdtraj were not tested.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
   not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal

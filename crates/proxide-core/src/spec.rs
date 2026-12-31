@@ -146,6 +146,10 @@ pub struct OutputSpec {
     /// one, otherwise the built-in `"TIP3P"`. Setting it while the file has
     /// a water template and the structure has water is an error.
     ///
+    /// Limitation: a structure file with massless sites cannot be read at
+    /// present (PDB, mmCIF and PQR refuse an atom named `M` with no element),
+    /// so a four- or five-site water from such a file is unparameterized.
+    ///
     /// Experimental: not covered by proxide's stability guarantee; may change in a minor release.
     pub water_model: Option<String>,
     /// If true, `parameterize_md` returns an error instead of a structure
