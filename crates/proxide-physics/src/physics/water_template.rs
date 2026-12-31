@@ -179,9 +179,16 @@ pub fn misfit_reason(
     hydrogen_sites: &[&WaterSite],
     massless_sites: &[&WaterSite],
     found: (usize, usize, usize),
+    other: &[(String, String)],
 ) -> String {
     let (n_o, n_h, n_m) = found;
     let mut parts = Vec::new();
+    for (name, element) in other {
+        parts.push(format!(
+            "atom {name} has element {element}, which is not a site of template {}",
+            template.name
+        ));
+    }
     if n_o != oxygen_sites.len() || n_h != hydrogen_sites.len() {
         parts.push(format!(
             "the water has {n_o} O and {n_h} H, and the template {} has {} O and {} H",
@@ -368,6 +375,7 @@ mod tests {
             [0.9572, 0.0, 0.0],
             [-0.2397, 0.9266, 0.0],
             [0.0, 0.9, 0.0],
+            [0.0, 0.0, 0.9],
         ];
         sites
             .iter()
@@ -634,15 +642,15 @@ mod tests {
     }
 
     #[test]
-    fn a_water_with_a_site_that_is_not_an_oxygen_or_hydrogen_fits_the_massless_site_by_count() {
-        // A 4-site structure whose fourth atom is written with another element symbol: it fits
-        // the template's massless site by count, as the rule in FR-8 says.
+    fn a_site_with_an_element_other_than_none_or_ep_is_not_a_massless_site() {
+        // "LP" is an element label that is neither absent nor EP: the atom is a real atom of an
+        // unknown kind, and the water does not fit. Nothing is given to it.
         let ff = water_ff(&[("TIP4", FOUR)]);
         let mut atoms = water(FOUR, "HOH", 1, [0.0; 3], true);
         atoms[3].element = "LP".to_string();
         let processed = structure_of(atoms);
-        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
-        assert_eq!(params.charges[3], -0.2);
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, false)).unwrap();
+        assert_eq!(params.unparameterized_atoms, vec![0, 1, 2, 3]);
     }
 
     // ---- FR-8 and FR-10: bonds to massless sites ----
@@ -670,6 +678,158 @@ mod tests {
         let processed = structure_of(atoms);
         let (pairs, _) = template_bonds(&processed, &ff, &opts(None, false));
         assert!(pairs.iter().all(|p| !(p[0] < 4 && p[1] >= 4)), "{pairs:?}");
+    }
+
+    // ---- a site that has an element is never a massless site ----
+
+    /// A sodium written into a water: its name and element are both NA.
+    fn sodium(res: &str, res_seq: i32, hetatm: bool) -> AtomRecord {
+        AtomRecord {
+            is_hetatm: hetatm,
+            ..atom("NA", "NA", res, res_seq, [0.0, 0.5, 0.0])
+        }
+    }
+
+    #[test]
+    fn sodium_in_a_water_through_the_template_is_listed_not_parameterized() {
+        let ff = water_ff(&[("TIP4", FOUR)]);
+        let mut atoms = water(THREE, "HOH", 1, [0.0; 3], true);
+        atoms.push(sodium("HOH", 1, true));
+        let processed = structure_of(atoms);
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, false)).unwrap();
+        assert_eq!(
+            params.unparameterized_atoms,
+            vec![0, 1, 2, 3],
+            "the whole water is listed; the sodium takes no massless-site values"
+        );
+    }
+
+    #[test]
+    fn sodium_in_a_water_through_the_builtin_model_is_listed_not_parameterized() {
+        let ff = water_ff(&[]);
+        let mut atoms = water(THREE, "HOH", 1, [0.0; 3], true);
+        atoms.push(sodium("HOH", 1, true));
+        let processed = structure_of(atoms);
+        let params =
+            parameterize_with_template_bonds(&processed, &ff, &opts(Some("TIP4PEW"), false))
+                .unwrap();
+        assert_eq!(
+            params.unparameterized_atoms,
+            vec![0, 1, 2, 3],
+            "TIP4PEW's virtual site is not given to a sodium"
+        );
+    }
+
+    #[test]
+    fn extra_point_element_is_a_massless_site() {
+        // parm7 writes an extra point as the element EP.
+        let ff = water_ff(&[("TIP4", FOUR)]);
+        let mut atoms = water(FOUR, "HOH", 1, [0.0; 3], true);
+        atoms[3].element = "EP".to_string();
+        let processed = structure_of(atoms);
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_eq!(params.charges[3], -0.2);
+        assert!(params.unparameterized_atoms.is_empty());
+    }
+
+    #[test]
+    fn atom_record_sodium_reason_names_the_atom_and_its_element() {
+        let ff = water_ff(&[("TIP4", FOUR)]);
+        let mut atoms = water(THREE, "HOH", 1, [0.0; 3], false);
+        atoms.push(sodium("HOH", 1, false));
+        let processed = structure_of(atoms);
+        let params = parameterize_with_template_bonds(&processed, &ff, &opts(None, false)).unwrap();
+        let reasons: Vec<&str> = params
+            .unmatched_template_residues
+            .iter()
+            .map(|(_, _, r)| r.as_str())
+            .collect();
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("atom NA") && r.contains("element NA")),
+            "{reasons:?}"
+        );
+    }
+
+    /// OpenMM 8.4 reference values. Command, run from the worktree root with `.venv/bin/python`:
+    /// `openmm.app.ForceField(path)`, one residue named after the template with O-H bonds,
+    /// `createSystem`, then `NonbondedForce.getParticleParameters(i)`. Charge in e, sigma in nm,
+    /// epsilon in kJ/mol. The massless sites are the ones with no element in that file.
+    fn shipped_ff(rel: &str) -> ForceField {
+        let path = format!(
+            "{}/../../src/proxide/assets/{rel}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        proxide_core::forcefield::parse_forcefield_xml(&path).unwrap()
+    }
+
+    fn assert_close(got: f32, want: f32, what: &str) {
+        assert!(
+            (got - want).abs() <= 1e-5 * want.abs().max(1.0),
+            "{what}: got {got}, OpenMM {want}"
+        );
+    }
+
+    #[test]
+    fn complete_tip4pew_from_the_file_gives_openmm_values_on_every_site() {
+        // amber14/tip4pew.xml: O 0.0 / 0.316435 nm / 0.680946 kJ; H 0.52422 / 1.0 / 0;
+        // M -1.04844 / 1.0 / 0.
+        let ff = shipped_ff("openmm_bundled/amber14/tip4pew.xml");
+        let processed = structure_of(water(FOUR, "HOH", 1, [0.0; 3], true));
+        let p = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_close(p.charges[0], 0.0, "O charge");
+        assert_close(p.sigmas[0], 0.316_435, "O sigma");
+        assert_close(p.epsilons[0], 0.680_946, "O epsilon");
+        assert_close(p.charges[1], 0.52422, "H1 charge");
+        assert_close(p.sigmas[1], 1.0, "H1 sigma");
+        assert_close(p.charges[3], -1.04844, "M charge");
+        assert_close(p.sigmas[3], 1.0, "M sigma");
+        assert_close(p.epsilons[3], 0.0, "M epsilon");
+        assert!(p.unparameterized_atoms.is_empty());
+    }
+
+    #[test]
+    fn complete_opc_from_the_file_gives_openmm_values_on_every_site() {
+        // amber19/opc.xml: O 0.0 / 0.3166552081964338 / 0.8903586015920001;
+        // H 0.679142 / 0.08908987181403394 / 0; M -1.358284 / 0.08908987181403394 / 0.
+        let ff = shipped_ff("openmm_bundled/amber19/opc.xml");
+        let processed = structure_of(water(FOUR, "HOH", 1, [0.0; 3], true));
+        let p = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_close(p.sigmas[0], 0.316_655_2, "O sigma");
+        assert_close(p.epsilons[0], 0.890_358_6, "O epsilon");
+        assert_close(p.charges[1], 0.679_142, "H1 charge");
+        assert_close(p.sigmas[1], 0.089_089_87, "H1 sigma");
+        assert_close(p.charges[3], -1.358_284, "M charge");
+        assert_close(p.sigmas[3], 0.089_089_87, "M sigma");
+        assert!(p.unparameterized_atoms.is_empty());
+    }
+
+    #[test]
+    fn complete_tip5p_from_the_file_gives_openmm_values_on_every_site() {
+        // openmm_bundled/tip5p.xml: O 0.0 / 0.312 / 0.66944; H 0.241 / 1.0 / 0;
+        // M1 and M2 -0.241 / 1.0 / 0.
+        let ff = shipped_ff("openmm_bundled/tip5p.xml");
+        let processed = structure_of(water(
+            &[
+                O,
+                H1,
+                H2,
+                Site { name: "M1", ..M },
+                Site { name: "M2", ..M },
+            ],
+            "HOH",
+            1,
+            [0.0; 3],
+            true,
+        ));
+        let p = parameterize_with_template_bonds(&processed, &ff, &opts(None, true)).unwrap();
+        assert_close(p.sigmas[0], 0.312, "O sigma");
+        assert_close(p.epsilons[0], 0.66944, "O epsilon");
+        assert_close(p.charges[1], 0.241, "H1 charge");
+        assert_close(p.charges[3], -0.241, "M1 charge");
+        assert_close(p.charges[4], -0.241, "M2 charge");
+        assert!(p.unparameterized_atoms.is_empty());
     }
 
     // ---- helpers ----

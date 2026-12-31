@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use super::improper::{assign_impropers, ImproperAtom};
 use super::template_match;
-use proxide_core::chem::masses::is_hydrogen;
+use proxide_core::chem::masses::{is_hydrogen, is_massless_element};
 use proxide_core::forcefield::{
     ForceField, GBSAOBCParam, HarmonicAngleParam, HarmonicBondParam, NonbondedException,
     ProperTorsionParam, Topology,
@@ -321,6 +321,13 @@ pub struct ParamOptions {
     /// when the structure has water (`ParamError::UnknownWaterModel`).
     /// Water that does not fit the model's sites is listed in
     /// `unparameterized_atoms`; no other model is ever used for it.
+    ///
+    /// Limitation: a structure file with massless sites (for example an
+    /// `amber19/opc.xml` or `tip4pew.xml` water with an `M` site) cannot be
+    /// read at present. PDB, mmCIF and PQR refuse an atom named `M`, `EP` or
+    /// `EPW` with no element ("unknown element symbol"). Only the Python
+    /// three-atom cases and the in-memory Rust tests exercise complete
+    /// four- and five-site water.
     pub water_model: Option<String>,
     /// If true, return an error instead of `Ok` with zeroed values for the
     /// gaps the call reports: `Err(ParamError::UnparameterizedAtoms)` when
@@ -775,19 +782,24 @@ pub fn parameterize_structure(
         let massless_sites = by_role(super::water_template::SiteRole::Massless);
         for molecule in super::water_template::water_molecules(processed, true) {
             let (mut oxygens, mut hydrogens, mut massless) = (Vec::new(), Vec::new(), Vec::new());
+            // An atom with an element that is neither O, H nor a massless marker is not a site.
+            let mut other: Vec<(String, String)> = Vec::new();
             for &atom_idx in &molecule {
                 let element = processed.raw_atoms.elements[atom_idx].trim().to_uppercase();
                 if element == "O" {
                     oxygens.push(atom_idx);
                 } else if is_hydrogen(&element) {
                     hydrogens.push(atom_idx);
-                } else {
+                } else if is_massless_element(&element) {
                     massless.push(atom_idx);
+                } else {
+                    other.push((processed.raw_atoms.atom_names[atom_idx].clone(), element));
                 }
             }
             let fits = oxygens.len() == oxygen_sites.len()
                 && hydrogens.len() == hydrogen_sites.len()
-                && massless.len() == massless_sites.len();
+                && massless.len() == massless_sites.len()
+                && other.is_empty();
             if !fits {
                 // An ATOM-record water is also a residue: its reason is listed there, as before.
                 if let Some(res_idx) = processed.residue_info.iter().position(|info| {
@@ -802,6 +814,7 @@ pub fn parameterize_structure(
                         &hydrogen_sites,
                         &massless_sites,
                         (oxygens.len(), hydrogens.len(), massless.len()),
+                        &other,
                     );
                     unmatched_template_residues.push((res_idx, info.res_name.clone(), reason));
                 }
@@ -908,7 +921,7 @@ pub fn parameterize_structure(
                             }
                         } else if element == "O" {
                             "O"
-                        } else if model.has_virtual_sites {
+                        } else if model.has_virtual_sites && is_massless_element(&element) {
                             "M"
                         } else {
                             recognized = false;

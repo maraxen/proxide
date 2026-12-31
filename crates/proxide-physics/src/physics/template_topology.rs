@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use proxide_core::chem::masses::is_hydrogen;
+use proxide_core::chem::masses::{is_hydrogen, is_massless_element};
 use proxide_core::forcefield::{Bond, ForceField, Topology};
 use proxide_core::processing::ProcessedStructure;
 use proxide_geometry::geometry::cell_list::find_neighbors_within_cutoff_fast;
@@ -119,13 +119,9 @@ pub fn template_bonds(
         }
     }
 
-    // A massless site is any solvent atom that is neither O nor H (a template site with no mass,
-    // which a structure writes with no element or with one of its own). It is never bonded:
-    // it sits at a place, not on an atom. The fit in `water_template` counts it the same way.
-    let massless = |i: usize| {
-        let element = raw.elements[i].trim();
-        !(element.eq_ignore_ascii_case("O") || is_hydrogen(element))
-    };
+    // A massless site (no element, or EP from parm7) is never bonded: it sits at a place, not on
+    // an atom. An atom with any other element keeps the distance rule inside its own molecule.
+    let massless = |i: usize| is_massless_element(&raw.elements[i]);
 
     // May a pair of atoms be bonded by distance?
     let distance_allowed = |i: usize, j: usize| -> bool {
