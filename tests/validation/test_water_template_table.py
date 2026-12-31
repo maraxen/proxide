@@ -1,0 +1,296 @@
+"""Water from a force-field file's own water template (FR-8 to FR-10, AC-4, AC-5).
+
+The table lists every shipped file that has a water template, found by composition (one O,
+two H and otherwise only massless sites). Its expected result is one of:
+
+- ``refused``: ``load_forcefield`` raises. These are the files the parser refused at 2dabad4.
+- ``parameterized``: three sites. A three-atom water takes the file's charge, sigma and epsilon
+  on each site, and those equal OpenMM's.
+- ``unparameterized``: more than three sites. A three-atom water is listed in
+  ``unparameterized_atoms`` and strict mode raises; a complete water takes the file's values,
+  which equal OpenMM's.
+
+Values are compared in OpenMM's units (nm, kJ/mol) with ``UnitSystem.OpenMM``.
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from proxide import UnitSystem, _proxider
+from proxide.io.parsing.backend import OutputSpec
+
+ASSETS_DIR = Path(__file__).parents[2] / "src" / "proxide" / "assets"
+FF14SB = ASSETS_DIR / "protein.ff14SB.xml"
+SOLVENT_NAMES = ("HOH", "WAT")
+
+# (path under ASSETS_DIR, template residue name, number of sites, expected result)
+TABLE: list[tuple[str, str, int, str]] = [
+    ("charmm/waters_ions_default.xml", "TIP3", 3, "refused"),
+    ("charmm/waters_ions_tip3p_pme_b.xml", "TP3B", 3, "refused"),
+    ("openmm_bundled/amber14/opc.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/amber14/opc3.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber14/spce.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber14/tip3p.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber14/tip3pfb.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber14/tip4pew.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/amber14/tip4pfb.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/amber19/opc.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/amber19/opc3.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber19/spce.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber19/tip3p.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber19/tip3pfb.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/amber19/tip4pew.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/amber19/tip4pfb.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/amoeba2009.xml", "HOH", 3, "refused"),
+    ("openmm_bundled/amoeba2013.xml", "HOH", 3, "refused"),
+    ("openmm_bundled/amoeba2018.xml", "HOH", 3, "refused"),
+    ("openmm_bundled/charmm36/spce.xml", "SPCE", 3, "refused"),
+    ("openmm_bundled/charmm36/tip3p-pme-b.xml", "TP3B", 3, "refused"),
+    ("openmm_bundled/charmm36/tip3p-pme-f.xml", "TP3F", 3, "refused"),
+    ("openmm_bundled/charmm36/tip4p2005.xml", "TP45", 4, "refused"),
+    ("openmm_bundled/charmm36/tip4pew.xml", "TP4E", 4, "refused"),
+    ("openmm_bundled/charmm36/tip5p.xml", "TIP5", 5, "refused"),
+    ("openmm_bundled/charmm36/tip5pew.xml", "TP5E", 5, "refused"),
+    ("openmm_bundled/charmm36/water.xml", "TIP3", 3, "refused"),
+    ("openmm_bundled/charmm36_2024/spce.xml", "SPCE", 3, "refused"),
+    ("openmm_bundled/charmm36_2024/tip3p-pme-b.xml", "TP3B", 3, "refused"),
+    ("openmm_bundled/charmm36_2024/tip3p-pme-f.xml", "TP3F", 3, "refused"),
+    ("openmm_bundled/charmm36_2024/tip4p2005.xml", "TP45", 4, "refused"),
+    ("openmm_bundled/charmm36_2024/tip4pew.xml", "TP4E", 4, "refused"),
+    ("openmm_bundled/charmm36_2024/tip5p.xml", "TIP5", 5, "refused"),
+    ("openmm_bundled/charmm36_2024/tip5pew.xml", "TP5E", 5, "refused"),
+    ("openmm_bundled/charmm36_2024/water.xml", "TIP3", 3, "refused"),
+    ("openmm_bundled/charmm_polar_2013.xml", "SWM4", 5, "refused"),
+    ("openmm_bundled/charmm_polar_2019.xml", "SWM4", 5, "refused"),
+    ("openmm_bundled/charmm_polar_2023.xml", "SWM4", 5, "refused"),
+    ("openmm_bundled/iamoeba.xml", "HOH", 3, "refused"),
+    ("openmm_bundled/opc.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/opc3.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/spce.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/swm4ndp.xml", "HOH", 5, "refused"),
+    ("openmm_bundled/tip3p.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/tip3pfb.xml", "HOH", 3, "parameterized"),
+    ("openmm_bundled/tip4pew.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/tip4pfb.xml", "HOH", 4, "unparameterized"),
+    ("openmm_bundled/tip5p.xml", "HOH", 5, "unparameterized"),
+    ("water/tip3p_standard.xml", "HOH", 3, "parameterized"),
+    ("water/tip4pew_standard.xml", "HOH", 4, "unparameterized"),
+    ("water/tip4pfb_standard.xml", "HOH", 4, "unparameterized"),
+]
+
+
+def _water_template(path: Path) -> tuple[str, list[tuple[str, str]]]:
+    """Name and (site name, element) of the water template of a file, by composition."""
+    root = ET.parse(path).getroot()
+    types = {t.get("name"): t.get("element", "") for t in root.iter("Type")}
+    for res in root.iter("Residue"):
+        atoms = [(a.get("name"), types.get(a.get("type"), "?")) for a in res.iter("Atom")]
+        elements = [element for _, element in atoms]
+        if elements.count("O") == 1 and elements.count("H") == 2 and all(e in ("O", "H", "") for e in elements):
+            return res.get("name"), atoms
+    raise AssertionError(f"no water template in {path}")
+
+
+def _sites(path: Path, n_sites: int) -> tuple[str, list[tuple[str, str]]]:
+    name, atoms = _water_template(path)
+    assert len(atoms) == n_sites, f"{path}: table says {n_sites} sites, file has {len(atoms)}"
+    return name, atoms
+
+
+# A massless site has no element, and PDB cannot write one (an empty element column is read from
+# the atom name, and "M" is not an element). Proxide counts such a site as any atom that is
+# neither O nor H, so helium stands in for it in the structure written here.
+MASSLESS_STAND_IN = "He"
+
+
+def _pdb(path: Path, res_name: str, sites: list[tuple[str, str]]) -> None:
+    """A structure of one HETATM water with the given (name, element) sites."""
+    lines = []
+    for i, (name, element) in enumerate(sites, start=1):
+        if element == "":
+            element = MASSLESS_STAND_IN
+        lines.append(
+            f"HETATM{i:5d} {name:<4s} HOH W   1    "
+            f"{0.5 * i:8.3f}{0.25:8.3f}{0.0:8.3f}  1.00 20.00          {element:>2s}"
+        )
+    lines.append("END")
+    path.write_text("\n".join(lines) + "\n")
+
+
+def _openmm_nonbonded(path: Path, res_name: str, sites: list[tuple[str, str]]) -> np.ndarray:
+    """Charge (e), sigma (nm) and epsilon (kJ/mol) per site, from OpenMM for the same file."""
+    openmm = pytest.importorskip("openmm")
+    from openmm import app, unit
+
+    elements = {"O": app.element.oxygen, "H": app.element.hydrogen}
+    topology = app.Topology()
+    residue = topology.addResidue(res_name, topology.addChain())
+    atoms = [topology.addAtom(name, elements.get(element), residue) for name, element in sites]
+    # The O-H bonds, so that OpenMM matches the template by its graph. A massless site has none.
+    oxygen = next(a for a, (_, element) in zip(atoms, sites) if element == "O")
+    for atom, (_, element) in zip(atoms, sites):
+        if element == "H":
+            topology.addBond(oxygen, atom)
+    system = app.ForceField(str(path)).createSystem(topology)
+    nonbonded = next(f for f in system.getForces() if isinstance(f, openmm.NonbondedForce))
+    values = []
+    for i in range(len(sites)):
+        charge, sigma, epsilon = nonbonded.getParticleParameters(i)
+        values.append(
+            (
+                charge.value_in_unit(unit.elementary_charge),
+                sigma.value_in_unit(unit.nanometer),
+                epsilon.value_in_unit(unit.kilojoule_per_mole),
+            )
+        )
+    return np.asarray(values)
+
+
+def _parse(pdb: Path, path: Path, **options):
+    spec = OutputSpec(
+        parameterize_md=True,
+        remove_solvent=False,
+        force_field=str(path),
+        unit_system=UnitSystem.OpenMM,
+        **options,
+    )
+    return _proxider.parse_structure(str(pdb), spec)
+
+
+def _assert_matches_openmm(result, expected: np.ndarray, atoms: list[int]) -> None:
+    got = np.column_stack(
+        [
+            np.asarray(result["charges"])[atoms],
+            np.asarray(result["sigmas"])[atoms],
+            np.asarray(result["epsilons"])[atoms],
+        ]
+    )
+    np.testing.assert_allclose(got, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_table_lists_every_shipped_water_template():
+    """A file added to, or removed from, the assets must be added to, or removed from, the table."""
+    found = set()
+    for path in ASSETS_DIR.rglob("*.xml"):
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError:
+            continue
+        types = {t.get("name"): t.get("element", "") for t in root.iter("Type")}
+        for res in root.iter("Residue"):
+            elements = [types.get(a.get("type"), "?") for a in res.iter("Atom")]
+            if elements.count("O") == 1 and elements.count("H") == 2 and all(e in ("O", "H", "") for e in elements):
+                found.add(path.relative_to(ASSETS_DIR).as_posix())
+    assert found == {row[0] for row in TABLE}
+
+
+@pytest.mark.parametrize(("rel", "res_name", "n_sites", "expected"), TABLE, ids=[r[0] for r in TABLE])
+def test_file_gives_its_expected_result(tmp_path, rel, res_name, n_sites, expected):
+    path = ASSETS_DIR / rel
+    if expected == "refused":
+        with pytest.raises(ValueError):
+            _proxider.load_forcefield(str(path))
+        return
+
+    template_name, atoms = _sites(path, n_sites)
+    assert template_name == res_name
+    o_sites = [s for s in atoms if s[1] == "O"]
+    h_sites = [s for s in atoms if s[1] == "H"]
+    massless = [s for s in atoms if s[1] not in ("O", "H")]
+
+    if expected == "parameterized":
+        assert not massless, rel
+        for solvent in SOLVENT_NAMES:
+            pdb = tmp_path / f"{solvent}.pdb"
+            _pdb(pdb, solvent, atoms)
+            result = _parse(pdb, path)
+            assert list(result["unparameterized_atoms"]) == []
+            expected_values = _openmm_nonbonded(path, template_name, atoms)
+            _assert_matches_openmm(result, expected_values, list(range(len(atoms))))
+        return
+
+    assert expected == "unparameterized", rel
+    assert massless, rel
+    # A three-atom water against this template is listed, and strict mode refuses it.
+    three = [o_sites[0], h_sites[0], h_sites[1]]
+    pdb = tmp_path / "three.pdb"
+    _pdb(pdb, "HOH", three)
+    result = _parse(pdb, path)
+    assert list(result["unparameterized_atoms"]) == [0, 1, 2]
+    with pytest.raises(ValueError, match="could not be parameterized"):
+        _parse(pdb, path, strict_parameterization=True)
+
+    # A complete water, every site included, takes the file's values.
+    for solvent in SOLVENT_NAMES:
+        pdb = tmp_path / f"complete-{solvent}.pdb"
+        _pdb(pdb, solvent, atoms)
+        result = _parse(pdb, path, strict_parameterization=True)
+        assert list(result["unparameterized_atoms"]) == []
+        expected_values = _openmm_nonbonded(path, template_name, atoms)
+        _assert_matches_openmm(result, expected_values, list(range(len(atoms))))
+
+
+def test_swm4ndp_template_with_a_massful_site_is_refused_when_the_structure_has_water(tmp_path):
+    """swm4ndp's site OD has mass. It is refused only once the file is read past its Drude force."""
+    path = ASSETS_DIR / "openmm_bundled" / "swm4ndp.xml"
+    _, atoms = _sites(path, 5)
+    pdb = tmp_path / "swm4ndp.pdb"
+    _pdb(pdb, "HOH", atoms)
+    with pytest.raises(ValueError, match=r"OD.*HOH|HOH.*OD"):
+        _proxider.parse_structure(
+            str(pdb),
+            OutputSpec(parameterize_md=True, remove_solvent=False, force_field=str(path), allow_unread_elements=True),
+        )
+
+
+def test_water_model_with_a_file_template_is_refused_and_both_names_are_given(tmp_path):
+    path = ASSETS_DIR / "openmm_bundled" / "amber14" / "tip3p.xml"
+    _, atoms = _sites(path, 3)
+    pdb = tmp_path / "water.pdb"
+    _pdb(pdb, "HOH", atoms)
+    with pytest.raises(ValueError, match="water_model") as info:
+        _parse(pdb, path, water_model="TIP3P")
+    assert "HOH" in str(info.value)
+    assert "remove one" in str(info.value)
+
+
+def test_unknown_water_model_is_refused_when_the_structure_has_water(tmp_path):
+    pdb = tmp_path / "water.pdb"
+    _pdb(pdb, "HOH", [("O", "O"), ("H1", "H"), ("H2", "H")])
+    with pytest.raises(ValueError, match="XYZ"):
+        _parse(pdb, FF14SB, water_model="XYZ")
+
+
+def test_protein_with_water_and_ff14sb_is_unchanged(tmp_path):
+    """ff14SB has no water template: its protein values are the same with water in the file, and
+    the water is the built-in model, as before."""
+    protein = """\
+ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00 20.00           N
+ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00 20.00           C
+ATOM      3  C   ALA A   1       2.009   1.420   0.000  1.00 20.00           C
+ATOM      4  O   ALA A   1       1.251   2.390   0.000  1.00 20.00           O
+ATOM      5  CB  ALA A   1       1.978  -0.760   1.230  1.00 20.00           C
+END
+"""
+    water = """\
+HETATM    6  O   HOH W   1      20.000   0.000   0.000  1.00 20.00           O
+HETATM    7  H1  HOH W   1      20.957   0.000   0.000  1.00 20.00           H
+HETATM    8  H2  HOH W   1      19.760   0.927   0.000  1.00 20.00           H
+END
+"""
+    alone = tmp_path / "alone.pdb"
+    alone.write_text(protein)
+    both = tmp_path / "both.pdb"
+    both.write_text(protein.replace("END\n", "") + water)
+
+    spec = dict(parameterize_md=True, remove_solvent=False, force_field=str(FF14SB))
+    a = _proxider.parse_structure(str(alone), OutputSpec(**spec))
+    b = _proxider.parse_structure(str(both), OutputSpec(**spec))
+    for key in ("charges", "sigmas", "epsilons"):
+        np.testing.assert_array_equal(np.asarray(b[key])[:5], np.asarray(a[key])[:5], err_msg=key)
+    np.testing.assert_allclose(np.asarray(b["charges"])[5], -0.834, atol=1e-3)
