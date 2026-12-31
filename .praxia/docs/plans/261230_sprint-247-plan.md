@@ -69,7 +69,11 @@ PR 2a, backlog 7587 (debts 4616 and 4604):
 
 PR 2a2 (debt 4681), added 2026-12-30 by owner decision, after PR 2a and before PR 2b:
 
-- FR-6a: with `parameterize_md`, the bonds of a residue that matches a force-field template come from the template, with peptide links and disulfides added as OpenMM adds them. Distances are used only for residues without a template. Before, all bonds came from distances (`generate_topology`, factor 1.3), which on lysozyme 1LYZ gave 26 bonds OpenMM does not have and missed 6.
+- FR-6a: with `parameterize_md`, the bonds of a residue that matches a force-field template come from the template, with links between residues added by the rules below. Distances are used only for residues without a template. Before, all bonds came from distances (`generate_topology`, factor 1.3), which on lysozyme 1LYZ gave 26 bonds OpenMM does not have and missed 6.
+  - Refinement during implementation (2026-12-30): a residue whose distance bonds form its template's graph, with each atom at the place of an equivalent template atom, keeps them. Every other residue gets the template's bonds by name and is listed with the reason. Heavy atoms of two residues within bonding distance that no rule bonds are listed too. Strict mode lists, but does not refuse, bonds and angles inside water molecules.
+  - Links (owner decision, 2026-12-30): two consecutive residues of a chain are linked when C to N is under 1.341 x 1.5 = 2.01 Å (nucleic acids: O3' to P under 1.6 x 1.5 = 2.4 Å). This is gemmi's rule (`gemmi/polyheur.hpp`, `in_peptide_bond_distance` and `in_nucleotide_bond_distance`). OpenMM links them at any distance; proxide leaves a chain gap open and reports it. Disulfides follow OpenMM's `Topology.createDisulfideBonds`.
+  - A bond that touches a residue without a template still comes from distances.
+- FR-6b (owner decision, 2026-12-30): strict mode refuses a structure with a bond or angle that has no parameters, as it refuses missing charges and Lennard-Jones values. Non-strict mode still lists them.
 
 PR 2b, backlog 7588 (debt 4600):
 
@@ -86,6 +90,7 @@ Acceptance. OpenMM is an optional dependency, so each check below must be shown 
 
 - AC-1: with `amber14/protein.ff14SB.xml` and `amber14/protein.ff15ipq.xml`, on committed, well-formed structures with all hydrogens that together contain all 20 amino acids, HID, HIE, HIP, a disulfide and both chain ends: the sets of bonds and of angles by atom name equal OpenMM's in both directions (`constraints=None`, `rigidWater=False`), none is missing a parameter, and each parameter agrees within 1e-5 relative.
 - AC-1a, for PR 2a2: the comparison of AC-1 also holds on lysozyme 1LYZ with hydrogens, whose geometry is strained. PR 2a does not have to pass it.
+- AC-1b, for PR 2a2: a chain gap stays open and is reported; two atoms of different residues in close contact get no bond; strict mode raises on a missing bond or angle parameter; AC-2 still passes unchanged.
 - AC-2: before PR 2a changes any code, it commits a baseline. The baseline is recorded with the code of the 0.3.2 tag, or of `2dabad4` if the PR starts earlier, and the commit is named in the file: bonds, angles, torsions, charges, sigma, epsilon and 1-4 rows for named structures with the root `protein.ff14SB.xml` and `protein.ff19SB.xml`. After each PR of the track they are equal bit for bit.
 - AC-3: type-then-class, class-then-type, and a class entry whose name is also a type give OpenMM's sigma and epsilon through both `parse_structure` and `load_force_field`.
 - AC-4: a checked-in table lists every shipped file with a water template and its expected result: refused at load, parameterized, or unparameterized. For each three-site file that loads, one water gives the charge, sigma and epsilon that OpenMM gives; WAT is tested as well as HOH. For each larger one, a three-atom water is listed as unparameterized and strict mode raises, and a complete water with every site gives OpenMM's charge, sigma and epsilon on each site. A file that changes column fails the test; the refused files are those refused at `2dabad4`. A protein with water and the root `protein.ff14SB.xml` is unchanged.

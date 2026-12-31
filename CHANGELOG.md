@@ -25,6 +25,29 @@ they exist only in source builds that opt in.
   class its class, and the last matching entry in document order decides, as for charges. The
   parameter loader uses the same resolution.
 - `CHARMM IC` (`proxide-rotlib`) refuses a bond or angle keyed by type, and names the entry.
+- **With `parameterize_md=True`, bonds follow the residue templates, not distances alone** (debt
+  4681). This affects the bonds, angles, dihedrals and 1-4 pairs of strained structures. False bonds
+  from close contacts are gone, and a stretched bond
+  inside a residue is kept if the template names both atoms.
+  - A residue whose distance bonds fit its template keeps them. Any other residue gets the
+    template's bonds, by atom name, and is listed in `unmatched_template_residues` with the reason.
+    When equivalent atoms have swapped names (CD1 and CD2 of PHE), the residue still fits: it keeps
+    its real bonds and is not listed. OpenMM bonds such atoms by name.
+  - Consecutive residues of a chain are linked when C to N is under 2.01 Å, or O3' to P under
+    2.4 Å (gemmi's limits). A chain gap stays open and both residues are listed, as before.
+    OpenMM links them at any distance.
+  - Disulfides follow OpenMM's rule: CYS or CYX without HG, SG to SG under 3.0 Å, one per SG.
+  - No other bond is made between two residues with templates. The closing bond of a cyclic
+    peptide and sidechain crosslinks, which distances used to find, are no longer made. Both
+    residues are listed, with the two atoms.
+  - Atoms the template does not name, residues without a template, ligands and ions keep distance
+    bonds. Water is bonded only inside its own molecule.
+- **Strict mode refuses missing bond and angle parameters.** With `parameterize_md=True` and
+  `strict_parameterization=True`, a bond or angle with no force-field entry now raises
+  `ValueError`, as a missing charge or Lennard-Jones value does. Bonds and angles inside water
+  molecules are listed but not refused, because water parameters come from the water model.
+  Without strict mode they are all listed in `missing_bond_params` and `missing_angle_params`, as
+  before.
 - The Python force-field data gains parallel `kinds` fields on the bond and angle parameters
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
   not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal
@@ -35,15 +58,7 @@ they exist only in source builds that opt in.
 - `scripts/validation/md_param_baseline.py` and `tests/data/md_param_baseline_v0.3.2.npz`: the MD
   parameters of three named structures with `protein.ff14SB.xml` and `protein.ff19SB.xml`,
   recorded at the 0.3.2 tag and compared bit for bit by a test.
-- `tests/data/ac1/` and `scripts/validation/make_ac1_structures.py`: well-formed structures with all hydrogens (1CRN with its disulfides, HID, HIE and HIP copies of 1UBQ). A test checks that their bonds and angles equal OpenMM's for `amber14` ff14SB and ff15ipq. Strained lysozyme 1LYZ is a strict xfail until debt 4681 is fixed.
-
-### Known problems
-
-- Bonds and angles are still inferred from geometry for the parameterization path, so a close
-  contact can add a bond that OpenMM, which uses the residue templates, does not make, and a
-  stretched bond can be lost (debt 4681, see Known problems under 0.3.2). A false bond can get
-  parameters, and then nothing lists it. With type-keyed files such as `protein.ff14SB.xml` under
-  `amber14/` this is new: in 0.3.2 all their bonds were listed in `missing_bond_params`.
+- `tests/data/ac1/` and `scripts/validation/make_ac1_structures.py`: well-formed structures with all hydrogens (1CRN with its disulfides, HID, HIE and HIP copies of 1UBQ). A test checks that their bonds and angles equal OpenMM's for `amber14` ff14SB and ff15ipq. Strained lysozyme 1LYZ is checked as well.
 
 ## [0.3.2] - 2026-12-30
 

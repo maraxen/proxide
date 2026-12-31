@@ -359,8 +359,11 @@ class Protein:
   # (residue index, residue name, reason) for every residue whose template index is not a full
   # bond-graph match (OpenMM's residue match). Where the match failed, its atoms keep the
   # name-based index, a weaker ordering. Where it succeeded with external bonds ignored (a chain
-  # gap or open end), the graph index is kept and the reason says so. None means unknown; () means
-  # every residue with a template matched fully.
+  # gap or open end), the graph index is kept and the reason says so. Two more
+  # cases are listed. "bonds taken from the template by atom name": the distances do not fit the
+  # template, so check the atom names and positions. "is not bonded to it": a heavy atom is within
+  # bonding distance of another residue, by a clash or a crosslink that no rule bonds.
+  # None means unknown; () means every residue with a template matched fully.
   unmatched_template_residues: tuple[tuple[int, str, str], ...] | None = struct.field(
     default=None, pytree_node=False
   )
