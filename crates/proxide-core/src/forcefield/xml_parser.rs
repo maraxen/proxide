@@ -462,7 +462,7 @@ const HARMLESS_CHILDREN: &[(&str, &str)] = &[
 /// Children that say a parameter comes from the residue template. Harmless only when `name` is
 /// `charge`: proxide reads the charge of a `NonbondedForce` from its `Atom` entries and the template
 /// (see `parse_nonbonded`), and reads no other attribute that way. GBSA radii and scales come from
-/// the `Atom` entries of the `GBSAOBCForce`; its own charges are not read.
+/// the `Atom` entries of the `GBSAOBCForce`; its charges are only compared (`gbsa_charge_conflicts`).
 const CHARGE_FROM_RESIDUE: &[(&str, &str)] = &[
     ("NonbondedForce", "UseAttributeFromResidue"),
     ("GBSAOBCForce", "UseAttributeFromResidue"),

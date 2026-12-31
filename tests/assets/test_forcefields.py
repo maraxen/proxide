@@ -407,7 +407,8 @@ def test_get_gbsa_params_raises_when_there_are_no_gbsa_values() -> None:
     no_gbsa = dataclasses.replace(
         ff, atom_params=dataclasses.replace(ff.atom_params, radii=None, scales=None)
     )
-    with pytest.raises(ValueError, match="no GBSA values"):
+    no_gbsa = dataclasses.replace(no_gbsa, source_files=["some_file.xml"])
+    with pytest.raises(ValueError, match="no GBSA values in some_file.xml"):
         no_gbsa.get_gbsa_params("ALA", "N")
 
 

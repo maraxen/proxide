@@ -138,22 +138,16 @@ def _raise_missing_gbsa_atoms(protein: Any, missing: Any) -> None:
   """Raise, naming the first few atoms with no GBSA entry for their type, and the total."""
   indices = [int(i) for i in np.asarray(missing).ravel()]
   names = protein.atom_names
-  res_of = protein.atom_res_index
-  res_names = protein.residue_names
+  types = protein.atom_types
   shown = []
   for i in indices[:5]:
-    name = str(names[i]).strip() if names is not None and i < len(names) else f"#{i}"
-    res = ""
-    if res_of is not None and res_names is not None and i < len(res_of):
-      r = int(res_of[i])
-      if r < len(res_names):
-        res = f" in {res_names[r]} (residue {r})"
-    shown.append(f"atom {name}{res}")
+    name = f" {str(names[i]).strip()}" if names is not None and i < len(names) else ""
+    atom_type = str(types[i]).strip() if types is not None and i < len(types) else ""
+    shown.append(f"atom{name} (index {i}, {f'type {atom_type}' if atom_type else 'no type'})")
   raise ValueError(
     f"Protein.to_openmm_system: {len(indices)} atoms have no GBSA entry for their atom type in a "
-    f"force field that has GBSA entries (missing_gbsa_atoms), e.g. {'; '.join(shown)}. The "
-    "file gives GBSA entries for other atom types, so these atoms have no radius or scale; "
-    "refusing to export them as if they had one."
+    f"force field that has GBSA entries (missing_gbsa_atoms), e.g. {'; '.join(shown)}. They have "
+    "no radius or scale; refusing to export."
   )
 
 

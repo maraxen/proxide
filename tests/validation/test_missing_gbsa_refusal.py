@@ -115,8 +115,10 @@ def test_one_atom_without_an_entry_gives_none_and_lists_that_atom(tmp_path: Path
 def test_strict_parameterization_refuses_and_names_the_list(tmp_path: Path) -> None:
     types = [t for t in _type_names(_ff14sb_text()) if t != "protein-N"]
     ff_path = str(_ff_with_gbsa(tmp_path / "strict.xml", types))
-    with pytest.raises(ValueError, match="missing_gbsa_atoms"):
+    with pytest.raises(ValueError, match="missing_gbsa_atoms") as info:
         _parse(ff_path, strict_parameterization=True)
+    for part in ("strict", "type protein-N", "atom N in "):
+        assert part in str(info.value)
 
 
 @requires_optional("openmm", extra="openmm")
@@ -142,8 +144,10 @@ def test_openmm_export_refuses_and_names_the_list(tmp_path: Path) -> None:
         use_jax=False,
     )
     assert len(protein.missing_gbsa_atoms) > 0
-    with pytest.raises(ValueError, match="missing_gbsa_atoms"):
+    first = int(protein.missing_gbsa_atoms[0])
+    with pytest.raises(ValueError, match="missing_gbsa_atoms") as info:
         protein.to_openmm_system()
+    assert f"atom N (index {first}, type protein-N)" in str(info.value)
 
     unknown = dataclasses.replace(protein, missing_gbsa_atoms=None)
     with pytest.raises(ValueError, match="unknown"):

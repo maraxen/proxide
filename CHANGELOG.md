@@ -57,8 +57,9 @@ they exist only in source builds that opt in.
   values for the atoms that matched; it is now unparameterized as a whole. The water
   template is found by its shape, not its name: one O, two H and otherwise only massless sites. It
   serves the residue names HOH, WAT, TIP3, SOL, DOD, D2O and HDO. Its charges, Lennard-Jones
-  values, atom types and classes are used. This affects structures with water parameterized against one of the 25 loadable water files under
-  `src/proxide/assets` (for example `amber14/tip3p.xml`, `amber19/spce.xml`, `water/tip4pew_standard.xml`).
+  values, atom types and classes are used. This affects structures with water parameterized
+  against one of the 25 loadable water files under `src/proxide/assets` (for example
+  `amber14/tip3p.xml`, `amber19/spce.xml`, `water/tip4pew_standard.xml`).
   - To keep the built-in water, parameterize against a file with no water template, such as
     `protein.ff14SB.xml`. Its HETATM water still gets the built-in model, as before.
   - `water_model` now defaults to `None` (it was `"TIP3P"`). `None` means the file's template when
@@ -78,7 +79,8 @@ they exist only in source builds that opt in.
     (`swm4ndp.xml`'s OD) raises when the structure has water. That file already
     refuses to load by default.
   - A water whose atoms do not fit its template (for example three atoms against the four sites of
-    TIP4P-Ew) is listed in `unparameterized_atoms`. Strict mode raises. No other model is used for it.
+    TIP4P-Ew) is listed in `unparameterized_atoms`. Strict mode raises. No other model is used
+    for it.
   - ATOM-record water with a water template is parameterized from it. Without one, it is handled as
     before.
   - A massless site never gets a bond. Strict mode still lists water bonds and angles without
@@ -99,18 +101,20 @@ they exist only in source builds that opt in.
   to a loaded one.
 - **GBSA entries match an atom by its type only, and an atom with no entry has no radius** (debt
   4436). A `<GBSAOBCForce>` entry that names a class no longer applies to the atoms of that class:
-  give it one entry per type. When some atom has no entry for its type, `radii` and
-  `gbsa_scales` (and `radii_by_id` and `scales_by_id` of `load_force_field`) are None, not 0.0,
-  and the atoms are listed in `missing_gbsa_atoms`. Water counts: the built-in TIP3P water has no
-  GBSA entry, so it is listed. `strict_parameterization=True` and `Protein.to_openmm_system` raise
-  on that list, naming it. A file with no GBSA entries gives None and an empty list, and nothing
-  raises. `get_gbsa_params` raises when there are no values. Check for None before you read the
-  radii.
+  give it one entry per type. When some atom has no entry for its type, `Protein.radii` and
+  `Protein.gbsa_scales` are None for the whole structure, where that atom had 0.0 before, and
+  `Protein.missing_gbsa_atoms` lists the atoms. Water counts: the built-in TIP3P water has no GBSA
+  entry, so it is listed. Strict parameterization and `Protein.to_openmm_system` raise on that
+  list. With a file that has no GBSA entries, the list is empty and neither raises.
+  `to_openmm_system` also raises when the list is None (unknown), as for the other lists.
+- `load_force_field` gives None for `radii_by_id` and `scales_by_id` when the file has no GBSA
+  entries, or not one for every template atom; it gave arrays with 0.0 before. `get_gbsa_params`
+  raises then.
 - **A GBSA charge that disagrees with the force field is refused at load** (debt 4601). A `charge`
-  on a `<GBSAOBCForce><Atom>` that differs, as a number, from the `<NonbondedForce>` charge of its
-  type, or from the charge of a residue-template atom of that type, raises and names the types and
-  the file. Equal numbers written differently ("0.50" and "0.5") agree. An entry with no `charge`
-  has nothing to compare and loads as before, as do the four shipped implicit files.
+  on a `<GBSAOBCForce><Atom>` must equal, as a number, the charge that proxide uses for its type:
+  the `<NonbondedForce>` charge, or the residue template's where `<NonbondedForce>` gives none.
+  The error names the types and the file. An entry with no `charge` loads as before, as do the
+  four shipped files under `implicit/`.
 
 ### Added
 

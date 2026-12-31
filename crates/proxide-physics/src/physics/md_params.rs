@@ -61,10 +61,16 @@ pub enum ParamError {
     MissingAngleParams(usize),
 
     #[error(
-        "{0} atom(s) have no GBSA entry in a force field that has GBSA entries (strict mode); \
-         see the `missing_gbsa_atoms` report for indices"
+        "{count} atom(s) have no GBSA entry for their type in force field {force_field}, which has \
+         GBSA entries (strict mode), for example {atoms}; without strict mode, \
+         `missing_gbsa_atoms` lists all of them"
     )]
-    MissingGbsa(usize),
+    MissingGbsa {
+        count: usize,
+        force_field: String,
+        /// The first few atoms, with residue and type.
+        atoms: String,
+    },
 
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
@@ -1049,7 +1055,29 @@ pub fn parameterize_structure(
             n_atoms
         );
         if options.strict {
-            return Err(ParamError::MissingGbsa(missing_gbsa_atoms.len()));
+            let raw = &processed.raw_atoms;
+            let atoms: Vec<String> = missing_gbsa_atoms
+                .iter()
+                .take(5)
+                .map(|&i| {
+                    let atom_type = match atom_types[i].as_str() {
+                        "" => "no type".to_string(),
+                        known => format!("type {known}"),
+                    };
+                    format!(
+                        "atom {} in {} {} of chain {} ({atom_type})",
+                        raw.atom_names[i].trim(),
+                        raw.res_names[i].trim(),
+                        raw.res_ids[i],
+                        raw.chain_ids[i].trim(),
+                    )
+                })
+                .collect();
+            return Err(ParamError::MissingGbsa {
+                count: missing_gbsa_atoms.len(),
+                force_field: ff.name.clone(),
+                atoms: atoms.join("; "),
+            });
         }
     }
 
@@ -3038,8 +3066,16 @@ mod tests {
         };
         let err = parameterize_structure(&s, &topology, &ff, &strict)
             .expect_err("strict mode must refuse an atom without a GBSA entry");
-        assert!(matches!(err, ParamError::MissingGbsa(1)), "{err:?}");
-        assert!(err.to_string().contains("missing_gbsa_atoms"), "{err}");
+        let msg = err.to_string();
+        for part in [
+            "missing_gbsa_atoms",
+            "1 atom(s)",
+            "CA in XXX",
+            "type CX",
+            &ff.name,
+        ] {
+            assert!(msg.contains(part), "{part} is not in: {msg}");
+        }
     }
 
     #[test]

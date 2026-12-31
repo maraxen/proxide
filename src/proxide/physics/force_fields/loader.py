@@ -151,9 +151,10 @@ class FullForceField:
     radii = self.atom_params.radii
     scales = self.atom_params.scales
     if radii is None or scales is None:
+      source = ", ".join(self.source_files) or "this force field"
       raise ValueError(
-        f"{residue}:{atom} has no GBSA values: the force field gives no GBSA entry for every "
-        "atom type, or has no GBSA entries at all"
+        f"{residue}:{atom}: no GBSA values in {source}. "
+        "The file has no GBSA entries, or some atom of its residue templates has none for its type"
       )
     return float(radii[atom_id]), float(scales[atom_id])
 
