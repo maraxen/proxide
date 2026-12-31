@@ -13,6 +13,8 @@ const BACKBONE_ATOMS: [&str; 4] = ["N", "CA", "C", "O"];
 /// Formatted structure in backbone-only representation
 #[derive(Debug)]
 pub struct FormattedBackbone {
+    /// (N_res,) file rank of each residue, or None when the structure has no file order.
+    pub residue_file_rank: Option<Vec<i32>>,
     pub coordinates: Vec<f32>,   // Flat (N_res * 4 * 3)
     pub atom_mask: Vec<f32>,     // Flat (N_res * 4)
     pub aatype: Vec<i8>,         // (N_res,) residue type indices
@@ -86,7 +88,9 @@ impl BackboneFormatter {
             }
         }
 
+        let residue_file_rank = proxide_core::processing::residues::residue_file_ranks(processed)?;
         Ok(FormattedBackbone {
+            residue_file_rank,
             coordinates,
             atom_mask,
             aatype,
