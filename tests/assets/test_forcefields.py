@@ -1,5 +1,6 @@
 """Tests for force field loading and component access."""
 
+import dataclasses
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -398,6 +399,16 @@ def test_no_invented_lennard_jones_getters_raise() -> None:
         ff.get_lj_params("GLY", "CA")
     with pytest.raises(ValueError, match="GLY:CA is not in this force field"):
         ff.get_gbsa_params("GLY", "CA")
+
+
+def test_get_gbsa_params_raises_when_there_are_no_gbsa_values() -> None:
+    """A force field whose radii and scales are None gives no GBSA value: the getter raises."""
+    ff = create_minimal_force_field()
+    no_gbsa = dataclasses.replace(
+        ff, atom_params=dataclasses.replace(ff.atom_params, radii=None, scales=None)
+    )
+    with pytest.raises(ValueError, match="no GBSA values"):
+        no_gbsa.get_gbsa_params("ALA", "N")
 
 
 # --- Sections the loader must refuse (sp236 review B1) --------------------------

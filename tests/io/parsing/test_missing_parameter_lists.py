@@ -51,6 +51,7 @@ def test_missing_parameter_lists_match_rust(tmp_path):
   assert charge and nonbonded and bond and angle, "each list must be non-empty to mean anything"
   assert list(protein.missing_charge_atoms) == charge
   assert list(protein.missing_nonbonded_atoms) == nonbonded
+  assert list(protein.missing_gbsa_atoms) == [], "the edited force field has no GBSA entries"
   # Bonds and angles touching a residue whose template variant the test cannot read (HIS is
   # HID, HIE or HIP in the parser's choice) are left out of the comparison on both sides.
   known_bonds = _fully_known(bonds, atom_class_all)
@@ -79,6 +80,7 @@ def test_missing_parameter_lists_match_rust_after_chain_filter(tmp_path):
 
   assert list(protein.missing_charge_atoms) == charge, "indices must start at chain B's first atom"
   assert list(protein.missing_nonbonded_atoms) == nonbonded
+  assert list(protein.missing_gbsa_atoms) == [], "the edited force field has no GBSA entries"
   assert protein.missing_bond_params is None
   assert protein.missing_angle_params is None
 
@@ -90,11 +92,14 @@ def test_missing_parameter_lists_none_without_force_field(tmp_path):
 
   assert protein.missing_charge_atoms is None
   assert protein.missing_nonbonded_atoms is None
+  assert protein.missing_gbsa_atoms is None
   assert protein.missing_bond_params is None
   assert protein.missing_angle_params is None
 
 
-@pytest.mark.parametrize("field", ["missing_charge_atoms", "missing_nonbonded_atoms"])
+@pytest.mark.parametrize(
+  "field", ["missing_charge_atoms", "missing_nonbonded_atoms", "missing_gbsa_atoms"]
+)
 def test_missing_atom_lists_in_atom37_index_the_flat_atoms(tmp_path, field):
   """Atom37 keeps the flat per-atom charges, so its atom lists index the same atoms as Full."""
   forcefield = _edited_forcefield(tmp_path)
@@ -105,6 +110,7 @@ def test_missing_atom_lists_in_atom37_index_the_flat_atoms(tmp_path, field):
   expected = {
     "missing_charge_atoms": charge_a + [n_a + i for i in charge_a],
     "missing_nonbonded_atoms": nonbonded_a + [n_a + i for i in nonbonded_a],
+    "missing_gbsa_atoms": [],
   }[field]
   protein = next(
     iter(
@@ -162,6 +168,7 @@ def test_missing_atom_lists_after_an_atom37_chain_filter_are_unknown(tmp_path):
 
   assert protein.missing_charge_atoms is None
   assert protein.missing_nonbonded_atoms is None
+  assert protein.missing_gbsa_atoms is None
 
 
 def test_remap_of_an_unknown_atom_list_stays_unknown():

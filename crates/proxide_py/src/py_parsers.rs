@@ -1818,6 +1818,9 @@ fn process_models(
         )?;
         dict_bound.set_item("missing_bond_params", params.missing_bond_params.clone())?;
         dict_bound.set_item("missing_angle_params", params.missing_angle_params.clone())?;
+        // GBSA atoms with no entry for their type, water included. Present whenever the parameterizer
+        // ran; empty for a file without GBSA entries, where radii and scales are absent (FR-12).
+        dict_bound.set_item("missing_gbsa_atoms", params.missing_gbsa_atoms.clone())?;
     }
 
     // --- GAFF Typing (if requested) ---

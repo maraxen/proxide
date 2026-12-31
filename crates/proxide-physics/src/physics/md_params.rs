@@ -60,6 +60,12 @@ pub enum ParamError {
     )]
     MissingAngleParams(usize),
 
+    #[error(
+        "{0} atom(s) have no GBSA entry in a force field that has GBSA entries (strict mode); \
+         see the `missing_gbsa_atoms` report for indices"
+    )]
+    MissingGbsa(usize),
+
     #[error("topology {term} term {indices:?} references atom index >= n_atoms ({n_atoms})")]
     TopologyIndexOutOfRange {
         term: &'static str,
@@ -294,6 +300,9 @@ pub struct MDParameters {
     pub missing_bond_params: Vec<usize>,
     /// Indices into `angles` with no force-field angle entry.
     pub missing_angle_params: Vec<usize>,
+    /// Atoms with no GBSA entry for their atom type. Solvent counts. Empty when the force field
+    /// has no GBSA entries, then `radii` and `scales` are None without a refusal (FR-12).
+    pub missing_gbsa_atoms: Vec<usize>,
     /// Proper dihedrals that matched no force-field entry. These are not in
     /// `dihedrals`. A match whose terms all have k = 0 is not listed.
     pub unmatched_proper_dihedrals: Vec<[usize; 4]>,
@@ -453,16 +462,13 @@ pub fn parameterize_structure(
 
     // GBSA if available
     let has_gbsa = !ff.gbsa_obc_params.is_empty();
-    let mut radii = if has_gbsa {
-        Some(vec![0.0f32; n_atoms])
-    } else {
-        None
-    };
-    let mut scales = if has_gbsa {
-        Some(vec![0.0f32; n_atoms])
-    } else {
-        None
-    };
+    // Filled per atom where an entry matches its type (FR-12). `has_gbsa_entry` records which
+    // atoms got one; the list of atoms without one is decided after every fill, and `radii` and
+    // `scales` are returned only when that list is empty. The 0.0 here is never returned for a
+    // missing value.
+    let mut radii = vec![0.0f32; n_atoms];
+    let mut scales = vec![0.0f32; n_atoms];
+    let mut has_gbsa_entry = vec![false; n_atoms];
 
     // Build lookup tables
     let gbsa_map = build_gbsa_map(&ff.gbsa_obc_params);
@@ -667,22 +673,11 @@ pub fn parameterize_structure(
                     missing_nonbonded_atoms.push(atom_idx);
                 }
 
-                if has_gbsa {
-                    if let Some(gbsa) = gbsa_map.get(&template_atom.atom_type) {
-                        if let Some(ref mut r) = radii {
-                            r[atom_idx] = gbsa.radius;
-                        }
-                        if let Some(ref mut s) = scales {
-                            s[atom_idx] = gbsa.scale;
-                        }
-                    } else if let Some(gbsa) = gbsa_map.get(&atom_class) {
-                        if let Some(ref mut r) = radii {
-                            r[atom_idx] = gbsa.radius;
-                        }
-                        if let Some(ref mut s) = scales {
-                            s[atom_idx] = gbsa.scale;
-                        }
-                    }
+                // GBSA entries match the atom type only (FR-12)
+                if let Some(gbsa) = gbsa_map.get(&template_atom.atom_type) {
+                    radii[atom_idx] = gbsa.radius;
+                    scales[atom_idx] = gbsa.scale;
+                    has_gbsa_entry[atom_idx] = true;
                 }
 
                 local_to_global.insert(atom_name.as_str(), atom_idx);
@@ -739,22 +734,11 @@ pub fn parameterize_structure(
                         missing_nonbonded_atoms.push(h_idx);
                     }
 
-                    if has_gbsa {
-                        if let Some(gbsa) = gbsa_map.get(&template_atom.atom_type) {
-                            if let Some(ref mut r) = radii {
-                                r[h_idx] = gbsa.radius;
-                            }
-                            if let Some(ref mut s) = scales {
-                                s[h_idx] = gbsa.scale;
-                            }
-                        } else if let Some(gbsa) = gbsa_map.get(&atom_class) {
-                            if let Some(ref mut r) = radii {
-                                r[h_idx] = gbsa.radius;
-                            }
-                            if let Some(ref mut s) = scales {
-                                s[h_idx] = gbsa.scale;
-                            }
-                        }
+                    // GBSA entries match the atom type only (FR-12)
+                    if let Some(gbsa) = gbsa_map.get(&template_atom.atom_type) {
+                        radii[h_idx] = gbsa.radius;
+                        scales[h_idx] = gbsa.scale;
+                        has_gbsa_entry[h_idx] = true;
                     }
                     touched[h_idx] = true;
                     num_parameterized += 1;
@@ -875,18 +859,11 @@ pub fn parameterize_structure(
                 } else {
                     missing_nonbonded_atoms.push(atom_idx);
                 }
-                if has_gbsa {
-                    if let Some(gbsa) = gbsa_map
-                        .get(&site.atom_type)
-                        .or_else(|| gbsa_map.get(&atom_class))
-                    {
-                        if let Some(ref mut r) = radii {
-                            r[atom_idx] = gbsa.radius;
-                        }
-                        if let Some(ref mut s) = scales {
-                            s[atom_idx] = gbsa.scale;
-                        }
-                    }
+                // GBSA entries match the atom type only (FR-12); water counts
+                if let Some(gbsa) = gbsa_map.get(&site.atom_type) {
+                    radii[atom_idx] = gbsa.radius;
+                    scales[atom_idx] = gbsa.scale;
+                    has_gbsa_entry[atom_idx] = true;
                 }
                 touched[atom_idx] = true;
                 num_parameterized += 1;
@@ -993,6 +970,20 @@ pub fn parameterize_structure(
         }
     }
 
+    // --- GBSA coverage (FR-12) ---
+    // Decided once, after every fill: an atom is listed when no GBSA entry matched its type. It
+    // includes atoms this function never visits and solvent given no entry (built-in water has
+    // none). A file without GBSA entries lists nothing.
+    let missing_gbsa_atoms: Vec<usize> = if has_gbsa {
+        (0..n_atoms).filter(|&idx| !has_gbsa_entry[idx]).collect()
+    } else {
+        Vec::new()
+    };
+    // `radii` and `scales` are returned only when every atom has its entry; otherwise they are None.
+    let gbsa_complete = has_gbsa && missing_gbsa_atoms.is_empty();
+    let radii_out = gbsa_complete.then_some(radii);
+    let scales_out = gbsa_complete.then_some(scales);
+
     // --- Unparameterized-atom report ---
     // Never hand back charge=0/sigma=0/epsilon=0 for an atom this function
     // didn't confidently visit without saying so: `touched[i] == false`
@@ -1045,6 +1036,20 @@ pub fn parameterize_structure(
         );
         if options.strict {
             return Err(ParamError::MissingNonbonded(missing_nonbonded_atoms.len()));
+        }
+    }
+
+    // A force field with GBSA entries that leave some atom without one (FR-12). A file without
+    // GBSA entries has an empty list and is not refused.
+    if !missing_gbsa_atoms.is_empty() {
+        log::warn!(
+            "parameterize_structure: {} of {} atom(s) have no GBSA entry for their atom type \
+             (radii and scales are None) -- see MDParameters::missing_gbsa_atoms",
+            missing_gbsa_atoms.len(),
+            n_atoms
+        );
+        if options.strict {
+            return Err(ParamError::MissingGbsa(missing_gbsa_atoms.len()));
         }
     }
 
@@ -1389,8 +1394,8 @@ pub fn parameterize_structure(
         charges,
         sigmas,
         epsilons,
-        radii,
-        scales,
+        radii: radii_out,
+        scales: scales_out,
         atom_types,
         num_parameterized,
         num_skipped,
@@ -1421,6 +1426,7 @@ pub fn parameterize_structure(
         missing_nonbonded_atoms,
         missing_bond_params,
         missing_angle_params,
+        missing_gbsa_atoms,
         unmatched_proper_dihedrals,
         missing_template_atoms,
         missing_terminal_templates,
@@ -1551,6 +1557,7 @@ pub fn parameterize_molecule(
         missing_nonbonded_atoms: Vec::new(),
         missing_bond_params: Vec::new(),
         missing_angle_params: Vec::new(),
+        missing_gbsa_atoms: Vec::new(),
         unmatched_proper_dihedrals: Vec::new(),
         missing_template_atoms: Vec::new(),
         missing_terminal_templates: Vec::new(),
@@ -1780,6 +1787,7 @@ mod tests {
         // Add GBSA param
         ff.gbsa_obc_params.push(GBSAOBCParam {
             atom_type: "N".to_string(),
+            charge: None,
             radius: 0.15,
             scale: 0.8,
         });
@@ -2944,6 +2952,112 @@ mod tests {
         let params = run(&s, &[], &ff);
         assert_eq!(params.missing_nonbonded_atoms, vec![1]);
         assert!(params.missing_charge_atoms.is_empty());
+    }
+
+    // --- FR-12: GBSA entries match by atom type only ---
+
+    /// A GBSA entry of `type_name` with the given radius (nm) and scale.
+    fn gbsa_entry(type_name: &str, radius: f32, scale: f32) -> GBSAOBCParam {
+        GBSAOBCParam {
+            atom_type: type_name.to_string(),
+            charge: None,
+            radius,
+            scale,
+        }
+    }
+
+    #[test]
+    fn fr12_all_atoms_with_entries_give_the_file_values_unconverted() {
+        // Both atoms are type N, which has the entry 0.15 nm and 0.8: values in nm, no conversion.
+        let ff = ff_with_template(&["N", "CA"]);
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.radii, Some(vec![0.15, 0.15]));
+        assert_eq!(params.scales, Some(vec![0.8, 0.8]));
+        assert!(params.missing_gbsa_atoms.is_empty());
+    }
+
+    #[test]
+    fn fr12_one_atom_without_an_entry_gives_none_and_lists_it() {
+        let mut ff = ff_with_template(&["N", "CA"]);
+        let last = ff.residue_templates.len() - 1;
+        ff.residue_templates[last].atoms[1].atom_type = "CX".to_string();
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let params = run(&s, &[], &ff);
+        assert!(params.radii.is_none(), "{:?}", params.radii);
+        assert!(params.scales.is_none(), "{:?}", params.scales);
+        assert_eq!(params.missing_gbsa_atoms, vec![1]);
+    }
+
+    #[test]
+    fn fr12_an_entry_that_names_a_class_does_not_match_an_atom_of_that_type() {
+        // CX belongs to class CXclass. The entry names the class, so it must not match CX.
+        let mut ff = ff_with_template(&["N", "CA"]);
+        let last = ff.residue_templates.len() - 1;
+        ff.residue_templates[last].atoms[1].atom_type = "CX".to_string();
+        ff.atom_types
+            .iter_mut()
+            .find(|t| t.name == "CX")
+            .expect("CX is defined in the test force field")
+            .class = "CXclass".to_string();
+        ff.gbsa_obc_params.push(gbsa_entry("CXclass", 0.2, 0.5));
+        ff.build_indices();
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let params = run(&s, &[], &ff);
+        assert_eq!(params.missing_gbsa_atoms, vec![1]);
+        assert!(params.radii.is_none());
+    }
+
+    #[test]
+    fn fr12_water_without_an_entry_counts_as_missing() {
+        // The built-in TIP3P water has no GBSA entry, so its three atoms are listed.
+        let ff = make_test_forcefield();
+        let s = make_water_structure();
+        let topology = graph(&[], &s);
+        let params = parameterize_structure(&s, &topology, &ff, &ParamOptions::default()).unwrap();
+        assert!(params.radii.is_none());
+        for water_atom in [3, 4, 5] {
+            assert!(
+                params.missing_gbsa_atoms.contains(&water_atom),
+                "water atom {water_atom} is not listed: {:?}",
+                params.missing_gbsa_atoms
+            );
+        }
+    }
+
+    #[test]
+    fn fr12_strict_mode_refuses_and_names_the_list() {
+        let mut ff = ff_with_template(&["N", "CA"]);
+        let last = ff.residue_templates.len() - 1;
+        ff.residue_templates[last].atoms[1].atom_type = "CX".to_string();
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let topology = graph(&[], &s);
+        let strict = ParamOptions {
+            strict: true,
+            ..ParamOptions::default()
+        };
+        let err = parameterize_structure(&s, &topology, &ff, &strict)
+            .expect_err("strict mode must refuse an atom without a GBSA entry");
+        assert!(matches!(err, ParamError::MissingGbsa(1)), "{err:?}");
+        assert!(err.to_string().contains("missing_gbsa_atoms"), "{err}");
+    }
+
+    #[test]
+    fn fr12_no_gbsa_entries_gives_none_an_empty_list_and_no_refusal() {
+        let mut ff = ff_with_template(&["N", "CA"]);
+        ff.gbsa_obc_params.clear();
+        ff.build_indices();
+        let s = structure_of(vec![atom("N", "XXX", 1, 0.0), atom("CA", "XXX", 1, 1.5)]);
+        let topology = graph(&[], &s);
+        let strict = ParamOptions {
+            strict: true,
+            ..ParamOptions::default()
+        };
+        let params = parameterize_structure(&s, &topology, &ff, &strict)
+            .expect("a file without GBSA entries is not refused");
+        assert!(params.radii.is_none());
+        assert!(params.scales.is_none());
+        assert!(params.missing_gbsa_atoms.is_empty());
     }
 
     #[test]

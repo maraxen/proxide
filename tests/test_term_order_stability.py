@@ -40,6 +40,7 @@ MISSING_FIELDS = (
   "missing_template_atoms",
   "missing_charge_atoms",
   "missing_nonbonded_atoms",
+  "missing_gbsa_atoms",
   "missing_bond_params",
   "missing_angle_params",
 )

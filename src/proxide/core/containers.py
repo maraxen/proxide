@@ -134,6 +134,29 @@ def _raise_missing_nonbonded_atoms(protein: Any, missing: Any) -> None:
   )
 
 
+def _raise_missing_gbsa_atoms(protein: Any, missing: Any) -> None:
+  """Raise, naming the first few atoms with no GBSA entry for their type, and the total."""
+  indices = [int(i) for i in np.asarray(missing).ravel()]
+  names = protein.atom_names
+  res_of = protein.atom_res_index
+  res_names = protein.residue_names
+  shown = []
+  for i in indices[:5]:
+    name = str(names[i]).strip() if names is not None and i < len(names) else f"#{i}"
+    res = ""
+    if res_of is not None and res_names is not None and i < len(res_of):
+      r = int(res_of[i])
+      if r < len(res_names):
+        res = f" in {res_names[r]} (residue {r})"
+    shown.append(f"atom {name}{res}")
+  raise ValueError(
+    f"Protein.to_openmm_system: {len(indices)} atoms have no GBSA entry for their atom type in a "
+    f"force field that has GBSA entries (missing_gbsa_atoms), e.g. {'; '.join(shown)}. The "
+    "file gives GBSA entries for other atom types, so these atoms have no radius or scale; "
+    "refusing to export them as if they had one."
+  )
+
+
 def _raise_missing_template_atoms(protein: Any, missing: tuple[tuple[int, str], ...]) -> None:
   """Raise, naming the first few template atoms that the structure lacks, and the total."""
   shown = [
@@ -390,6 +413,9 @@ class Protein:
   # Bond and angle lists index `bonds` and `angles`; () there means no listed bond or angle.
   missing_charge_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
   missing_nonbonded_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
+  # Atoms with no GBSA entry for their atom type (FR-12). Empty for a file without GBSA
+  # entries; then radii and gbsa_scales are None.
+  missing_gbsa_atoms: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
   missing_bond_params: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
   missing_angle_params: tuple[int, ...] | None = struct.field(default=None, pytree_node=False)
 
@@ -492,8 +518,9 @@ class Protein:
     Raises:
       ValueError: no force-field parameters, unparameterized atoms, atoms with no partial
         charge (missing_charge_atoms), atoms with no Lennard-Jones entry
-        (missing_nonbonded_atoms), an unknown status of either list (None, as when the Protein
-        was not parameterized by proxide), Urey-Bradley
+        (missing_nonbonded_atoms), atoms with no GBSA entry (missing_gbsa_atoms), an unknown
+        status of any of these lists (None, as when the Protein was not parameterized by
+        proxide), Urey-Bradley
         terms or virtual sites present, a scale argument given, or a partial or
         missing array the export needs.
 
@@ -570,6 +597,16 @@ class Protein:
       )
     if len(self.missing_nonbonded_atoms):
       _raise_missing_nonbonded_atoms(self, self.missing_nonbonded_atoms)
+    # Missing GBSA entries. Unknown (None) is refused, as the lists above are. A non-empty list is
+    # refused only for a file that has GBSA entries, which is the only way the list is non-empty.
+    if self.missing_gbsa_atoms is None:
+      raise ValueError(
+        "Protein.to_openmm_system: missing-GBSA status is unknown (the Protein was not "
+        "parameterized by proxide, or lost its missing_gbsa_atoms list); re-parse with "
+        "parameterize_md=True to check for missing GBSA entries"
+      )
+    if len(self.missing_gbsa_atoms):
+      _raise_missing_gbsa_atoms(self, self.missing_gbsa_atoms)
     # Missing template atoms. Unknown (None) is refused, not read as "none missing": a
     # Protein that did not come from the parameterizer, or from an older file, cannot show
     # that its residues are complete. The export does not fill absent atoms; it refuses.
@@ -896,6 +933,7 @@ class Protein:
         ),
         missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
         missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
+        missing_gbsa_atoms=_int_tuple_or_none(rust_dict.get("missing_gbsa_atoms")),
         missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
         missing_angle_params=_int_tuple_or_none(rust_dict.get("missing_angle_params")),
       )
@@ -979,6 +1017,7 @@ class Protein:
       ),
       missing_charge_atoms=_int_tuple_or_none(rust_dict.get("missing_charge_atoms")),
       missing_nonbonded_atoms=_int_tuple_or_none(rust_dict.get("missing_nonbonded_atoms")),
+      missing_gbsa_atoms=_int_tuple_or_none(rust_dict.get("missing_gbsa_atoms")),
       missing_bond_params=_int_tuple_or_none(rust_dict.get("missing_bond_params")),
       missing_angle_params=_int_tuple_or_none(rust_dict.get("missing_angle_params")),
       bonds=convert(rust_dict["bonds"]) if rust_dict.get("bonds") is not None else None,

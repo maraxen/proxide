@@ -160,6 +160,7 @@ def test_missing_parameter_lists_stack_is_unknown(chains):
 
   assert batch.missing_charge_atoms is None
   assert batch.missing_nonbonded_atoms is None
+  assert batch.missing_gbsa_atoms is None
   assert batch.missing_bond_params is None
   assert batch.missing_angle_params is None
 
@@ -205,3 +206,49 @@ def test_unmatched_template_residues_of_a_per_atom_crop_is_unknown(chains):
   cropped = truncate_protein(protein, chains["n_atoms"] // 2, strategy="center_crop")
 
   assert cropped.unmatched_template_residues is None
+
+
+def test_missing_gbsa_atoms_crop_shifts_to_the_window(chains):
+  """The GBSA gap list moves with its atoms, as the nonbonded list does (FR-12)."""
+  protein = chains["a"].replace(missing_gbsa_atoms=(0, chains["n_atoms"] // 2))
+  n_atoms = chains["n_atoms"]
+  max_length = n_atoms // 2
+  start = (n_atoms - max_length) // 2
+  end = start + max_length
+
+  cropped = truncate_protein(protein, max_length, strategy="center_crop")
+
+  assert list(cropped.missing_gbsa_atoms) == [
+    i - start for i in (0, n_atoms // 2) if start <= i < end
+  ]
+
+
+def test_missing_gbsa_atoms_concatenate_offsets_each_input(chains):
+  """Chain B's GBSA gap indices are offset by the atoms of chain A, which comes before it."""
+  n_atoms = chains["n_atoms"]
+  a = chains["a"].replace(missing_gbsa_atoms=(0, 3))
+  b = chains["b"].replace(missing_gbsa_atoms=(1,))
+
+  joined = concatenate_proteins_for_inter_mode([a, b])
+
+  assert list(np.asarray(joined.missing_gbsa_atoms).ravel()) == [0, 3, n_atoms + 1]
+
+
+def test_missing_gbsa_atoms_unknown_input_makes_the_join_unknown(chains):
+  """An input whose GBSA status is unknown makes the joined list unknown, not the known part."""
+  known = chains["a"].replace(missing_gbsa_atoms=())
+  unknown = chains["b"].replace(missing_gbsa_atoms=None)
+
+  joined = concatenate_proteins_for_inter_mode([known, unknown])
+
+  assert joined.missing_gbsa_atoms is None
+
+
+def test_radii_joined_with_an_input_that_has_none_is_none_not_zero(chains):
+  """Radii present in one input and None in the other join to None; no 0.0 stands for the gap."""
+  with_radii = chains["a"].replace(radii=np.full(chains["n_atoms"], 0.15, dtype=np.float32))
+  without = chains["b"].replace(radii=None)
+
+  joined = concatenate_proteins_for_inter_mode([with_radii, without])
+
+  assert joined.radii is None

@@ -268,6 +268,9 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_missing_nonbonded_atoms = _remap_atom_indices(
       getattr(obj, "missing_nonbonded_atoms", None), atom_chain_mask
     )
+    new_missing_gbsa_atoms = _remap_atom_indices(
+      getattr(obj, "missing_gbsa_atoms", None), atom_chain_mask
+    )
   else:
     assert res_mask is not None
     new_coords = obj.coordinates[res_mask]
@@ -307,6 +310,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     new_unparameterized_atoms = None
     new_missing_charge_atoms = None
     new_missing_nonbonded_atoms = None
+    new_missing_gbsa_atoms = None
 
   return Protein(
     coordinates=new_coords,
@@ -362,6 +366,7 @@ def _filter_protein_by_chains(obj: Protein, chain_id: str | list[str]) -> Protei
     ),
     missing_charge_atoms=new_missing_charge_atoms,
     missing_nonbonded_atoms=new_missing_nonbonded_atoms,
+    missing_gbsa_atoms=new_missing_gbsa_atoms,
     # The bond and angle lists index `bonds` and `angles`, which this filter does not keep.
     # None means unknown, so an empty list is never written here.
     missing_bond_params=None,

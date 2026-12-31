@@ -160,7 +160,7 @@ def compute_rbf_features_rust(
     return protein
 
 
-GAP_ATOM_LISTS = ("missing_charge_atoms", "missing_nonbonded_atoms")
+GAP_ATOM_LISTS = ("missing_charge_atoms", "missing_nonbonded_atoms", "missing_gbsa_atoms")
 GAP_BOND_ANGLE_LISTS = ("missing_bond_params", "missing_angle_params")
 
 # Index fields, joined and cropped by the helpers below. Every Protein field is classified by
@@ -1139,6 +1139,7 @@ def concatenate_proteins_for_inter_mode(elements: Sequence[Protein]) -> Protein:
     unmatched_template_residues=_concat_res_pairs("unmatched_template_residues"),
     missing_charge_atoms=_concat_atom_gap_list(proteins, "missing_charge_atoms"),
     missing_nonbonded_atoms=_concat_atom_gap_list(proteins, "missing_nonbonded_atoms"),
+    missing_gbsa_atoms=_concat_atom_gap_list(proteins, "missing_gbsa_atoms"),
     missing_bond_params=_join_row_list(proteins, "missing_bond_params", "bonds", bond_rows_known),
     missing_angle_params=_join_row_list(
       proteins, "missing_angle_params", "angles", angle_rows_known
@@ -1532,6 +1533,7 @@ def _stack_padded_proteins(
       unmatched_template_residues=None,
       missing_charge_atoms=None,
       missing_nonbonded_atoms=None,
+      missing_gbsa_atoms=None,
       missing_bond_params=None,
       missing_angle_params=None,
       unread_force_field_elements=None,

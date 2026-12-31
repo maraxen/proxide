@@ -117,6 +117,7 @@ INDEX_FIELD_CLASS: dict[str, str] = {
   "unmatched_template_residues": "residue_pairs",
   "missing_charge_atoms": "atom_index",
   "missing_nonbonded_atoms": "atom_index",
+  "missing_gbsa_atoms": "atom_index",
   "missing_bond_params": "row:bonds",
   "missing_angle_params": "row:angles",
   "scale_matrix_vdw": "pairwise_atom",

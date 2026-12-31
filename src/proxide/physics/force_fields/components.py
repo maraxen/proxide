@@ -19,8 +19,9 @@ class AtomTypeParams:
   charges: Charges
   sigmas: Sigmas
   epsilons: Epsilons
-  radii: Radii
-  scales: Scales
+  # None when the file has no GBSA entries, or some atom has none for its type (FR-12)
+  radii: Radii | None
+  scales: Scales | None
 
   # Metadata maps
   atom_key_to_id: dict[tuple[str, str], int] = field(pytree_node=False)

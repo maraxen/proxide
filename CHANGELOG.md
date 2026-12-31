@@ -97,6 +97,20 @@ they exist only in source builds that opt in.
   (`"type"` or `"class"` for each atom of each entry). The existing fields and tuple lengths do
   not change. A `BondPotentialParams` or `AnglePotentialParams` built without `kinds` is not equal
   to a loaded one.
+- **GBSA entries match an atom by its type only, and an atom with no entry has no radius** (debt
+  4436). A `<GBSAOBCForce>` entry that names a class no longer applies to the atoms of that class:
+  give it one entry per type. When some atom has no entry for its type, `radii` and
+  `gbsa_scales` (and `radii_by_id` and `scales_by_id` of `load_force_field`) are None, not 0.0,
+  and the atoms are listed in `missing_gbsa_atoms`. Water counts: the built-in TIP3P water has no
+  GBSA entry, so it is listed. `strict_parameterization=True` and `Protein.to_openmm_system` raise
+  on that list, naming it. A file with no GBSA entries gives None and an empty list, and nothing
+  raises. `get_gbsa_params` raises when there are no values. Check for None before you read the
+  radii.
+- **A GBSA charge that disagrees with the force field is refused at load** (debt 4601). A `charge`
+  on a `<GBSAOBCForce><Atom>` that differs, as a number, from the `<NonbondedForce>` charge of its
+  type, or from the charge of a residue-template atom of that type, raises and names the types and
+  the file. Equal numbers written differently ("0.50" and "0.5") agree. An entry with no `charge`
+  has nothing to compare and loads as before, as do the four shipped implicit files.
 
 ### Added
 
