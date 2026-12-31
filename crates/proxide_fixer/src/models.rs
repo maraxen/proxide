@@ -255,7 +255,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            file_order: false,
+            residue_file_rank: None,
             ter_before: vec![false, false],
         };
 
@@ -291,7 +291,7 @@ mod tests {
             num_atoms: 3,
             is_hetatm: vec![false, false, false],
             hetero_from_records: false,
-            file_order: false,
+            residue_file_rank: None,
             ter_before: vec![false, false, false],
         };
 
@@ -323,7 +323,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            file_order: false,
+            residue_file_rank: None,
             ter_before: vec![false, false],
         };
 
@@ -358,7 +358,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            file_order: false,
+            residue_file_rank: None,
             ter_before: vec![false, false],
         };
 
@@ -400,7 +400,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            file_order: false,
+            residue_file_rank: None,
             ter_before: vec![false, false],
         };
 
@@ -436,7 +436,7 @@ mod tests {
             num_atoms: 2,
             is_hetatm: vec![false, false],
             hetero_from_records: false,
-            file_order: false,
+            residue_file_rank: None,
             ter_before: vec![false, false],
         };
 

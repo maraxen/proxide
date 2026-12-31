@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import proxide
 from proxide import CoordFormat, OutputSpec, parse_structure
 from proxide._proxider import _format_cache_stats
 from proxide.io.parsing.backend import _filter_protein_by_chains
@@ -168,13 +169,21 @@ def test_chain_b_before_a_then_chain_a_selected(tmp_path: Path, coord_format) ->
 # --- AC-6 case 4: remove_solvent=True keeps the gaps; the water had rank 1. ---
 
 
+@pytest.mark.parametrize("coord_format", OUTPUTS)
 @pytest.mark.parametrize("remove_solvent", [False, True])
-def test_remove_solvent_keeps_ranks_with_gaps(tmp_path: Path, remove_solvent: bool) -> None:
+def test_remove_solvent_keeps_ranks_with_gaps(tmp_path: Path, remove_solvent: bool, coord_format) -> None:
   path = tmp_path / "solvent_between.pdb"
   path.write_text(_ala(1, "A", 1, origin=0.0) + _water(5, "A", 100) + _ala(6, "A", 2, origin=20.0) + "END\n")
-  protein = parse_structure(str(path), OutputSpec(coord_format=CoordFormat.Atom37, remove_solvent=remove_solvent))
+  protein = parse_structure(str(path), OutputSpec(coord_format=coord_format, remove_solvent=remove_solvent))
   assert list(np.asarray(protein.residue_index)) == [1, 2]
   assert list(np.asarray(protein.residue_file_rank)) == [0, 2]
+
+
+@pytest.mark.parametrize("coord_format", [CoordFormat.Atom14, CoordFormat.BackboneOnly])
+def test_atom14_and_backbone_carry_the_file_rank(five_residues_pdb: Path, coord_format) -> None:
+  protein = parse_structure(str(five_residues_pdb), OutputSpec(coord_format=coord_format))
+  # Returned in sorted order 111, 112, 112A, 112B, 113; their file ranks are 0, 3, 2, 1, 4.
+  assert list(np.asarray(protein.residue_file_rank)) == [0, 3, 2, 1, 4]
 
 
 # --- AC-6 case 5: a file that already has hydrogens, with a force field. ---
@@ -299,8 +308,9 @@ def test_raw_without_file_order_has_no_rank() -> None:
 # --- Cache: a second parse with caching on returns the same ranks from the cache. ---
 
 
-def test_cached_parse_returns_same_ranks(tmp_path: Path, five_residues_pdb: Path) -> None:
-  spec = OutputSpec(coord_format=CoordFormat.Atom37, enable_caching=True)
+@pytest.mark.parametrize("coord_format", OUTPUTS)
+def test_cached_parse_returns_same_ranks(tmp_path: Path, five_residues_pdb: Path, coord_format) -> None:
+  spec = OutputSpec(coord_format=coord_format, enable_caching=True)
   first = parse_structure(str(five_residues_pdb), spec)
   hits0, _, _ = _format_cache_stats()
   second = parse_structure(str(five_residues_pdb), spec)
@@ -308,3 +318,181 @@ def test_cached_parse_returns_same_ranks(tmp_path: Path, five_residues_pdb: Path
   assert hits1 - hits0 == 1, "the second parse must be a cache hit for this test to mean anything"
   assert list(np.asarray(first.residue_file_rank)) == [0, 3, 2, 1, 4]
   assert list(np.asarray(second.residue_file_rank)) == [0, 3, 2, 1, 4]
+
+
+def _load_parm7_writer():
+  """The parm7 writer lives in the parm7 trajectory test module; load it by path."""
+  import importlib.util
+
+  spec = importlib.util.spec_from_file_location(
+    "_parm7_traj_helpers", Path(__file__).resolve().parent / "test_parm7_trajectory.py"
+  )
+  module = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(module)
+  return module._write_parm7
+
+
+def test_real_parm7_trajectory_has_no_file_rank(tmp_path: Path) -> None:
+  # A parm7 topology carries no file order, so its residues have no file rank: None, not zeros.
+  parm7 = tmp_path / "dipeptide.parm7"
+  _load_parm7_writer()(parm7)
+  xtc = Path(__file__).resolve().parents[1] / "data" / "trajectories" / "frame0.xtc"
+  protein = proxide.parse_amber_trajectory(parm7, xtc, use_jax=False)
+  assert protein.residue_file_rank is None
+
+
+# --- Altloc: the rank is numbered on the whole file, before any altloc filter can drop an atom. ---
+#
+# Every expected rank here is written by hand from the file text. A residue that exists only as an
+# altloc B conformer still has a place in the file, so it still counts; the altloc filter may remove it
+# from the output, but it never moves the ranks of the residues after it.
+
+
+def _pdb_line(serial, name, resname, chain, resseq, icode, alt, xyz, element, hetatm=False) -> str:
+  record = "HETATM" if hetatm else "ATOM  "
+  x, y, z = xyz
+  return (
+    f"{record}{serial:5d} {' ' + name:<4s}{alt}{resname:>3s} {chain}{resseq:4d}{icode}   "
+    f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {element:>2s}\n"
+  )
+
+
+def _pdb_ala(serial: int, resseq: int, alt: str = " ", chain: str = "A", origin: float = 0.0) -> str:
+  base = origin + 10.0 * resseq
+  return "".join(
+    _pdb_line(serial + k, name, "ALA", chain, resseq, " ", alt, (base + k, 0.0, 0.0), name[0])
+    for k, name in enumerate(("N", "CA", "C", "O"))
+  )
+
+
+def _pdb_water(serial: int, resseq: int, alt: str, chain: str = "A") -> str:
+  return _pdb_line(serial, "O", "HOH", chain, resseq, " ", alt, (50.0, 50.0, 50.0), "O", hetatm=True)
+
+
+def _pdb_model(model_no: int, body: str) -> str:
+  return f"MODEL        {model_no}\n{body}ENDMDL\n"
+
+
+# Case 1: ALA 1, HOH 100 (altloc B only), ALA 2. Protein ranks in file order are 0 and 2.
+CASE_WATER_B_ONLY_PDB = (
+  _pdb_ala(1, 1) + _pdb_water(20, 100, "B") + _pdb_ala(30, 2) + "END\n"
+)
+# Case 2: ALA 1, ALA 2 (every atom altloc B only), ALA 3. Protein ranks in file order are 0, 1 and 2.
+CASE_RESIDUE_B_ONLY_PDB = (
+  _pdb_ala(1, 1) + _pdb_ala(10, 2, alt="B") + _pdb_ala(20, 3) + "END\n"
+)
+
+
+def _cif_altloc_text(rows) -> str:
+  """rows: (group, serial, element, atom name, altloc, residue name, residue number, x)."""
+  header = """data_ALTLOC
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+"""
+  body = []
+  for group, serial, element, name, alt, resname, resseq, x in rows:
+    body.append(
+      f"{group} {serial} {element} {name} {alt} {resname} A {resseq} ? {x:.3f} 0.000 0.000 1.00 0.00"
+    )
+  return header + "\n".join(body) + "\n"
+
+
+def _cif_ala(serial: int, resseq: int, alt: str = "?") -> list:
+  base = 10.0 * resseq
+  return [
+    ("ATOM", serial + k, name[0], name, alt, "ALA", resseq, base + k)
+    for k, name in enumerate(("N", "CA", "C", "O"))
+  ]
+
+
+CASE_WATER_B_ONLY_CIF = _cif_altloc_text(
+  _cif_ala(1, 1)
+  + [("HETATM", 20, "O", "O", "B", "HOH", 100, 50.0)]
+  + _cif_ala(30, 2)
+)
+CASE_RESIDUE_B_ONLY_CIF = _cif_altloc_text(
+  _cif_ala(1, 1) + _cif_ala(10, 2, alt="B") + _cif_ala(20, 3)
+)
+
+# altloc settings that each keep or drop the altloc-only atoms in a different way.
+ALTLOC_MODES = ["A", "B", "first", "occupancy", "all"]
+
+
+def _cases():
+  # (case name, file suffix, text, expected rank of each protein residue, keys of residues present per mode)
+  return [
+    ("water", "water", CASE_WATER_B_ONLY_PDB, {1: 0, 2: 2}),
+    ("residue", "residue", CASE_RESIDUE_B_ONLY_PDB, {1: 0, 2: 1, 3: 2}),
+  ]
+
+
+def _protein_ranks(protein, expected: dict) -> dict:
+  """Rank of each returned residue whose number is in `expected` (protein residues only)."""
+  numbers = [int(n) for n in np.asarray(protein.residue_index)]
+  ranks = [int(r) for r in np.asarray(protein.residue_file_rank)]
+  assert len(numbers) == len(ranks)
+  return {n: r for n, r in zip(numbers, ranks, strict=True) if n in expected}
+
+
+@pytest.mark.parametrize("coord_format", OUTPUTS)
+@pytest.mark.parametrize("altloc", ALTLOC_MODES)
+@pytest.mark.parametrize("case", ["water", "residue"])
+def test_pdb_altloc_does_not_move_file_ranks(tmp_path: Path, case, altloc, coord_format) -> None:
+  text = {"water": CASE_WATER_B_ONLY_PDB, "residue": CASE_RESIDUE_B_ONLY_PDB}[case]
+  expected = {"water": {1: 0, 2: 2}, "residue": {1: 0, 2: 1, 3: 2}}[case]
+  path = tmp_path / f"altloc_{case}.pdb"
+  path.write_text(text)
+  protein = parse_structure(str(path), OutputSpec(coord_format=coord_format, altloc=altloc))
+  got = _protein_ranks(protein, expected)
+  for number, rank in got.items():
+    assert rank == expected[number], (altloc, number)
+  if case == "water" and altloc == "A":
+    # The water is dropped by altloc "A"; the two residues still hold ranks 0 and 2.
+    assert got == {1: 0, 2: 2}
+  if case == "residue" and altloc == "A":
+    # Residue 2 exists only as altloc B, so "A" drops it; residues 1 and 3 keep ranks 0 and 2.
+    assert got == {1: 0, 3: 2}
+
+
+@pytest.mark.parametrize("coord_format", OUTPUTS)
+@pytest.mark.parametrize("altloc", ALTLOC_MODES)
+@pytest.mark.parametrize("case", ["water", "residue"])
+def test_mmcif_altloc_does_not_move_file_ranks(tmp_path: Path, case, altloc, coord_format) -> None:
+  text = {"water": CASE_WATER_B_ONLY_CIF, "residue": CASE_RESIDUE_B_ONLY_CIF}[case]
+  expected = {"water": {1: 0, 2: 2}, "residue": {1: 0, 2: 1, 3: 2}}[case]
+  path = tmp_path / f"altloc_{case}.cif"
+  path.write_text(text)
+  protein = parse_structure(str(path), OutputSpec(coord_format=coord_format, altloc=altloc))
+  got = _protein_ranks(protein, expected)
+  for number, rank in got.items():
+    assert rank == expected[number], (altloc, number)
+  if case == "water" and altloc == "A":
+    assert got == {1: 0, 2: 2}
+  if case == "residue" and altloc == "A":
+    assert got == {1: 0, 3: 2}
+
+
+def test_second_model_selected_with_altloc_counts_from_zero_in_that_model(tmp_path: Path) -> None:
+  # Model 1 is ALA 1, ALA 2 (plain). Model 2 is ALA 1 (altloc B only), ALA 2 (plain).
+  model1 = _pdb_model(1, _pdb_ala(1, 1) + _pdb_ala(5, 2))
+  model2 = _pdb_model(2, _pdb_ala(10, 1, alt="B") + _pdb_ala(20, 2))
+  path = tmp_path / "models_altloc.pdb"
+  path.write_text(model1 + model2 + "END\n")
+  spec = OutputSpec(coord_format=CoordFormat.Atom37, models=[2], altloc="A")
+  protein = parse_structure(str(path), spec)
+  # Model 2 is numbered from 0 in its own file order: ALA 1 is position 0 (altloc B, dropped by "A"),
+  # so ALA 2 is position 1 in model 2.
+  assert _protein_ranks(protein, {1: 0, 2: 1}) == {2: 1}

@@ -849,8 +849,6 @@ def _warn_lost_joined_fields(proteins: Sequence[Protein], joined: Protein) -> No
 
   A field the join fills is never named, and a field is named once however many reasons dropped it.
   """
-  # format, source and numbering are None when the inputs differ: that is the join's documented
-  # result for them (main does not warn about them), so they are not named here.
   # format, source, numbering and residue_file_rank are None when the inputs differ: that is the
   # join's documented result for them (main does not warn about them), so they are not named here.
   lost = [

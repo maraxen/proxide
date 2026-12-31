@@ -243,6 +243,7 @@ class Protein:
     residue_index: PDB residue numbering. Shape (N_res,).
     residue_file_rank: Position of each residue in the file, from 0, among all residues of the first
       selected model; None without a file order or after a join. Shape (N_res,).
+      write_npz and array_record do not store it: a file written from them reads back with None.
     chain_index: Chain identifier per residue (integer encoded). Shape (N_res,).
     one_hot_sequence: One-hot encoded sequence. Shape (N_res, 21).
     mask: Alpha carbon presence mask (1.0 for valid, 0.0 for padding). Shape (N_res,).
