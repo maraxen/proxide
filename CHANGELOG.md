@@ -55,6 +55,12 @@ they exist only in source builds that opt in.
 
 ### Added
 
+- `Protein.residue_file_rank`: for each returned residue, its position in the file, from 0, among all
+  residues of the first selected model. Waters, ligands and ions count, and the rank is never
+  renumbered, so it has gaps after a selection. The returned order does not change. The rank is
+  None when the source has no file order, and when proteins are joined. Its value on a stack of
+  models is the first selected model's. Padded slots hold -1.
+- `CACHE_SCHEMA` in the format cache: an entry written before the rank existed is never reused.
 - `scripts/validation/md_param_baseline.py` and `tests/data/md_param_baseline_v0.3.2.npz`: the MD
   parameters of three named structures with `protein.ff14SB.xml` and `protein.ff19SB.xml`,
   recorded at the 0.3.2 tag and compared bit for bit by a test.
