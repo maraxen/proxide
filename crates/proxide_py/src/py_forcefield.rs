@@ -186,6 +186,9 @@ pub fn load_forcefield(path: String, allow_unread_elements: bool) -> PyResult<Py
         for g in &ff.gbsa_obc_params {
             let d = PyDict::new_bound(py);
             d.set_item("atom_type", &g.atom_type).ok();
+            if let Some(charge) = g.charge {
+                d.set_item("charge", charge).ok();
+            }
             d.set_item("radius", g.radius).ok();
             d.set_item("scale", g.scale).ok();
             gbsa.push(d.into_py(py));

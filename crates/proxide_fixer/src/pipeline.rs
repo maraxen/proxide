@@ -1240,6 +1240,7 @@ mod tests {
         gbsa.gbsa_obc_params
             .push(proxide_core::forcefield::GBSAOBCParam {
                 atom_type: "N".to_string(),
+                charge: None,
                 radius: 0.15,
                 scale: 0.8,
             });

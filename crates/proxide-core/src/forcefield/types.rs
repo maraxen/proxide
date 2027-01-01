@@ -216,6 +216,9 @@ pub struct NonbondedException {
 pub struct GBSAOBCParam {
     /// Atom type this applies to
     pub atom_type: String,
+    /// Partial charge the entry gives, in elementary charge units. None when the entry has no
+    /// `charge` attribute: nothing to compare, and the file loads as before (FR-11).
+    pub charge: Option<f32>,
     /// Atomic radius in nm
     pub radius: f32,
     /// Scaling factor

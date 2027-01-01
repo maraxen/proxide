@@ -357,6 +357,7 @@ fn describe(problem: &Problem) -> String {
         Problem::Script { element, .. } => format!("Script {element}"),
         Problem::MissingScale { attribute } => format!("MissingScale {attribute}"),
         Problem::ConflictingScales { .. } => "ConflictingScales".to_string(),
+        Problem::GbsaCharge { .. } => "GbsaCharge".to_string(),
         Problem::Malformed {
             element, attribute, ..
         } => format!("Malformed {element} {attribute}")

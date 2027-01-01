@@ -70,11 +70,11 @@ class FullForceField:
     return self.atom_params.epsilons
 
   @property
-  def radii_by_id(self) -> Radii:
+  def radii_by_id(self) -> Radii | None:
     return self.atom_params.radii
 
   @property
-  def scales_by_id(self) -> Scales:
+  def scales_by_id(self) -> Scales | None:
     return self.atom_params.scales
 
   @property
@@ -140,11 +140,23 @@ class FullForceField:
     return float(self.atom_params.sigmas[atom_id]), float(self.atom_params.epsilons[atom_id])
 
   def get_gbsa_params(self, residue: str, atom: str) -> tuple[float, float]:
-    """Get GBSA parameters for a specific atom."""
+    """Get GBSA parameters for a specific atom.
+
+    Raises when the force field holds no GBSA values: radii and scales are None when some atom has
+    no GBSA entry for its type (FR-12), and a missing value is never returned as 0.0.
+    """
     atom_id = self.atom_params.atom_key_to_id.get((residue, atom))
     if atom_id is None:
       raise ValueError(f"{residue}:{atom} is not in this force field")
-    return float(self.atom_params.radii[atom_id]), float(self.atom_params.scales[atom_id])
+    radii = self.atom_params.radii
+    scales = self.atom_params.scales
+    if radii is None or scales is None:
+      source = ", ".join(self.source_files) or "this force field"
+      raise ValueError(
+        f"{residue}:{atom}: no GBSA values in {source}. "
+        "The file has no GBSA entries, or some atom of its residue templates has none for its type"
+      )
+    return float(radii[atom_id]), float(scales[atom_id])
 
 
 def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> FullForceField:
@@ -167,6 +179,8 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   # resolves them from <NonbondedForce> (a type matches the atom's type, a class its class, the
   # last entry in document order wins) before they reach this function.
 
+  # GBSA entries match an atom by its type only (FR-12). A type named twice keeps its last entry,
+  # as the Rust parameterizer does.
   gbsa_by_type = {}
   for g in ff_data.gbsa_obc_params:
     if "atom_type" in g:
@@ -176,8 +190,9 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
   charges_list = []
   sigmas_list = []
   epsilons_list = []
-  radii_list = []
-  scales_list = []
+  # None for an atom with no GBSA entry for its type. Never 0.0: that would be a value.
+  radii_list: list[float | None] = []
+  scales_list: list[float | None] = []
 
   # Atoms with no Lennard-Jones entry by type or by class, and atoms with no charge in either
   # place. They are collected and raised after the loop, never filled with a default.
@@ -221,14 +236,10 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
         sigma = None
         epsilon = None
 
-      # GBSA
+      # GBSA: by type only (FR-12)
       gbsa = gbsa_by_type.get(atom_type)
-      if gbsa:
-        radius = gbsa.get("radius", 0.0)
-        scale = gbsa.get("scale", 0.0)
-      else:
-        radius = 0.0
-        scale = 0.0
+      radius = None if gbsa is None else float(gbsa["radius"])
+      scale = None if gbsa is None else float(gbsa["scale"])
 
       charges_list.append(charge)
       sigmas_list.append(sigma)
@@ -261,12 +272,14 @@ def _convert_rust_ff_to_full(ff_data: rw.ForceFieldData, source_file: str) -> Fu
       f"{len(unmatched_lj) - len(shown)} more atoms not listed."
     )
 
+  # radii and scales exist only when the file has GBSA entries and every atom has one (FR-12)
+  gbsa_complete = bool(gbsa_by_type) and all(r is not None for r in radii_list)
   atom_params = AtomTypeParams(
     charges=jnp.array(charges_list, dtype=jnp.float32),
     sigmas=jnp.array(sigmas_list, dtype=jnp.float32),
     epsilons=jnp.array(epsilons_list, dtype=jnp.float32),
-    radii=jnp.array(radii_list, dtype=jnp.float32),
-    scales=jnp.array(scales_list, dtype=jnp.float32),
+    radii=jnp.array(radii_list, dtype=jnp.float32) if gbsa_complete else None,
+    scales=jnp.array(scales_list, dtype=jnp.float32) if gbsa_complete else None,
     atom_key_to_id=atom_key_to_id,
     id_to_atom_key=id_to_atom_key,
     atom_class_map=atom_class_map,  # TODO: Populate if needed

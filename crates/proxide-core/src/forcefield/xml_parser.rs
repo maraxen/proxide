@@ -15,6 +15,7 @@
 //! loads as before. Only attributes that cannot be read at all (unquoted, duplicated) are errors.
 //! A file that ends before its root element closes, and any content after the root, is an error.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
@@ -60,6 +61,10 @@ pub enum Problem {
     MissingScale { attribute: &'static str },
     /// Two `<NonbondedForce>` sections give different 1-4 scale factors. OpenMM refuses this.
     ConflictingScales { detail: String },
+    /// A `<GBSAOBCForce>` charge that differs from the force field's charge for its atom type,
+    /// from `<NonbondedForce>` or from a residue template (FR-11). `types` lists every such type
+    /// once, in file order; `example` gives the first conflict in full.
+    GbsaCharge { types: Vec<String>, example: String },
     /// A value or structure that cannot be read as given. `element` and `attribute` are empty
     /// when the problem is not about one attribute.
     Malformed {
@@ -139,6 +144,23 @@ impl std::fmt::Display for Problem {
                 f,
                 "<NonbondedForce> sections give different 1-4 scale factors ({detail}); OpenMM refuses this"
             ),
+            Problem::GbsaCharge { types, example } => {
+                // A long list is capped; the total is always given
+                const SHOWN: usize = 10;
+                let shown: Vec<&str> = types.iter().take(SHOWN).map(String::as_str).collect();
+                let more = types.len().saturating_sub(SHOWN);
+                let more = if more == 0 {
+                    String::new()
+                } else {
+                    format!(", and {more} more")
+                };
+                write!(
+                    f,
+                    "<GBSAOBCForce> charge differs from the force field's charge for {} atom type(s) ({}{more}); for example, {example}",
+                    types.len(),
+                    shown.join(", ")
+                )
+            }
             Problem::Malformed {
                 element,
                 attribute,
@@ -440,7 +462,7 @@ const HARMLESS_CHILDREN: &[(&str, &str)] = &[
 /// Children that say a parameter comes from the residue template. Harmless only when `name` is
 /// `charge`: proxide reads the charge of a `NonbondedForce` from its `Atom` entries and the template
 /// (see `parse_nonbonded`), and reads no other attribute that way. GBSA radii and scales come from
-/// the `Atom` entries of the `GBSAOBCForce`; its own charges are not read.
+/// the `Atom` entries of the `GBSAOBCForce`; its charges are only compared (`gbsa_charge_conflicts`).
 const CHARGE_FROM_RESIDUE: &[(&str, &str)] = &[
     ("NonbondedForce", "UseAttributeFromResidue"),
     ("GBSAOBCForce", "UseAttributeFromResidue"),
@@ -588,6 +610,9 @@ fn parse_sections_body(
         uncharged_without_residue,
         ..
     } = findings;
+    // After every section is read: an <Atom> charge in <NonbondedForce> overrides the template's.
+    // The GBSA charges are compared with the result below (FR-11).
+    ff.resolve_nonbonded_charges();
     // OpenMM's registerAtom raises "No value specified for charge" for an entry without a charge
     // unless the charge comes from the residue. That is refused only when the file gives a charge
     // somewhere: where no entry gives one, the residue template is the only source, and the
@@ -606,12 +631,15 @@ fn parse_sections_body(
             ));
         }
     }
+    // FR-11: a GBSA charge that differs from the force field's charge for its type. It has no
+    // position of its own, so it is listed after the others.
+    if let Some(problem) = gbsa_charge_conflicts(&ff) {
+        found.push((usize::MAX, problem));
+    }
     // Stable: problems found at the same position keep their order
     found.sort_by_key(|(at, _)| *at);
     let problems = found.into_iter().map(|(_, p)| p).collect();
 
-    // After every section is read: an <Atom> charge in <NonbondedForce> overrides the template's
-    ff.resolve_nonbonded_charges();
     ff.build_indices();
     Ok((ff, problems))
 }
@@ -921,6 +949,59 @@ fn script_effect(text: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// FR-11: the `<GBSAOBCForce>` charges that differ from the force field's charge for their atom
+/// type. The force field's charge is the winning `<NonbondedForce>` entry's (by type or by class),
+/// when that entry has one, and each residue-template atom of the type that has a charge. Each
+/// comparison is of parsed numbers, so "0.50" and "0.5" agree. An entry without a charge has
+/// nothing to compare and is skipped. Returns None when no charge conflicts.
+fn gbsa_charge_conflicts(ff: &ForceField) -> Option<Problem> {
+    let class_of: HashMap<&str, &str> = ff
+        .atom_types
+        .iter()
+        .map(|t| (t.name.as_str(), t.class.as_str()))
+        .collect();
+    let mut types: Vec<String> = Vec::new();
+    let mut example: Option<String> = None;
+    for entry in &ff.gbsa_obc_params {
+        let Some(gbsa_charge) = entry.charge else {
+            continue;
+        };
+        let atom_type = entry.atom_type.as_str();
+        // A type missing from AtomTypes is its own class, as in resolve_nonbonded_charges
+        let class = class_of.get(atom_type).copied().unwrap_or(atom_type);
+        let mut sources: Vec<(f32, String)> = Vec::new();
+        if let Some(charge) = ff
+            .resolve_nonbonded_lj(atom_type, class)
+            .and_then(|p| p.charge)
+        {
+            sources.push((charge, "<NonbondedForce>".to_string()));
+        }
+        for template in &ff.residue_templates {
+            for atom in &template.atoms {
+                if atom.atom_type == atom_type {
+                    if let Some(charge) = atom.charge {
+                        sources.push((charge, format!("the residue template {}", template.name)));
+                    }
+                }
+            }
+        }
+        for (charge, source) in sources {
+            if charge != gbsa_charge {
+                if !types.iter().any(|t| t == atom_type) {
+                    types.push(atom_type.to_string());
+                }
+                example.get_or_insert_with(|| {
+                    format!(
+                        "type {atom_type} has charge {gbsa_charge} in <GBSAOBCForce> but {charge} in {source}"
+                    )
+                });
+                break;
+            }
+        }
+    }
+    example.map(|example| Problem::GbsaCharge { types, example })
 }
 
 /// True when no parameter or template collection received any entry
@@ -1715,18 +1796,23 @@ fn parse_gbsa_obc<R: std::io::BufRead>(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) if e.name().as_ref() == b"Atom" => {
                 let atom_type = get_attr(e, b"type");
+                let charge = get_attr_f32_opt(e, b"charge");
                 let radius = get_attr_f32(e, b"radius");
                 let scale = get_attr_f32(e, b"scale");
-                match (atom_type, radius, scale) {
-                    (Ok(atom_type), Ok(radius), Ok(scale)) => {
+                match (atom_type, charge, radius, scale) {
+                    (Ok(atom_type), Ok(charge), Ok(radius), Ok(scale)) => {
                         ff.gbsa_obc_params.push(GBSAOBCParam {
                             atom_type,
+                            charge,
                             radius,
                             scale,
                         });
                     }
-                    (atom_type, radius, scale) => {
-                        findings.push_all(at, [atom_type.err(), radius.err(), scale.err()]);
+                    (atom_type, charge, radius, scale) => {
+                        findings.push_all(
+                            at,
+                            [atom_type.err(), charge.err(), radius.err(), scale.err()],
+                        );
                     }
                 }
             }
